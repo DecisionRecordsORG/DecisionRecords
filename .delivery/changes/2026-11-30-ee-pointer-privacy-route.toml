@@ -2,7 +2,7 @@ schema_version = 1
 id = "2026-11-30-ee-pointer-privacy-route"
 title = "Advance the ee pointer: /privacy routed to the website, Teams store listing material"
 summary = "Pointer only. The private submodule gains the Cloudflare worker route that sends /privacy (and its Markdown twin) to the website, its tests, two updated route tables and the Teams store listing document. No public code changes and no application behaviour changes; the worker with this route was deployed on 2026-11-28."
-change_type = "chore"
+change_type = "ops"
 surfaces = ["shared_core"]
 
 [artifacts]
