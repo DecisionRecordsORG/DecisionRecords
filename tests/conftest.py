@@ -91,22 +91,34 @@ def no_retention_thread_outlives_a_test():
         pytest.fail(f'{len(alive)} retention scheduler thread(s) were left running by this test')
 
 
+def _real_app_database_uri():
+    module = sys.modules.get('app')
+    application = getattr(module, 'app', None)
+    if application is None or not hasattr(application, 'config'):
+        return None
+    return str(application.config.get('SQLALCHEMY_DATABASE_URI') or '')
+
+
 @pytest.fixture(autouse=True)
 def real_app_is_left_on_an_in_memory_database():
-    """Put the real app back on an in-memory database after a test that loaded it on a file.
+    """Put the real app back on an in-memory database after a test that moved it to a file.
 
     Migration tests load app.py on a SQLite file holding an old schema (and set
     DATABASE_URL to it). Many tests later do `import app` and use that module
     as it is: left on the file, they ran against the old schema and failed with
     an OperationalError, depending on which tests ran before them.
+
+    Only a test that CHANGED the app's database is undone. Where the app is on
+    a file from the start (the PostgreSQL CI job sets DATABASE_URL to one),
+    nothing is reloaded: reloading the app after every test made that job take
+    more than twice as long.
     """
+    before = _real_app_database_uri()
     yield
-    module = sys.modules.get('app')
-    application = getattr(module, 'app', None)
-    if application is None or not hasattr(application, 'config'):
+    after = _real_app_database_uri()
+    if after is None or after == before:
         return
-    uri = str(application.config.get('SQLALCHEMY_DATABASE_URI') or '')
-    if uri.startswith('sqlite:///') and uri != 'sqlite:///:memory:':
+    if after.startswith('sqlite:///') and after != 'sqlite:///:memory:':
         from tests.app_test_utils import load_test_app
         load_test_app(secret_key='restored-after-a-file-database-' + 'x' * 16)
 

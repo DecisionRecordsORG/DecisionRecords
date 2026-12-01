@@ -156,3 +156,4 @@ Update rules:
 - [ ] Before the next Enterprise deploy, count in production the unrevoked API keys whose owner has no `tenant_memberships` row for the key's tenant (expected: none). Such a key stops working with the change above.
 - [ ] MCP was tested on 2026-11-24 with MCP Inspector CLI 2.16.0, the Python SDK 2.3.0, the TypeScript SDK 1.32.2 and Claude Code 2.1.331, on localhost. Not yet tested: claude.ai custom connectors, Cursor, VS Code, ChatGPT, and a real browser `Origin` through Cloudflare.
 - [ ] Prepare a ChatGPT plugin/app listing package for the MCP once the server contract is stable.
+- [ ] **PostgreSQL CI job is slow.** Each fixture-based test creates and drops the whole schema on PostgreSQL, about half a second per test, so the job grew from about 10 to about 25 minutes as tests were added (its limit was raised from 20 to 40 minutes on 2026-12-01). Options: create the schema once per session and truncate tables between tests, or split the job in two.
