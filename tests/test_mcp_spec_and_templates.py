@@ -61,7 +61,7 @@ READ_ONLY_TOOLS = {
 }
 WRITE_TOOLS = {
     'create_decision', 'add_decision_comment', 'link_decisions', 'supersede_decision',
-    'update_decision_status',
+    'update_decision_status', 'unlink_decisions',
 }
 
 
@@ -265,7 +265,7 @@ class TestHandshakeRevisions:
         )
         assert response.status_code == 200
         result = response.get_json()['result']
-        assert len(result['tools']) == 13
+        assert len(result['tools']) == 14
         # Fields of the newer revision are not pushed on older clients.
         assert 'resultType' not in result and 'ttlMs' not in result
 
@@ -294,7 +294,7 @@ class TestCurrentRevision:
         assert response.content_type == 'application/json'
         result = response.get_json()['result']
         assert result['resultType'] == 'complete'
-        assert len(result['tools']) == 13
+        assert len(result['tools']) == 14
         assert result['ttlMs'] > 0
         assert result['cacheScope'] == 'public'
         assert 'nextCursor' not in result
@@ -640,8 +640,9 @@ class TestToolDefinitions:
         for name in WRITE_TOOLS:
             hints = tools[name]['annotations']
             assert hints['readOnlyHint'] is False, name
-            # Nothing is erased: history keeps what a change replaces.
-            assert hints['destructiveHint'] is False, name
+            # Nothing is erased: history keeps what a change replaces. Only unlink_decisions
+            # removes something (a link, kept in both decisions' history).
+            assert hints['destructiveHint'] is (name == 'unlink_decisions'), name
         assert tools['create_decision']['annotations']['idempotentHint'] is False
         assert tools['add_decision_comment']['annotations']['idempotentHint'] is False
         assert tools['update_decision_status']['annotations']['idempotentHint'] is True
@@ -861,8 +862,11 @@ class TestTolerantInputAndClearErrors:
         ('create_decision', {'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}),
         ('add_decision_comment', {'id': 'ADR-1', 'body': 'Hello'}),
         ('link_decisions', {'source_decision_id': 'ADR-1', 'target_decision_id': 'ADR-2', 'relationship_type': 'supersedes'}),
-        ('supersede_decision', {'source_decision_id': 'ADR-1', 'target_decision_id': 'ADR-2'}),
-        ('update_decision_status', {'id': 'ADR-1', 'status': 'accepted'}),
+        # Step 1b: with the note each now requires, so the scope refusal is what answers
+        ('supersede_decision', {'source_decision_id': 'ADR-1', 'target_decision_id': 'ADR-2', 'notes': 'n'}),
+        ('update_decision_status', {'id': 'ADR-1', 'status': 'accepted', 'reason': 'n'}),
+        ('unlink_decisions', {'source_decision_id': 'ADR-1', 'target_decision_id': 'ADR-2',
+                              'relationship_type': 'supersedes', 'note': 'n'}),
     ])
     def test_a_read_only_key_cannot_write_and_is_told_what_is_missing(self, workspace, tool, arguments):
         before = (ArchitectureDecision.query.count(), DecisionComment.query.count(), DecisionHistory.query.count())
@@ -1099,8 +1103,9 @@ class TestDecisionTypeOnCreate:
                 expected_ok = True
             except ValueError:
                 expected_ok = False
+            # The same title each time: allow_duplicate, or the guard against double submits answers
             success, result = workspace['other'].execute_tool(
-                'create_decision', dict(self.ARGUMENTS, decision_type=candidate)
+                'create_decision', dict(self.ARGUMENTS, decision_type=candidate, allow_duplicate=True)
             )
             assert success is expected_ok, candidate
             if expected_ok:

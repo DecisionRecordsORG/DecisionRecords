@@ -2,11 +2,16 @@ import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, Subject } from 'rxjs';
 import {
+  CreationRules,
   Decision,
   DecisionHistory,
   DecisionReference,
   DecisionRelationshipCatalog,
+  DecisionStatus,
+  StatusChangeResponse,
+  StatusRules,
   TenantMember,
+  UndoSupersedeResponse,
 } from '../models/decision.model';
 
 export interface DecisionRelationshipInput {
@@ -15,11 +20,14 @@ export interface DecisionRelationshipInput {
   notes?: string;
 }
 
+/** The statuses a decision can be created with. Others come later, through Change status. */
+export type CreatableStatus = 'proposed' | 'accepted';
+
 export interface CreateDecisionRequest {
   title: string;
   context: string;
   decision: string;
-  status: string;
+  status: CreatableStatus;
   consequences: string;
   infrastructure_ids?: number[];
   space_ids?: number[];
@@ -28,9 +36,26 @@ export interface CreateDecisionRequest {
   decision_type?: string | null;
   supersedes_decision_id?: number;
   relationships?: DecisionRelationshipInput[];
+  // Create even if a decision with this title was created a moment ago
+  allow_duplicate?: boolean;
+  change_reason?: string;
 }
 
-export interface UpdateDecisionRequest extends Partial<CreateDecisionRequest> {
+/**
+ * An edit. The status is not part of it: it is changed with changeStatus().
+ * Text fields are left out when the decision's text is locked.
+ */
+export interface UpdateDecisionRequest {
+  title?: string;
+  context?: string;
+  decision?: string;
+  consequences?: string;
+  infrastructure_ids?: number[];
+  space_ids?: number[];
+  owner_id?: number | null;
+  owner_email?: string;
+  decision_type?: string | null;
+  relationships?: DecisionRelationshipInput[];
   change_reason?: string;
 }
 
@@ -84,6 +109,34 @@ export class DecisionService {
 
   deleteDecision(id: number): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/${id}`);
+  }
+
+  /** The statuses the signed-in user may create a decision with in their organisation. */
+  getCreationRules(): Observable<CreationRules> {
+    return this.http.get<CreationRules>(`${this.apiUrl}/creation-rules`);
+  }
+
+  /** What the signed-in user may do with the decision's status and text now. */
+  getStatusRules(id: number): Observable<StatusRules> {
+    return this.http.get<StatusRules>(`${this.apiUrl}/${id}/status-rules`);
+  }
+
+  /** Change the status (only to one of status_rules.allowed_statuses), with an optional note. */
+  changeStatus(id: number, status: DecisionStatus, note?: string): Observable<StatusChangeResponse> {
+    const body: { status: DecisionStatus; note?: string } = { status };
+    if (note && note.trim()) {
+      body.note = note.trim();
+    }
+    return this.http.post<StatusChangeResponse>(`${this.apiUrl}/${id}/status`, body);
+  }
+
+  /** Remove the supersedes link(s) pointing at this decision; it gets its earlier status back. */
+  undoSupersede(id: number, note?: string): Observable<UndoSupersedeResponse> {
+    const body: { note?: string } = {};
+    if (note && note.trim()) {
+      body.note = note.trim();
+    }
+    return this.http.post<UndoSupersedeResponse>(`${this.apiUrl}/${id}/undo-supersede`, body);
   }
 
   getDecisionHistory(id: number): Observable<DecisionHistory[]> {

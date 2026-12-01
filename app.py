@@ -13,7 +13,7 @@ from flask import Flask, Response, render_template, request, jsonify, session, r
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
 import decision_lifecycle
 
 # EE:START - EE Model Imports
@@ -27,7 +27,7 @@ from data_export import build_personal_data_export
 import decision_templates
 import retention
 from models import RetentionRun
-from notifications import notify_subscribers_new_decision, notify_subscribers_decision_updated
+from notifications import notify_subscribers_new_decision, notify_subscribers_decision_updated, notify_decision_event
 from webauthn_auth import (
     create_registration_options, verify_registration,
     create_authentication_options, verify_authentication,
@@ -3257,6 +3257,106 @@ def api_dismiss_decision_template_notice():
     return jsonify(payload)
 
 
+GOVERNANCE_SETTINGS = {
+    'status_change_authority': decision_lifecycle.AUTHORITY_VALUES,
+    'status_change_note_required': (True, False),
+    'accepted_text_policy': decision_lifecycle.TEXT_POLICY_VALUES,
+}
+
+
+def _governance_admin_access():
+    """(tenant, None) for an admin of the organisation (a provisional admin while it is in its
+    bootstrap state), else (None, error response)."""
+    if is_master_account():
+        return None, (jsonify({'error': 'Super admin accounts cannot change an organisation\'s decision rules'}), 403)
+    tenant = get_current_tenant()
+    if not tenant:
+        return None, (jsonify({'error': 'Tenant not found'}), 404)
+    membership = get_current_membership()
+    allowed = [GlobalRole.ADMIN]
+    if tenant.maturity_state == MaturityState.BOOTSTRAP:
+        allowed.append(GlobalRole.PROVISIONAL_ADMIN)
+    if not membership or membership.global_role not in allowed:
+        return None, (jsonify({'error': 'Permission denied. Only admins can change the decision rules.'}), 403)
+    return tenant, None
+
+
+def _governance_payload(tenant):
+    settings = decision_lifecycle.settings_for_tenant(tenant.id)
+    return {
+        'settings': settings,
+        'options': {name: list(values) for name, values in GOVERNANCE_SETTINGS.items()},
+        'defaults': {
+            'status_change_authority': decision_lifecycle.AUTHORITY_MEMBERS,
+            'status_change_note_required': False,
+            'accepted_text_policy': decision_lifecycle.TEXT_EDITABLE,
+        },
+    }
+
+
+@app.route('/api/tenant/governance', methods=['GET'])
+@login_required
+def api_get_tenant_governance():
+    """The organisation's decision rules (admins only): who may change a status, whether a note is
+    required, and whether agreed text is locked."""
+    tenant, error = _governance_admin_access()
+    if error:
+        return error
+    return jsonify(_governance_payload(tenant))
+
+
+@app.route('/api/tenant/governance', methods=['PUT'])
+@login_required
+@track_endpoint('api_tenant_governance_update')
+def api_update_tenant_governance():
+    """Change the organisation's decision rules (admins only). A field left out keeps its value.
+
+    Body: {"status_change_authority": "members" | "owner_and_stewards" | "stewards",
+           "status_change_note_required": true | false,
+           "accepted_text_policy": "editable" | "locked"}
+    Each changed setting is written to the audit log.
+    """
+    tenant, error = _governance_admin_access()
+    if error:
+        return error
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify({'error': 'No data provided'}), 400
+    unknown = sorted(set(data) - set(GOVERNANCE_SETTINGS))
+    if unknown:
+        return jsonify({'error': f"Unknown setting: {', '.join(unknown)}"}), 400
+    for name, value in data.items():
+        allowed = GOVERNANCE_SETTINGS[name]
+        if name == 'status_change_note_required':
+            if not isinstance(value, bool):
+                return jsonify({'error': f'{name} must be true or false'}), 400
+        elif value not in allowed:
+            return jsonify({'error': f"{name} must be one of: {', '.join(allowed)}"}), 400
+
+    current = _governance_payload(tenant)['settings']
+    settings = get_or_create_tenant_settings(tenant, persist=True)
+    changed = []
+    for name, value in data.items():
+        if current[name] == value:
+            continue
+        setattr(settings, name, value)
+        changed.append(name)
+        log_admin_action(
+            tenant_id=tenant.id,
+            actor_user_id=g.current_user.id,
+            action_type='update_decision_governance',
+            target_entity='tenant_settings',
+            target_id=settings.id,
+            details={'setting': name, 'previous': current[name], 'value': value},
+        )
+    db.session.commit()
+
+    payload = _governance_payload(tenant)
+    payload['changed'] = changed
+    payload['message'] = 'Decision rules saved' if changed else 'No change'
+    return jsonify(payload)
+
+
 @app.route('/api/tenant/decisions/bulk-type', methods=['POST'])
 @login_required
 def api_bulk_set_decision_type():
@@ -3410,10 +3510,12 @@ def api_create_decision():
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
 
-    # Validate status if provided
-    status = sanitized.get('status', 'proposed')
-    if status not in ArchitectureDecision.VALID_STATUSES:
-        return jsonify({'error': f'Invalid status. Must be one of: {", ".join(ArchitectureDecision.VALID_STATUSES)}'}), 400
+    # Status at creation: proposed or accepted (decision_lifecycle checks it,
+    # and that the user may create an accepted decision)
+    status = sanitized.get('status') or 'proposed'
+    allow_duplicate = data.get('allow_duplicate', False)
+    if not isinstance(allow_duplicate, bool):
+        return jsonify({'error': 'allow_duplicate must be true or false'}), 400
 
     # Get or generate tenant prefix and next decision number
     domain = g.current_user.sso_domain
@@ -3446,6 +3548,7 @@ def api_create_decision():
             owner_email=owner_email,
             actor=g.current_user,
             channel=decision_lifecycle.CHANNEL_WEB,
+            allow_duplicate=allow_duplicate,
         ).decision
 
         # Handle infrastructure associations
@@ -3461,11 +3564,15 @@ def api_create_decision():
             apply_decision_space_links(decision, data.get('space_ids'), tenant.id, g.current_user.id)
         if normalized_relationships:
             sync_decision_relationships(decision, normalized_relationships, actor=g.current_user,
-                                        channel=decision_lifecycle.CHANNEL_WEB)
+                                        channel=decision_lifecycle.CHANNEL_WEB,
+                                        note=sanitized.get('change_reason'))
         db.session.commit()
-    except (ValueError, decision_lifecycle.LifecycleError) as exc:
+    except decision_lifecycle.LifecycleError as exc:
         db.session.rollback()
-        return jsonify({'error': getattr(exc, 'message', None) or str(exc)}), 400
+        return lifecycle_error_response(exc)
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify({'error': str(exc)}), 400
 
     # Send notifications - try domain-specific config first, fall back to system config
     email_config = EmailConfig.query.filter_by(domain=g.current_user.sso_domain, enabled=True).first()
@@ -3499,7 +3606,29 @@ def api_create_decision():
         except Exception as e:
             logger.warning(f"Failed to send Slack notification for new decision: {e}")
 
-    return jsonify(decision.to_dict(include_spaces=True, include_relationships=True)), 201
+    # A decision this one supersedes changed its status
+    _notify_web_status_changes()
+
+    payload = decision.to_dict(include_spaces=True, include_relationships=True)
+    payload['status_rules'] = decision_lifecycle.status_rules_for(decision, g.current_user)
+    return jsonify(payload), 201
+
+
+@app.route('/api/decisions/creation-rules', methods=['GET'])
+@login_required
+def api_decision_creation_rules():
+    """The statuses the signed-in user may create a decision with (the create form reads it).
+
+    Computed by decision_lifecycle with the same checks as POST /api/decisions,
+    for the user's own organisation only.
+    """
+    if is_master_account():
+        return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
+    tenant = get_current_tenant()
+    if not tenant:
+        return jsonify({'error': 'Tenant not found'}), 404
+    return jsonify(decision_lifecycle.creation_rules_for(
+        g.current_user, tenant_id=tenant.id, channel=decision_lifecycle.CHANNEL_WEB))
 
 
 @app.route('/api/decisions/<int:decision_id>', methods=['GET'])
@@ -3515,7 +3644,229 @@ def api_get_decision(decision_id):
         domain=g.current_user.sso_domain,
         deleted_at=None
     ).first_or_404()
-    return jsonify(decision.to_dict_with_history())
+    return jsonify(_decision_payload(decision, g.current_user))
+
+
+# How a refused lifecycle change (decision_lifecycle.LifecycleError) is answered.
+# Every refusal is {"error": message, "code": code, ...details}; see
+# ee/docs/plans/decision-integrity-api-contract.md.
+LIFECYCLE_ERROR_HTTP_STATUS = {
+    decision_lifecycle.LifecycleError.NOT_PERMITTED: 403,
+    decision_lifecycle.LifecycleError.TRANSITION_NOT_ALLOWED: 409,
+    decision_lifecycle.LifecycleError.IS_SUPERSEDED: 409,
+    decision_lifecycle.LifecycleError.TEXT_LOCKED: 409,
+    decision_lifecycle.LifecycleError.DUPLICATE: 409,
+    decision_lifecycle.LifecycleError.NOT_SUPERSEDED: 409,
+    decision_lifecycle.LifecycleError.NO_SUCH_LINK: 404,
+}
+
+
+def lifecycle_error_response(exc):
+    body = {'error': exc.message, 'code': exc.code}
+    body.update(exc.details)
+    return jsonify(body), LIFECYCLE_ERROR_HTTP_STATUS.get(exc.code, 400)
+
+
+def _decision_payload(decision, user):
+    """A decision with its history and comments, and what this user may do with its status and text."""
+    payload = decision.to_dict_with_history()
+    payload['status_rules'] = decision_lifecycle.status_rules_for(decision, user)
+    return payload
+
+
+def _notify_web_status_change(decision, note):
+    """Email subscribers and post to Slack about a status change made in the web app."""
+    email_config = EmailConfig.query.filter_by(domain=decision.domain, enabled=True).first()
+    if not email_config:
+        email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    notify_subscribers_decision_updated(db, decision, email_config, note, True)
+    if is_slack_enabled():
+        try:
+            from ee.backend.slack.slack_service import notify_decision_status_changed
+            notify_decision_status_changed(decision)
+        except Exception as e:
+            logger.warning(f"Failed to send Slack notification for status change: {e}")
+
+
+def _notify_web_status_changes():
+    """After the commit: one notification per decision whose status changed in this request,
+    whatever moved it (a status change, a supersedes link added or removed, the superseding
+    decision deleted). Changes undone within the request are not sent."""
+    for change in decision_lifecycle.take_status_changes():
+        changed = db.session.get(ArchitectureDecision, change.decision_id)
+        if changed is None or changed.deleted_at is not None or changed.status == change.previous_status:
+            continue
+        try:
+            _notify_web_status_change(changed, change.note)
+        except Exception as e:
+            logger.warning(f"Failed to notify about a status change: {e}")
+
+
+@app.before_request
+def _forget_unsent_status_changes():
+    # A request starts with no queued status changes (decision_lifecycle.take_status_changes)
+    decision_lifecycle.discard_status_changes()
+
+
+def _web_decision_or_404(decision_id):
+    return ArchitectureDecision.query.filter_by(
+        id=decision_id,
+        domain=g.current_user.sso_domain,
+        deleted_at=None
+    ).first_or_404()
+
+
+def _status_note(data):
+    """The note of a status change request: sanitised text, or None. Raises ValueError."""
+    note = data.get('note')
+    if note is None:
+        return None
+    if not isinstance(note, str):
+        raise ValueError('note must be text')
+    if len(note) > decision_lifecycle.NOTE_MAX_LENGTH:
+        raise ValueError(f'The note must be {decision_lifecycle.NOTE_MAX_LENGTH} characters or fewer.')
+    return sanitize_text_field(note, max_length=decision_lifecycle.NOTE_MAX_LENGTH).strip() or None
+
+
+@app.route('/api/decisions/<int:decision_id>/status-rules', methods=['GET'])
+@login_required
+def api_get_decision_status_rules(decision_id):
+    """What the signed-in user may do with the decision's status and text (the status dialog reads it)."""
+    if is_master_account():
+        return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
+    decision = _web_decision_or_404(decision_id)
+    return jsonify(decision_lifecycle.status_rules_for(decision, g.current_user))
+
+
+@app.route('/api/decisions/<int:decision_id>/status', methods=['POST'])
+@login_required
+@track_endpoint('api_decisions_change_status')
+def api_change_decision_status(decision_id):
+    """Change a decision's status. Body: {"status": ..., "note": ...}.
+
+    The rules are decision_lifecycle's: only the moves allowed from the current
+    status, never 'superseded' (that comes from a supersedes link), the
+    organisation's authority setting, and a note when the organisation requires
+    one. The same status changes nothing and says so.
+    """
+    if is_master_account():
+        return jsonify({'error': 'Master accounts cannot modify decisions. Please log in with an SSO account.'}), 403
+    decision = _web_decision_or_404(decision_id)
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'No data provided'}), 400
+    new_status = data.get('status')
+    if new_status is None:
+        return jsonify({'error': 'Missing required field: status', 'code': 'invalid_status'}), 400
+    try:
+        note = _status_note(data)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': decision_lifecycle.LifecycleError.NOTE_TOO_LONG
+                        if 'characters' in str(exc) else 'invalid_note'}), 400
+
+    try:
+        outcome = decision_lifecycle.change_status(
+            decision, new_status, actor=g.current_user, channel=decision_lifecycle.CHANNEL_WEB, note=note)
+    except decision_lifecycle.LifecycleError as exc:
+        db.session.rollback()
+        return lifecycle_error_response(exc)
+
+    display = decision_lifecycle.display_id(decision)
+    if not outcome.changed:
+        return jsonify({
+            'message': f'No change: {display} already has the status {decision.status}. Nothing was recorded.',
+            'changed': False,
+            'previous_status': outcome.previous_status,
+            'decision': _decision_payload(decision, g.current_user),
+        })
+
+    db.session.commit()
+    _notify_web_status_changes()
+    return jsonify({
+        'message': f'Status of {display} changed from {outcome.previous_status} to {decision.status}',
+        'changed': True,
+        'previous_status': outcome.previous_status,
+        'decision': _decision_payload(decision, g.current_user),
+    })
+
+
+@app.route('/api/decisions/<int:decision_id>/undo-supersede', methods=['POST'])
+@login_required
+@track_endpoint('api_decisions_undo_supersede')
+def api_undo_supersede(decision_id):
+    """Undo a supersede: remove every active supersedes link pointing at this decision.
+
+    Body: {"note": ...}. The decision gets back the status it had before it was
+    superseded. Needs authority over this decision, and a note when the
+    organisation requires one.
+    """
+    if is_master_account():
+        return jsonify({'error': 'Master accounts cannot modify decisions. Please log in with an SSO account.'}), 403
+    decision = _web_decision_or_404(decision_id)
+
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'No data provided'}), 400
+    try:
+        note = _status_note(data)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': decision_lifecycle.LifecycleError.NOTE_TOO_LONG
+                        if 'characters' in str(exc) else 'invalid_note'}), 400
+
+    links = decision_lifecycle.active_supersedes_links(decision)
+    display = decision_lifecycle.display_id(decision)
+    if not links:
+        return lifecycle_error_response(decision_lifecycle.LifecycleError(
+            decision_lifecycle.LifecycleError.NOT_SUPERSEDED,
+            f'{display} is not superseded by another decision, so there is no supersede to undo.'
+            + (' It is marked superseded without a link: change its status instead.'
+               if decision.status == 'superseded' else ''),
+            current=decision.status,
+        ))
+
+    previous = decision.status
+    removed = []
+    try:
+        # Every live link goes (older data may hold more than one); the status given back
+        # is the one the oldest link recorded: the status before it was first superseded
+        for link in links:
+            source = link.source_decision
+            decision_lifecycle.remove_relationship(
+                link, actor=g.current_user, channel=decision_lifecycle.CHANNEL_WEB, note=note,
+                restore_status_from=links[0])
+            removed.append({'id': source.id, 'display_id': decision_lifecycle.display_id(source)})
+    except decision_lifecycle.LifecycleError as exc:
+        db.session.rollback()
+        return lifecycle_error_response(exc)
+    db.session.commit()
+    _notify_web_status_changes()
+
+    if decision.status == 'superseded':
+        # It was marked superseded without a link before the link was added
+        message = (f'{display} is no longer superseded by another decision. It was marked superseded '
+                   'without a link before, so it stays superseded.')
+    else:
+        message = f'{display} is no longer superseded; its status is {decision.status} again.'
+    return jsonify({
+        'message': message,
+        'previous_status': previous,
+        'restored_status': decision.status,
+        'removed_links': removed,
+        'decision': _decision_payload(decision, g.current_user),
+    })
+
+
+def _owner_id_value(value):
+    """owner_id from a request as an integer (None when empty or not a number)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 @app.route('/api/decisions/<int:decision_id>', methods=['PUT'])
@@ -3571,6 +3922,20 @@ def api_update_decision(decision_id):
     if 'status' in sanitized and sanitized['status'] not in ArchitectureDecision.VALID_STATUSES:
         return jsonify({'error': f'Invalid status. Must be one of: {", ".join(ArchitectureDecision.VALID_STATUSES)}'}), 400
 
+    # The status is not changed by editing: a status equal to the current one is
+    # ignored (the edit form sends it), a different one is refused
+    if 'status' in sanitized:
+        if sanitized['status'] != decision.status:
+            return jsonify({
+                'error': ('The status is not changed by editing the decision. Use Change status '
+                          f'(POST /api/decisions/{decision.id}/status) with a note.'),
+                'code': 'use_status_route',
+                'status_route': f'/api/decisions/{decision.id}/status',
+                'current': decision.status,
+                'requested': sanitized['status'],
+            }), 400
+        del sanitized['status']
+
     # Optional type: one of the tenant's current template, or the one already
     # stored on this decision (a type kept from an earlier template stays valid)
     decision_type_changed = False
@@ -3588,7 +3953,7 @@ def api_update_decision(decision_id):
     # Check if there are actual changes. Every field is compared: an edit that
     # changes the text and the status is a status change too.
     has_changes = decision_type_changed
-    for field in ['title', 'context', 'decision', 'status', 'consequences']:
+    for field in ['title', 'context', 'decision', 'consequences']:
         if field in sanitized and sanitized[field] != getattr(decision, field):
             has_changes = True
 
@@ -3596,10 +3961,11 @@ def api_update_decision(decision_id):
     owner_changed = False
     old_owner_id = decision.owner_id
     old_owner_email = decision.owner_email
-    if 'owner_id' in data and owner_id != decision.owner_id:
+    # (an id sent as text and an address that differs only in case are the same owner)
+    if 'owner_id' in data and _owner_id_value(owner_id) != decision.owner_id:
         has_changes = True
         owner_changed = True
-    if 'owner_email' in data and owner_email != decision.owner_email:
+    if 'owner_email' in data and (owner_email or '').lower() != (decision.owner_email or '').lower():
         has_changes = True
         owner_changed = True
 
@@ -3610,7 +3976,7 @@ def api_update_decision(decision_id):
         has_changes = True
 
     if not has_changes:
-        return jsonify(decision.to_dict_with_history())
+        return jsonify(_decision_payload(decision, g.current_user))
 
     # One history entry for the edit (the state before it), then the new values
     change_reason = sanitized.get('change_reason', None)
@@ -3628,11 +3994,18 @@ def api_update_decision(decision_id):
             pass  # not a list of ids: apply_decision_space_links refuses it below
     field_changes = {
         field: sanitized[field]
-        for field in ('title', 'context', 'decision', 'consequences', 'status')
+        for field in ('title', 'context', 'decision', 'consequences')
         if field in sanitized
     }
     if decision_type_changed:
         field_changes['decision_type'] = new_decision_type
+    # Take every row lock this request needs at once, in ascending id order: the
+    # decision itself (edit_decision locks it for a text change) and the decisions a
+    # supersedes link added or removed moves (sync_decision_relationships locks them)
+    to_lock = [decision]
+    if relationships_changed:
+        to_lock += supersedes_targets_of_sync(decision, normalized_relationships)
+    lock_decisions(to_lock)
     try:
         edit = decision_lifecycle.edit_decision(
             decision, field_changes,
@@ -3643,7 +4016,7 @@ def api_update_decision(decision_id):
         )
     except decision_lifecycle.LifecycleError as exc:
         db.session.rollback()
-        return jsonify({'error': exc.message}), 400
+        return lifecycle_error_response(exc)
     status_changed = edit.status_changed
 
     # Handle owner updates
@@ -3683,8 +4056,11 @@ def api_update_decision(decision_id):
     try:
         if relationship_changes_requested:
             sync_decision_relationships(decision, normalized_relationships, actor=g.current_user,
-                                        channel=decision_lifecycle.CHANNEL_WEB)
+                                        channel=decision_lifecycle.CHANNEL_WEB, note=change_reason)
         db.session.commit()
+    except decision_lifecycle.LifecycleError as exc:
+        db.session.rollback()
+        return lifecycle_error_response(exc)
     except ValueError as exc:
         db.session.rollback()
         return jsonify({'error': str(exc)}), 400
@@ -3722,15 +4098,10 @@ def api_update_decision(decision_id):
             except Exception as e:
                 logger.warning(f"Failed to notify decision owner on update: {e}")
 
-    # Send Slack notification if status changed (Enterprise only)
-    if status_changed and is_slack_enabled():
-        try:
-            from ee.backend.slack.slack_service import notify_decision_status_changed
-            notify_decision_status_changed(decision)
-        except Exception as e:
-            logger.warning(f"Failed to send Slack notification for status change: {e}")
+    # Decisions whose status a supersedes link added or removed here changed
+    _notify_web_status_changes()
 
-    return jsonify(decision.to_dict_with_history())
+    return jsonify(_decision_payload(decision, g.current_user))
 
 
 @app.route('/api/decisions/<int:decision_id>', methods=['DELETE'])
@@ -3856,6 +4227,8 @@ def api_delete_decision(decision_id):
     )
 
     db.session.commit()
+    # The decisions it superseded got their earlier status back
+    _notify_web_status_changes()
 
     return jsonify({
         'message': 'Decision deleted successfully',
@@ -9874,7 +10247,7 @@ def api_delete_tenant(domain):
                 # Super admin deletion: no user, channel 'system'
                 decision_lifecycle.delete_decision(
                     decision, actor=None, channel=decision_lifecycle.CHANNEL_SYSTEM,
-                    now=deletion_time, retention_days=retention_days,
+                    now=deletion_time, retention_days=retention_days, undo_supersedes=False,
                 )
 
         # Soft-delete the tenant (keep the record but mark as deleted)
@@ -9950,10 +10323,14 @@ def api_restore_tenant(domain):
         # Restore all soft-deleted decisions
         decisions = ArchitectureDecision.query.filter_by(tenant_id=tenant.id).all()
         restored_count = 0
+        restored = []
         for decision in decisions:
             if decision.deleted_at:
                 decision_lifecycle.restore_decision(decision, channel=decision_lifecycle.CHANNEL_SYSTEM)
                 restored_count += 1
+                restored.append(decision)
+        # A supersedes link that no longer describes its target is not brought back
+        decision_lifecycle.reconcile_restored_supersedes(restored)
 
         # A tenant audit log entry needs a tenant user as its actor and a super
         # admin is not one. Writing one with no actor failed on the NOT NULL
@@ -13448,21 +13825,29 @@ def teams_tab_create_decision():
 
     from models import Space, DecisionSpace
 
-    # Create the decision (the tab has always left updated_by empty)
-    decision = decision_lifecycle.create_decision(
-        tenant_id=tenant.id,
-        domain=tenant.domain,
-        title=title,
-        status=status,
-        context=text_field('context'),
-        decision=text_field('decision'),
-        consequences=text_field('consequences'),
-        owner_id=user.id,
-        created_at=datetime.now(timezone.utc),
-        actor=user,
-        channel=decision_lifecycle.CHANNEL_TEAMS,
-        record_updated_by=False,
-    ).decision
+    # Create the decision (the tab has always left updated_by empty). The tab
+    # shows a refusal's message (a duplicate title is not created anyway).
+    try:
+        decision = decision_lifecycle.create_decision(
+            tenant_id=tenant.id,
+            domain=tenant.domain,
+            title=title,
+            status=status,
+            context=text_field('context'),
+            decision=text_field('decision'),
+            consequences=text_field('consequences'),
+            # The tab makes the creator the owner unless the organisation leaves
+            # assigning owners to admins and stewards (then it has none)
+            owner_id=user.id,
+            owner_is_default=True,
+            created_at=datetime.now(timezone.utc),
+            actor=user,
+            channel=decision_lifecycle.CHANNEL_TEAMS,
+            record_updated_by=False,
+        ).decision
+    except decision_lifecycle.LifecycleError as exc:
+        db.session.rollback()
+        return lifecycle_error_response(exc)
 
     # Link to the chosen space (one of this tenant's), or to the default one
     # when none was chosen
@@ -13479,6 +13864,7 @@ def teams_tab_create_decision():
     db.session.commit()
 
     logger.info(f"Teams Tab: Created decision {decision.id} for tenant {tenant.domain}")
+    notify_decision_event(db, decision, 'created', channel=decision_lifecycle.CHANNEL_TEAMS)
 
     return jsonify({'decision': _teams_tab_decision_json(decision)}), 201
 

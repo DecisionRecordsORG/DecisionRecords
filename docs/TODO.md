@@ -48,6 +48,14 @@ Update rules:
 - [ ] Decide whether the super admin should see a tenant's industry and template (as with the team profile). Today they are visible to the tenant only and are not sent to analytics; the privacy wording that covers the team profile does not mention the industry answer.
 - [ ] Not built, by decision: per-space templates, custom templates, translated templates, a guided rewrite of old decisions, example decisions created as records.
 
+## Decision integrity (deferred from the 2026-12-01 change; see `docs/decision-lifecycle.md`)
+
+- [ ] Tamper evidence (layer E of the design): chain each history entry to the one before by a hash, so a change made directly in the database can be detected. Today the trail is protected against the application only.
+- [ ] A notification digest: an organisation that ratifies many decisions one at a time sends one email (and one Slack post) per status change. Offer a digest or batching.
+- [ ] `DELETE /api/decisions/<id>` writes the decision's title into the audit log entry. The audit log outlives the decision (it lives as long as the organisation), so the title survives the decision's permanent removal. Decide whether to record only the display id.
+- [ ] `decision_lifecycle.edit_decision` stores the text it is given; only the web route sanitises before calling it (`create_decision` sanitises itself). Sanitise in the module so a future channel cannot store markup.
+- [ ] The row locks (the organisation row on create, the decision row on a status change or supersede) are tested on SQLite and by inspecting the SQL, not under real concurrent requests on PostgreSQL. Add a concurrency test against PostgreSQL in CI.
+
 ## Data Retention
 
 - [ ] After the first Enterprise deploy with automatic retention, open Super Admin > Data retention on production, read what is waiting and what was held back, take a database backup, and release the held back categories deliberately. Nothing has run there before.
@@ -148,3 +156,4 @@ Update rules:
 - [ ] Before the next Enterprise deploy, count in production the unrevoked API keys whose owner has no `tenant_memberships` row for the key's tenant (expected: none). Such a key stops working with the change above.
 - [ ] MCP was tested on 2026-11-24 with MCP Inspector CLI 2.16.0, the Python SDK 2.3.0, the TypeScript SDK 1.32.2 and Claude Code 2.1.331, on localhost. Not yet tested: claude.ai custom connectors, Cursor, VS Code, ChatGPT, and a real browser `Origin` through Cloudflare.
 - [ ] Prepare a ChatGPT plugin/app listing package for the MCP once the server contract is stable.
+- [ ] **PostgreSQL CI job is slow.** Each fixture-based test creates and drops the whole schema on PostgreSQL, about half a second per test, so the job grew from about 10 to about 25 minutes as tests were added (its limit was raised from 20 to 40 minutes on 2026-12-01). Options: create the schema once per session and truncate tables between tests, or split the job in two.

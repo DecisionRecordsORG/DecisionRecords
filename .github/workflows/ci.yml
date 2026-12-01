@@ -248,7 +248,10 @@ jobs:
   test-backend-postgres:
     name: Backend Tests (PostgreSQL)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Every fixture-based test creates and drops the schema on PostgreSQL
+    # (about half a second each). With some 2,700 such tests the job takes
+    # about 25 minutes; see docs/TODO.md for making it faster.
+    timeout-minutes: 40
 
     services:
       postgres:

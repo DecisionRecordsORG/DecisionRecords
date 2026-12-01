@@ -1571,6 +1571,8 @@ def run_retention(trigger, categories=None, now=None, release=None, started_by=N
     backlog_days = get_backlog_days()
     results = {}
 
+    clear_expired_idempotency_keys(now)
+
     def save(status=None, error=None):
         stored = db.session.get(RetentionRun, run_id)
         stored.results = dict(results)
@@ -1633,6 +1635,27 @@ def run_retention(trigger, categories=None, now=None, release=None, started_by=N
         category: (entry['status'], entry['affected']) for category, entry in results.items()
     })
     return stored.to_dict()
+
+
+def clear_expired_idempotency_keys(now=None):
+    """Forget the idempotency keys AI clients sent with creates more than 24 hours ago.
+
+    Part of every retention run, outside the categories and their volume
+    hold-back: a key is an opaque value, not personal data, and clearing it
+    erases nothing. The decision's updated_at does not move. Returns the number
+    of keys cleared; never raises.
+    """
+    import decision_lifecycle
+    try:
+        cleared = decision_lifecycle.clear_expired_idempotency_keys(now)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.exception('Retention: could not clear expired idempotency keys')
+        return 0
+    if cleared:
+        logger.info('Retention: cleared %d expired idempotency key(s)', cleared)
+    return cleared
 
 
 def legacy_results(run):

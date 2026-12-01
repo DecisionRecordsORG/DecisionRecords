@@ -282,7 +282,7 @@ def _collect(tenant):
         history_by_decision.setdefault(change.decision_id, []).append(change)
     events = {}
     for decision_id, changes in history_by_decision.items():
-        events.update(decision_lifecycle.describe_history(by_id[decision_id], changes))
+        events.update(decision_lifecycle.describe_history(by_id[decision_id], changes, resolve_related=False))
 
     for change in history:
         event = events[change.id]

@@ -1,9 +1,38 @@
+import html
+import re
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Tag-shaped text only: an element tag (`<a href=...>`, `</p>`, `<br/>`), a
+# comment, a declaration (`<!DOCTYPE ...>`) or a processing instruction. A '<'
+# that does not start one, as in 'x < 5 and y > 3', is ordinary text and stays.
+_TAG = re.compile(r'<!--.*?-->|</?[A-Za-z][^>]*>|<![A-Za-z\[][^>]*>|<\?[^>]*>', re.DOTALL)
+
+
+def _h(value):
+    """Text a person or another system supplied, safe to put in an HTML email body.
+
+    Stored text may hold the few tags and the entities the sanitiser lets through,
+    or (for records written before every channel sanitised) raw markup. Tags and
+    comments are removed (a '<' or '>' that is not part of one, as in 'x < 5', is
+    kept), entities read back as characters, and the result is escaped, so the
+    email shows text and never live markup: '<a href=...>x</a>' becomes 'x',
+    'a &amp; b' shows as 'a & b', and '&lt;script&gt;' shows as '<script>'.
+    Plain-text parts are not passed through this.
+    """
+    if value is None:
+        return ''
+    text = _TAG.sub('', str(value))
+    return html.escape(html.unescape(text), quote=True)
+
+
+def _url(value):
+    """An address for an href or an HTML body: escaped, otherwise as given."""
+    return html.escape(str(value), quote=True) if value is not None else ''
 
 
 def send_email(email_config, to_email, subject, html_content, text_content=None):
@@ -126,18 +155,18 @@ def notify_subscribers_new_decision(db, decision, email_config):
         <html>
         <body>
             <h2>New decision record</h2>
-            <p><strong>{decision_heading(decision)}</strong></p>
-            <p><strong>Status:</strong> {decision.status.capitalize()}</p>
-            <p><strong>Created by:</strong> {decision.creator.name if decision.creator else 'Unknown'}</p>
+            <p><strong>{_h(decision_heading(decision))}</strong></p>
+            <p><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
+            <p><strong>Created by:</strong> {_h(decision.creator.name if decision.creator else 'Unknown')}</p>
 
             <h3>Context</h3>
-            <p>{decision.context}</p>
+            <p>{_h(decision.context)}</p>
 
             <h3>Decision</h3>
-            <p>{decision.decision}</p>
+            <p>{_h(decision.decision)}</p>
 
             <h3>Consequences</h3>
-            <p>{decision.consequences}</p>
+            <p>{_h(decision.consequences)}</p>
 
             <hr>
             <p><small>You are receiving this because you subscribed to new decision notifications.</small></p>
@@ -201,19 +230,19 @@ def notify_subscribers_decision_updated(db, decision, email_config, change_reaso
         <html>
         <body>
             <h2>Decision record updated</h2>
-            <p><strong>{decision_heading(decision)}</strong></p>
-            <p><strong>Status:</strong> {decision.status.capitalize()}</p>
-            <p><strong>Updated by:</strong> {decision.updated_by.name if decision.updated_by else 'Unknown'}</p>
-            {f'<p><strong>Change reason:</strong> {change_reason}</p>' if change_reason else ''}
+            <p><strong>{_h(decision_heading(decision))}</strong></p>
+            <p><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
+            <p><strong>Updated by:</strong> {_h(decision.updated_by.name if decision.updated_by else 'Unknown')}</p>
+            {f'<p><strong>Change reason:</strong> {_h(change_reason)}</p>' if change_reason else ''}
 
             <h3>Context</h3>
-            <p>{decision.context}</p>
+            <p>{_h(decision.context)}</p>
 
             <h3>Decision</h3>
-            <p>{decision.decision}</p>
+            <p>{_h(decision.decision)}</p>
 
             <h3>Consequences</h3>
-            <p>{decision.consequences}</p>
+            <p>{_h(decision.consequences)}</p>
 
             <hr>
             <p><small>You are receiving this because you subscribed to decision update notifications.</small></p>
@@ -243,6 +272,65 @@ You are receiving this because you subscribed to decision update notifications.
         """
 
         send_email(email_config, subscriber.email, subject, html_content, text_content)
+
+
+def notify_decision_event(db, decision, event, note=None, channel=None):
+    """Tell subscribers about a new decision or a status change, from any channel.
+
+    The one rule for every channel (web, Slack, Teams, the MCP server and the AI
+    REST API): subscribers are emailed and, when Slack is connected, the event is
+    posted to Slack, except that the Slack channel does not post to Slack about
+    its own action (it confirms in Slack itself). Call it after the commit.
+    Never raises: the change is already saved.
+
+    event: 'created' or 'status_changed'.
+    """
+    from models import EmailConfig
+
+    try:
+        email_config = EmailConfig.query.filter_by(domain=decision.domain, enabled=True).first()
+        if not email_config:
+            email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+        if event == 'created':
+            notify_subscribers_new_decision(db, decision, email_config)
+        else:
+            notify_subscribers_decision_updated(db, decision, email_config, note, True)
+    except Exception as e:
+        logger.warning(f"Failed to email subscribers about a decision ({event}): {e}")
+
+    if channel == 'slack':
+        return
+    try:
+        from feature_flags import is_slack_enabled
+        if is_slack_enabled():
+            if event == 'created':
+                from ee.backend.slack.slack_service import notify_decision_created
+                notify_decision_created(decision)
+            else:
+                from ee.backend.slack.slack_service import notify_decision_status_changed
+                notify_decision_status_changed(decision)
+    except Exception as e:
+        logger.warning(f"Failed to send Slack notification about a decision ({event}): {e}")
+
+
+def notify_status_changes(db, channel=None):
+    """After the commit: notify, once per decision, every status change queued in this
+    transaction by decision_lifecycle, whatever caused it (a status change, a supersedes
+    link added or removed, the superseding decision deleted), as notify_decision_event
+    does. A decision back at the status it started from is not notified. Never raises.
+    """
+    import decision_lifecycle
+    from models import ArchitectureDecision
+
+    for change in decision_lifecycle.take_status_changes():
+        try:
+            decision = db.session.get(ArchitectureDecision, change.decision_id)
+        except Exception as e:  # pragma: no cover - the change is saved; a lookup must not fail it
+            logger.warning(f"Could not load a decision to notify about its status: {e}")
+            continue
+        if decision is None or decision.deleted_at is not None or decision.status == change.previous_status:
+            continue
+        notify_decision_event(db, decision, 'status_changed', note=change.note, channel=channel)
 
 
 def notify_decision_owner(email_config, decision, owner_email, owner_name=None, base_url=None):
@@ -280,17 +368,17 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
         <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
             <h2 style="color: #3f51b5;">Decision owner assignment</h2>
 
-            <p>Hi {name},</p>
+            <p>Hi {_h(name)},</p>
 
             <p>You have been assigned as the <strong>decision owner</strong> for the following decision:</p>
 
             <div style="background-color: #f5f5f5; padding: 16px; border-radius: 8px; margin: 20px 0;">
-                <h3 style="margin: 0 0 8px 0; color: #1976d2;">{decision_heading(decision)}</h3>
-                <p style="margin: 4px 0;"><strong>Status:</strong> {decision.status.capitalize()}</p>
-                <p style="margin: 4px 0;"><strong>Created by:</strong> {creator_name}</p>
+                <h3 style="margin: 0 0 8px 0; color: #1976d2;">{_h(decision_heading(decision))}</h3>
+                <p style="margin: 4px 0;"><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
+                <p style="margin: 4px 0;"><strong>Created by:</strong> {_h(creator_name)}</p>
             </div>
 
-            {f'<div style="text-align: center; margin: 20px 0;"><a href="{decision_url}" style="display: inline-block; background-color: #3f51b5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Decision</a></div>' if decision_url else ''}
+            {f'<div style="text-align: center; margin: 20px 0;"><a href="{_url(decision_url)}" style="display: inline-block; background-color: #3f51b5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Decision</a></div>' if decision_url else ''}
 
             <p style="color: #666; font-size: 14px;">
                 As the decision owner, you are recorded as the person who made this decision.
@@ -337,14 +425,14 @@ def send_setup_token_email(email_config, user_name, user_email, setup_url, expir
     <html>
     <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
         <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">Welcome to {app_name}!</h2>
+            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}!</h2>
 
-            <p>Hi {user_name},</p>
+            <p>Hi {_h(user_name)},</p>
 
             <p>Your account has been approved! Please click the button below to set up your login credentials (passkey or password).</p>
 
             <div style="text-align: center; margin: 30px 0;">
-                <a href="{setup_url}"
+                <a href="{_url(setup_url)}"
                    style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
                           text-decoration: none; border-radius: 6px; font-weight: bold;">
                     Set Up Your Account
@@ -359,13 +447,13 @@ def send_setup_token_email(email_config, user_name, user_email, setup_url, expir
                 If the button doesn't work, copy and paste this link into your browser:
             </p>
             <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {setup_url}
+                {_url(setup_url)}
             </p>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 
             <p style="color: #999; font-size: 12px;">
-                If you didn't request access to {app_name}, you can safely ignore this email.
+                If you didn't request access to {_h(app_name)}, you can safely ignore this email.
             </p>
         </div>
     </body>
@@ -403,12 +491,12 @@ def send_account_setup_email(email_config, user_name, user_email, setup_url, exp
         <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
             <h2 style="color: #3f51b5;">Complete Your Account Setup</h2>
 
-            <p>Hi {user_name},</p>
+            <p>Hi {_h(user_name)},</p>
 
-            <p>Your account{org_text} has been created! Please click the button below to set up your login credentials (passkey or password).</p>
+            <p>Your account{_h(org_text)} has been created! Please click the button below to set up your login credentials (passkey or password).</p>
 
             <div style="text-align: center; margin: 30px 0;">
-                <a href="{setup_url}"
+                <a href="{_url(setup_url)}"
                    style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
                           text-decoration: none; border-radius: 6px; font-weight: bold;">
                     Complete Account Setup
@@ -423,13 +511,13 @@ def send_account_setup_email(email_config, user_name, user_email, setup_url, exp
                 If the button doesn't work, copy and paste this link into your browser:
             </p>
             <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {setup_url}
+                {_url(setup_url)}
             </p>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 
             <p style="color: #999; font-size: 12px;">
-                If you didn't sign up for {app_name}, you can safely ignore this email.
+                If you didn't sign up for {_h(app_name)}, you can safely ignore this email.
             </p>
         </div>
     </body>
@@ -465,12 +553,12 @@ def send_account_recovery_email(email_config, user_name, user_email, recovery_ur
         <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
             <h2 style="color: #3f51b5;">Account Recovery</h2>
 
-            <p>Hi {user_name},</p>
+            <p>Hi {_h(user_name)},</p>
 
-            <p>We received a request to reset your login credentials for {app_name}. Click the button below to set up a new passkey or password.</p>
+            <p>We received a request to reset your login credentials for {_h(app_name)}. Click the button below to set up a new passkey or password.</p>
 
             <div style="text-align: center; margin: 30px 0;">
-                <a href="{recovery_url}"
+                <a href="{_url(recovery_url)}"
                    style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
                           text-decoration: none; border-radius: 6px; font-weight: bold;">
                     Reset My Credentials
@@ -485,7 +573,7 @@ def send_account_recovery_email(email_config, user_name, user_email, recovery_ur
                 If the button doesn't work, copy and paste this link into your browser:
             </p>
             <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {recovery_url}
+                {_url(recovery_url)}
             </p>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
@@ -543,11 +631,11 @@ def send_feedback_email(email_config, sender_name, sender_email, feedback_messag
             <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 140px;">From:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{sender_name}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(sender_name)}</td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{sender_email}">{sender_email}</a></td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(sender_email)}">{_h(sender_email)}</a></td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Consent:</td>
@@ -557,13 +645,13 @@ def send_feedback_email(email_config, sender_name, sender_email, feedback_messag
 
             <h3 style="color: #555;">Feedback Message:</h3>
             <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{feedback_message}</p>
+                <p style="white-space: pre-wrap; margin: 0;">{_h(feedback_message)}</p>
             </div>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 
             <p style="color: #999; font-size: 12px;">
-                This feedback was submitted through the {app_name} website.
+                This feedback was submitted through the {_h(app_name)} website.
             </p>
         </div>
     </body>
@@ -598,7 +686,7 @@ def _team_focus_email_parts(team_focus, label_width=None):
     html_row = f"""
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;{width}">Team decides about:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{team_focus}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(team_focus)}</td>
                 </tr>"""
     return html_row, f"Team decides about: {team_focus}\n"
 
@@ -624,23 +712,23 @@ def send_contact_email(email_config, sender_name, sender_email, message, app_nam
             <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 140px;">From:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{sender_name}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(sender_name)}</td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{sender_email}">{sender_email}</a></td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(sender_email)}">{_h(sender_email)}</a></td>
                 </tr>{team_focus_row}
             </table>
 
             <h3 style="color: #555;">Message:</h3>
             <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{message}</p>
+                <p style="white-space: pre-wrap; margin: 0;">{_h(message)}</p>
             </div>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 
             <p style="color: #999; font-size: 12px;">
-                This message was submitted through the {app_name} website contact form.
+                This message was submitted through the {_h(app_name)} website contact form.
             </p>
         </div>
     </body>
@@ -684,31 +772,31 @@ def send_sponsorship_inquiry_email(email_config, org_name, contact_email, contac
             <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 150px;">Organisation:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{org_name}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(org_name)}</td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{contact_email}">{contact_email}</a></td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(contact_email)}">{_h(contact_email)}</a></td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Person:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{contact_display}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(contact_display)}</td>
                 </tr>
                 <tr>
                     <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Area of Interest:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{area_display}</td>
+                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(area_display)}</td>
                 </tr>{team_focus_row}
             </table>
 
             <h3 style="color: #555;">Message:</h3>
             <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{message_display}</p>
+                <p style="white-space: pre-wrap; margin: 0;">{_h(message_display)}</p>
             </div>
 
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
 
             <p style="color: #999; font-size: 12px;">
-                This sponsorship inquiry was submitted through the {app_name} website.
+                This sponsorship inquiry was submitted through the {_h(app_name)} website.
             </p>
         </div>
     </body>

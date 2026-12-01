@@ -407,16 +407,20 @@ test.describe('Decision Form - Space Selector (Modal)', () => {
     await page.locator('mat-dialog-container textarea[formcontrolname="decision"]').fill('We decided to test spaces');
     await page.locator('mat-dialog-container textarea[formcontrolname="consequences"]').fill('Better test coverage');
 
-    // Select a space if available - use force: true to bypass mat-label overlay
-    const spaceSelector = page.locator('mat-dialog-container .side-panel mat-select, mat-dialog-container mat-form-field:has(mat-label:has-text("Select spaces")) mat-select').first();
+    // Add a second space if the organisation has one (the default space is already chosen).
+    // The spaces select is the multiple one; the side panel also has the decision type select.
+    const spaceSelector = page.locator('mat-dialog-container mat-select[placeholder="Select spaces"]').first();
     if (await spaceSelector.isVisible({ timeout: 3000 }).catch(() => false)) {
       await spaceSelector.click({ force: true });
-      await page.waitForTimeout(500);
-      const generalOption = page.locator('mat-option:has-text("General")');
-      if (await generalOption.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await generalOption.click();
-        await page.keyboard.press('Escape');
+      const panel = page.locator('[role="listbox"]').last();
+      await expect(panel).toBeVisible({ timeout: 3000 });
+      const unselectedOption = panel.locator('mat-option:not(.mdc-list-item--selected)').first();
+      if (await unselectedOption.count() > 0) {
+        await unselectedOption.click();
       }
+      // A multiple select stays open after a choice; close it by clicking beside it
+      await page.locator('.cdk-overlay-transparent-backdrop').click();
+      await expect(panel).toBeHidden({ timeout: 3000 });
     }
 
     // Submit via the Create Decision button in the modal footer

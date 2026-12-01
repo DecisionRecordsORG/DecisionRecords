@@ -69,6 +69,11 @@ async function globalSetup() {
     } else {
       console.log('Admin login successful');
 
+      // Writes need the CSRF token of the session, as the app sends it
+      const csrfResponse = await apiContext.get('/api/auth/csrf-token');
+      const csrfBody = await csrfResponse.json().catch(() => ({}));
+      const csrfHeaders = { 'X-CSRF-Token': csrfBody.csrf_token || csrfResponse.headers()['x-csrf-token'] || '' };
+
       // Create additional spaces (we need at least 2 for space filter tests)
       // Note: "General" default space is created automatically
       const testSpaces = [
@@ -80,7 +85,8 @@ async function globalSetup() {
 
       for (const space of testSpaces) {
         const spaceResponse = await apiContext.post('/api/spaces', {
-          data: space
+          data: space,
+          headers: csrfHeaders
         });
         if (!spaceResponse.ok()) {
           console.warn(`Warning: Could not create space ${space.name}. Response:`, await spaceResponse.text());
@@ -123,7 +129,8 @@ async function globalSetup() {
 
       for (const decision of testDecisions) {
         const decisionResponse = await apiContext.post('/api/decisions', {
-          data: decision
+          data: decision,
+          headers: csrfHeaders
         });
         if (!decisionResponse.ok()) {
           console.warn(`Warning: Could not create decision "${decision.title}". Response:`, await decisionResponse.text());
@@ -135,7 +142,8 @@ async function globalSetup() {
           if (generalSpaceId && createdSpaceIds.length > 0) {
             const spaceIds = [generalSpaceId, createdSpaceIds[0]]; // Link to General + first custom space
             const linkResponse = await apiContext.put(`/api/decisions/${decisionData.id}/spaces`, {
-              data: { space_ids: spaceIds }
+              data: { space_ids: spaceIds },
+              headers: csrfHeaders
             });
             if (linkResponse.ok()) {
               console.log(`  Linked decision to ${spaceIds.length} spaces`);

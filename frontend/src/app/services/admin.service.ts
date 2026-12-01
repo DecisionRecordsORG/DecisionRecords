@@ -10,6 +10,8 @@ import {
   RoleRequest,
   DecisionRelationshipSettings,
   DecisionRelationshipSettingsResponse,
+  GovernanceResponse,
+  GovernanceSettings,
 } from '../models/decision.model';
 
 export interface CreateSSOConfigRequest {
@@ -210,6 +212,16 @@ export class AdminService {
   }
 
   // AI Integration Settings
+  /** The organisation's decision rules (admins only). */
+  getGovernance(): Observable<GovernanceResponse> {
+    return this.http.get<GovernanceResponse>('/api/tenant/governance');
+  }
+
+  /** Change one or more of the decision rules; a field left out keeps its value. */
+  updateGovernance(settings: Partial<GovernanceSettings>): Observable<GovernanceResponse> {
+    return this.http.put<GovernanceResponse>('/api/tenant/governance', settings);
+  }
+
   getAISettings(): Observable<AISettings> {
     return this.http.get<AISettings>('/api/tenant/ai/config');
   }

@@ -103,7 +103,8 @@ class TestMcpTrail:
 
     def test_status_change_parity(self, session, key_handler, sample_decision, sample_user):
         api_key, handler = key_handler
-        ok, result = handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted'})
+        ok, result = handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted',
+                                                                     'reason': 'Agreed'})
         assert ok, result
 
         [entry] = _entries(sample_decision.id)
@@ -139,16 +140,17 @@ class TestMcpTrail:
 
         ok, _ = handler.execute_tool('link_decisions', {
             'source_decision_id': str(newer.id), 'target_decision_id': str(sample_decision.id),
-            'relationship_type': 'related_to'})
+            'relationship_type': 'depends_on'})
         assert ok
         link = _entries(newer.id)[-1]
         assert link.event_type == 'relationship_changed'
         assert json.loads(link.changed_fields) == ['relationships']
         assert link.related_decision_id == sample_decision.id
-        assert link.change_reason.startswith('Updated relationship related_to to ')
+        assert link.change_reason.startswith('Updated relationship depends_on to ')
 
         ok, _ = handler.execute_tool('supersede_decision', {
-            'source_decision_id': str(newer.id), 'target_decision_id': str(sample_decision.id)})
+            'source_decision_id': str(newer.id), 'target_decision_id': str(sample_decision.id),
+            'notes': 'Replaced'})
         assert ok
         assert [e.event_type for e in _entries(newer.id)] == ['relationship_changed', 'relationship_changed']
         superseded = _entries(sample_decision.id)[-1]
@@ -178,7 +180,7 @@ class TestMcpTrail:
         session.flush()
         sample_decision.title = 'Renamed'
         session.commit()
-        handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted'})
+        handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted', 'reason': 'Agreed'})
 
         ok, result = handler.execute_tool('get_decision_history', {'id': 'ADR-1', 'limit': 1, 'offset': 1})
         assert ok
@@ -194,7 +196,8 @@ class TestMcpTrail:
     def test_oauth_apps_are_recorded_by_grant_and_named_only_when_known(
             self, session, tenant, sample_user, sample_membership, sample_decision, client_id, shown):
         grant, handler = self._oauth_handler(tenant, sample_user, client_id)
-        ok, result = handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted'})
+        ok, result = handler.execute_tool('update_decision_status', {'id': 'ADR-1', 'status': 'accepted',
+                                                                     'reason': 'Agreed'})
         assert ok, result
 
         [entry] = _entries(sample_decision.id)
@@ -241,7 +244,8 @@ class TestRestTrail:
 
     def test_status_change_parity(self, real_app, setup):
         client = real_app.test_client()
-        response = client.put(f"/api/ai/decisions/{setup['decision'].id}/status", json={'status': 'accepted'},
+        response = client.put(f"/api/ai/decisions/{setup['decision'].id}/status",
+                              json={'status': 'accepted', 'reason': 'Agreed'},
                               headers={'Authorization': f"Bearer {setup['secret']}"})
         assert response.status_code == 200, response.get_json()
 
@@ -296,7 +300,8 @@ class TestSlackTrail:
             'type': 'view_submission', 'team': {'id': 'T-TRAIL'}, 'user': {'id': 'U1'},
             'view': {'callback_id': 'change_status',
                      'private_metadata': f'{sample_decision.id}:{sample_user.id}:C1',
-                     'state': {'values': {'status_block': {'new_status': {'selected_option': {'value': 'accepted'}}}}}},
+                     'state': {'values': {'status_block': {'new_status': {'selected_option': {'value': 'accepted'}}},
+                                          'note_block': {'note': {'value': 'Agreed in the channel'}}}}},
         }
         with patch('threading.Thread'):
             response = service.handle_interaction(payload)
@@ -306,7 +311,8 @@ class TestSlackTrail:
         assert _event(entry) == {**STATUS_CHANGE, 'title': 'Test Decision'}
         assert entry.channel == 'slack'
         assert entry.client_ref_kind is None
-        assert entry.change_reason == 'Status changed from Slack'
+        # Step 1b: the person's note (was the fixed text 'Status changed from Slack')
+        assert entry.change_reason == 'Agreed in the channel'
 
     def test_create_writes_a_created_entry(self, session, service, sample_user):
         payload = {

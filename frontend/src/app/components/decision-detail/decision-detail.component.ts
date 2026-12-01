@@ -14,17 +14,26 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatDialogModule, MatDialog } from '@angular/material/dialog';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatAutocompleteModule } from '@angular/material/autocomplete';
-import { DecisionService, UpdateDecisionRequest } from '../../services/decision.service';
+import { CreateDecisionRequest, DecisionRelationshipInput, DecisionService, UpdateDecisionRequest } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { SpaceService } from '../../services/space.service';
-import { Decision, DecisionHistory, DecisionReference, DecisionRelationshipCatalog, DecisionStatus, Space, TenantMember } from '../../models/decision.model';
+import { CreationRules, Decision, DecisionReference, DecisionRefusal, DecisionRelationshipCatalog, Space, TenantMember, User } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
+import { DecisionStatusPanelComponent } from '../shared/decision-status-panel.component';
+import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.component';
+import { DecisionHistoryListComponent } from '../shared/decision-history-list.component';
+import { openStatusDialog } from '../shared/status-change-dialog.component';
+import { openUnsavedChangesDialog } from '../shared/unsaved-changes-dialog.component';
+import { duplicateRefusal, openDuplicateDialog } from '../shared/duplicate-decision-dialog.component';
 import { HasUnsavedChanges } from '../../guards/unsaved-changes.guard';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-copy';
 import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCopyFor } from '../../services/decision-template.service';
 import { Observable, of } from 'rxjs';
 import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operators';
+
+/** The fields an organisation's "locked" setting keeps from being edited. */
+const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
 
 @Component({
   selector: 'app-decision-detail',
@@ -46,7 +55,10 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
     MatDialogModule,
     MatTooltipModule,
     MatAutocompleteModule,
-    ConfirmDialogComponent
+    ConfirmDialogComponent,
+    DecisionStatusPanelComponent,
+    DecisionLockNoticeComponent,
+    DecisionHistoryListComponent
   ],
   template: `
     <div class="decision-detail-container">
@@ -72,43 +84,86 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
               </mat-card-title>
             </mat-card-header>
             <mat-card-content>
+              @if (!isNew && decision?.status_rules) {
+                <app-decision-status-panel [decision]="decision!" [tenant]="tenant"
+                                           [readOnly]="authService.isMasterAccount"
+                                           [beforeAction]="resolveUnsavedChanges"
+                                           (decisionChange)="onDecisionChanged($event)"></app-decision-status-panel>
+              }
+              @if (isNew && supersedesTarget) {
+                <p class="supersede-notice" data-testid="supersede-notice">
+                  <mat-icon>swap_horiz</mat-icon>
+                  <span>
+                    This new decision supersedes {{ supersedesTarget.display_id || ('ADR-' + supersedesTarget.id) }}
+                    ({{ supersedesTarget.title }}). When you create it, {{ supersedesTarget.display_id || ('ADR-' + supersedesTarget.id) }}
+                    becomes superseded.
+                  </span>
+                </p>
+              }
+              @if (textLocked) {
+                <app-decision-lock-notice [rules]="decision!.status_rules!"
+                                          [readOnly]="authService.isMasterAccount"
+                                          (reopen)="reopen()" (supersede)="startSupersede()"></app-decision-lock-notice>
+              }
+              @if (lockedTextUnsaved) {
+                <div class="locked-text-unsaved" role="alert" data-testid="locked-text-unsaved">
+                  <mat-icon>warning</mat-icon>
+                  <div>
+                    <p>
+                      Your changes to the text were not saved and cannot be saved now:
+                      {{ decision?.status_rules?.text_locked_reason }}
+                      They are still shown below. Copy anything you want to keep, then put back the saved text.
+                    </p>
+                    <button mat-stroked-button type="button" data-testid="discard-text-changes-button"
+                            (click)="discardTextChanges()">
+                      <mat-icon>undo</mat-icon>
+                      Put back the saved text
+                    </button>
+                  </div>
+                </div>
+              }
               <form [formGroup]="form" (ngSubmit)="onSubmit()">
                 <div class="form-section">
                   <div class="form-row">
                     <mat-form-field appearance="outline" class="title-field">
                       <mat-label>{{ copy.title.label }}</mat-label>
-                      <input matInput formControlName="title" [placeholder]="copy.title.placeholder">
-                      <mat-hint>{{ copy.title.hint }}</mat-hint>
+                      <input matInput formControlName="title" [readonly]="textLocked" [placeholder]="copy.title.placeholder">
+                      @if (!textLocked) {
+                        <mat-hint>{{ copy.title.hint }}</mat-hint>
+                      }
                       @if (form.get('title')?.hasError('required')) {
                         <mat-error>{{ copy.title.label }} is required</mat-error>
                       }
                     </mat-form-field>
 
-                    <mat-form-field appearance="outline" class="status-field">
-                      <mat-label>Status</mat-label>
-                      <mat-select formControlName="status">
-                        <mat-option value="proposed" matTooltip="Decisions under discussion, awaiting approval">
-                          <mat-icon>pending</mat-icon> Proposed
-                        </mat-option>
-                        <mat-option value="accepted" matTooltip="Approved decisions that are currently in effect">
-                          <mat-icon>check_circle</mat-icon> Accepted
-                        </mat-option>
-                        <mat-option value="archived" matTooltip="Decisions no longer in use but kept for reference">
-                          <mat-icon>archive</mat-icon> Archived
-                        </mat-option>
-                        <mat-option value="superseded" matTooltip="Decisions replaced by a newer decision">
-                          <mat-icon>swap_horiz</mat-icon> Superseded
-                        </mat-option>
-                      </mat-select>
-                    </mat-form-field>
+                    @if (isNew) {
+                      <!-- A new decision starts as proposed or accepted; later changes go through Change status -->
+                      <mat-form-field appearance="outline" class="status-field">
+                        <mat-label>Status</mat-label>
+                        <mat-select formControlName="status" data-testid="create-status-select">
+                          <mat-option value="proposed" matTooltip="Under discussion, not yet agreed">
+                            <mat-icon>pending</mat-icon> Proposed
+                          </mat-option>
+                          <mat-option value="accepted" [disabled]="!canCreateAccepted"
+                                      [matTooltip]="canCreateAccepted ? 'Agreed and in effect' : acceptedRefusal">
+                            <mat-icon>check_circle</mat-icon> Accepted
+                          </mat-option>
+                        </mat-select>
+                        @if (!canCreateAccepted) {
+                          <mat-hint data-testid="create-accepted-hint">Only proposed: {{ acceptedRefusalShort }}</mat-hint>
+                        }
+                      </mat-form-field>
+                    }
                   </div>
                 </div>
 
                 <mat-form-field appearance="outline" class="full-width">
                   <mat-label>{{ copy.context.label }}</mat-label>
-                  <textarea matInput formControlName="context" rows="6"
+                  <textarea matInput formControlName="context" rows="6" [readonly]="textLocked"
                             [placeholder]="copy.context.placeholder"></textarea>
-                  <mat-hint>{{ copy.context.hint }}</mat-hint>
+                  @if (!textLocked) {
+                    <mat-hint>{{ copy.context.hint }}</mat-hint>
+                  }
                   @if (form.get('context')?.hasError('required')) {
                     <mat-error>{{ copy.context.label }} is required</mat-error>
                   }
@@ -116,9 +171,11 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
 
                 <mat-form-field appearance="outline" class="full-width">
                   <mat-label>{{ copy.decision.label }}</mat-label>
-                  <textarea matInput formControlName="decision" rows="6"
+                  <textarea matInput formControlName="decision" rows="6" [readonly]="textLocked"
                             [placeholder]="copy.decision.placeholder"></textarea>
-                  <mat-hint>{{ copy.decision.hint }}</mat-hint>
+                  @if (!textLocked) {
+                    <mat-hint>{{ copy.decision.hint }}</mat-hint>
+                  }
                   @if (form.get('decision')?.hasError('required')) {
                     <mat-error>{{ copy.decision.label }} is required</mat-error>
                   }
@@ -126,9 +183,11 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
 
                 <mat-form-field appearance="outline" class="full-width">
                   <mat-label>{{ copy.consequences.label }}</mat-label>
-                  <textarea matInput formControlName="consequences" rows="6"
+                  <textarea matInput formControlName="consequences" rows="6" [readonly]="textLocked"
                             [placeholder]="copy.consequences.placeholder"></textarea>
-                  <mat-hint>{{ copy.consequences.hint }}</mat-hint>
+                  @if (!textLocked) {
+                    <mat-hint>{{ copy.consequences.hint }}</mat-hint>
+                  }
                   @if (form.get('consequences')?.hasError('required')) {
                     <mat-error>{{ copy.consequences.label }} is required</mat-error>
                   }
@@ -183,7 +242,8 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
                   <div class="owner-fields">
                     <mat-form-field appearance="outline" class="owner-select-field">
                       <mat-label>Select team member</mat-label>
-                      <mat-select [(ngModel)]="selectedOwnerId" [ngModelOptions]="{standalone: true}" [disabled]="authService.isMasterAccount">
+                      <mat-select [(ngModel)]="selectedOwnerId" [ngModelOptions]="{standalone: true}"
+                                  [disabled]="authService.isMasterAccount || ownerLocked" data-testid="owner-select">
                         <mat-option [value]="null">-- None --</mat-option>
                         @for (member of tenantMembers; track member.id) {
                           <mat-option [value]="member.id">
@@ -197,11 +257,17 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
                     <mat-form-field appearance="outline" class="owner-email-field">
                       <mat-label>External owner email</mat-label>
                       <input matInput [(ngModel)]="ownerEmail" [ngModelOptions]="{standalone: true}"
-                             placeholder="someone@external.com" type="email" [disabled]="authService.isMasterAccount">
+                             placeholder="someone@external.com" type="email"
+                             [disabled]="authService.isMasterAccount || ownerLocked" data-testid="owner-email-input">
                       <mat-icon matPrefix>email</mat-icon>
                       <mat-hint>For owners outside your organization</mat-hint>
                     </mat-form-field>
                   </div>
+                  @if (ownerLocked) {
+                    <p class="owner-hint owner-locked" data-testid="owner-locked-reason">
+                      <mat-icon>lock</mat-icon> {{ ownerLockedReason }}
+                    </p>
+                  }
                 </div>
 
                 <div class="owner-section">
@@ -391,73 +457,8 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
                     </mat-card-title>
                   </mat-card-header>
                   <mat-card-content>
-                    <div class="history-list">
-                      @for (item of decision.history; track item.id; let i = $index) {
-                        <div class="history-entry" [class.expanded]="expandedHistoryIndex === i" (click)="toggleHistoryEntry(i)">
-                          <div class="history-entry-header">
-                            <div class="history-entry-date">
-                              <span class="date-primary">{{ item.changed_at | date:'MMM d, yyyy' }}</span>
-                              <span class="date-secondary">{{ item.changed_at | date:'h:mm a' }}</span>
-                            </div>
-                            <div class="history-entry-meta">
-                              @if (item.changed_by) {
-                                <span class="history-entry-user">
-                                  <mat-icon>person</mat-icon>
-                                  {{ item.changed_by.name || item.changed_by.email }}
-                                </span>
-                              }
-                              <mat-icon class="expand-icon">{{ expandedHistoryIndex === i ? 'expand_less' : 'expand_more' }}</mat-icon>
-                            </div>
-                          </div>
-                          @if (expandedHistoryIndex === i) {
-                            <div class="history-entry-content">
-                              @if (item.change_reason) {
-                                <div class="change-reason">
-                                  <mat-icon>comment</mat-icon>
-                                  <span>{{ item.change_reason }}</span>
-                                </div>
-                              }
-                              <div class="history-snapshot">
-                                <div class="snapshot-header">
-                                  <h4 class="snapshot-title">{{ item.title }}</h4>
-                                  @if (item.decision_type) {
-                                    <span class="decision-type-chip">{{ item.decision_type }}</span>
-                                  }
-                                  <div class="status-chip" [ngClass]="'status-' + item.status">
-                                    <mat-icon class="status-icon">{{ getStatusIcon(item.status) }}</mat-icon>
-                                    {{ item.status | titlecase }}
-                                  </div>
-                                </div>
-
-                                <div class="snapshot-field">
-                                  <div class="snapshot-label">
-                                    <mat-icon>description</mat-icon>
-                                    {{ copy.context.label }}
-                                  </div>
-                                  <div class="snapshot-value">{{ item.context }}</div>
-                                </div>
-
-                                <div class="snapshot-field">
-                                  <div class="snapshot-label">
-                                    <mat-icon>gavel</mat-icon>
-                                    {{ copy.decision.label }}
-                                  </div>
-                                  <div class="snapshot-value">{{ item.decision }}</div>
-                                </div>
-
-                                <div class="snapshot-field">
-                                  <div class="snapshot-label">
-                                    <mat-icon>trending_up</mat-icon>
-                                    {{ copy.consequences.label }}
-                                  </div>
-                                  <div class="snapshot-value">{{ item.consequences }}</div>
-                                </div>
-                              </div>
-                            </div>
-                          }
-                        </div>
-                      }
-                    </div>
+                    <app-decision-history-list [history]="decision.history" [copy]="copy"
+                                               [tenant]="tenant"></app-decision-history-list>
                   </mat-card-content>
                 </mat-card>
               }
@@ -705,198 +706,43 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
       margin-left: auto;
     }
 
-    .history-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .history-entry {
-      background: #f8f9fa;
-      border-radius: 10px;
-      overflow: hidden;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      border: 2px solid transparent;
-    }
-
-    .history-entry:hover {
-      background: #f0f4f8;
-      border-color: #e3f2fd;
-    }
-
-    .history-entry.expanded {
-      background: #fff;
-      border-color: #1976d2;
-      box-shadow: 0 4px 12px rgba(25, 118, 210, 0.15);
-    }
-
-    .history-entry-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 14px 16px;
-    }
-
-    .history-entry-date {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .date-primary {
-      font-size: 14px;
-      font-weight: 600;
-      color: #1a1a1a;
-    }
-
-    .date-secondary {
-      font-size: 12px;
-      color: #888;
-    }
-
-    .history-entry-meta {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .history-entry-user {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 13px;
-      color: #555;
-    }
-
-    .history-entry-user mat-icon {
-      font-size: 16px;
-      width: 16px;
-      height: 16px;
-      color: #888;
-    }
-
-    .expand-icon {
-      color: #9e9e9e;
-      transition: transform 0.2s ease;
-    }
-
-    .history-entry.expanded .expand-icon {
-      color: #1976d2;
-    }
-
-    .history-entry-content {
-      padding: 0 16px 16px 16px;
-      border-top: 1px solid #e9ecef;
-    }
-
-    .change-reason {
+    .locked-text-unsaved {
       display: flex;
       align-items: flex-start;
-      gap: 10px;
-      background: linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%);
+      gap: 12px;
       padding: 12px 16px;
+      margin: 0 0 16px;
       border-radius: 8px;
-      margin: 16px 0;
-      border-left: 4px solid #ffc107;
+      background: #fff7ed;
+      border: 1px solid #fdba74;
+      color: #7c2d12;
     }
 
-    .change-reason mat-icon {
-      color: #f57c00;
-      font-size: 20px;
-      width: 20px;
-      height: 20px;
-      flex-shrink: 0;
-      margin-top: 2px;
-    }
-
-    .change-reason span {
+    .locked-text-unsaved p {
+      margin: 0 0 8px;
       font-size: 14px;
-      color: #5d4037;
       line-height: 1.5;
     }
 
-    .history-snapshot {
-      padding-top: 16px;
-    }
-
-    .snapshot-header {
+    .supersede-notice {
       display: flex;
-      justify-content: space-between;
       align-items: flex-start;
-      gap: 16px;
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid #eee;
-    }
-
-    .snapshot-title {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-      color: #1a1a1a;
-      flex: 1;
-    }
-
-    .status-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 500;
-      padding: 6px 12px;
-      border-radius: 20px;
-      flex-shrink: 0;
-    }
-
-    .status-chip .status-icon {
-      font-size: 16px;
-      width: 16px;
-      height: 16px;
-    }
-
-    .snapshot-field {
-      margin-bottom: 12px;
-      background: #f8f9fa;
-      border-radius: 8px;
-      padding: 12px 14px;
-    }
-
-    .snapshot-field:last-child {
-      margin-bottom: 0;
-    }
-
-    .snapshot-label {
-      display: flex;
-      align-items: center;
       gap: 8px;
-      font-size: 11px;
-      font-weight: 600;
-      color: #666;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 6px;
-    }
-
-    .snapshot-label mat-icon {
+      margin: 0 0 16px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #e3f2fd;
+      color: #0d47a1;
       font-size: 14px;
-      width: 14px;
-      height: 14px;
-      color: #9e9e9e;
+      line-height: 1.45;
     }
 
-    .snapshot-value {
-      font-size: 13px;
-      color: #333;
-      line-height: 1.6;
-      white-space: pre-wrap;
-      word-break: break-word;
+    .supersede-notice mat-icon {
+      flex: 0 0 auto;
+      font-size: 20px;
+      width: 20px;
+      height: 20px;
     }
-
-    .status-proposed { background-color: #fff3e0 !important; color: #e65100 !important; }
-    .status-accepted { background-color: #e8f5e9 !important; color: #2e7d32 !important; }
-    .status-archived { background-color: #eceff1 !important; color: #546e7a !important; }
-    .status-superseded { background-color: #e3f2fd !important; color: #1565c0 !important; }
 
     .default-space-badge {
       font-size: 11px;
@@ -914,16 +760,6 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
     .owner-section h4 {
       margin: 0 0 4px 0;
       font-size: 14px;
-      font-weight: 500;
-    }
-
-    .decision-type-chip {
-      display: inline-block;
-      padding: 3px 10px;
-      border-radius: 12px;
-      background: #eef2ff;
-      color: #3730a3;
-      font-size: 12px;
       font-weight: 500;
     }
 
@@ -953,6 +789,19 @@ import { map, startWith, debounceTime, switchMap, catchError } from 'rxjs/operat
       margin: 0 0 12px 0;
       font-size: 12px;
       color: #666;
+    }
+
+    .owner-locked {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #555;
+    }
+
+    .owner-locked mat-icon {
+      font-size: 16px;
+      width: 16px;
+      height: 16px;
     }
 
     .owner-fields {
@@ -1039,7 +888,13 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
   isLoading = true;
   isSaving = false;
   tenant = '';
-  expandedHistoryIndex: number | null = null;
+
+  // Creating: the statuses this person may create with, from the server (unknown until loaded)
+  private creationRules: CreationRules | null = null;
+  private acceptedRefusedByServer: string | null = null;
+  private ownerRefusedByServer: string | null = null;
+  // Creating a decision that supersedes another (?supersedes=<id>, from "Supersede")
+  supersedesId: number | null = null;
 
   // Spaces
   spaces: Space[] = [];
@@ -1102,11 +957,81 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
       if (this.authService.isMasterAccount) {
         this.form.disable();
       }
-      // A new decision starts from the empty form
+      // "Supersede" on a locked decision opens this form with the supersedes link filled in
+      const supersedes = Number(this.route.snapshot.queryParamMap?.get('supersedes'));
+      if (Number.isInteger(supersedes) && supersedes > 0) {
+        this.supersedesId = supersedes;
+        this.editableRelationships = [{ target_decision_id: supersedes, relationship_type: 'supersedes', notes: '' }];
+      }
+      // A new decision starts from the empty form (with the link "Supersede" asked for)
       this.markSaved();
+      this.loadCreationRules();
     } else {
       this.loadDecision(+id);
     }
+  }
+
+  /** The title, context, decision and consequences cannot be edited (the organisation locks agreed decisions). */
+  get textLocked(): boolean {
+    return !this.isNew && !!this.decision?.status_rules?.text_locked;
+  }
+
+  get currentUser(): User | undefined {
+    return this.authService.currentUser?.user as User | undefined;
+  }
+
+  /** Whether "Accepted" may be chosen when creating (until the server has said, it may: its refusal is shown). */
+  get canCreateAccepted(): boolean {
+    if (this.acceptedRefusedByServer) {
+      return false;
+    }
+    return !this.creationRules || this.creationRules.allowed_statuses.includes('accepted');
+  }
+
+  get acceptedRefusal(): string {
+    return this.acceptedRefusedByServer
+      || this.creationRules?.cannot_create_reasons?.accepted
+      || 'You cannot create a decision as accepted in this organisation.';
+  }
+
+  get acceptedRefusalShort(): string {
+    return 'admins and stewards may record it as accepted.';
+  }
+
+  /**
+   * The owner cannot be set by this person (the organisation's "who may change the status"
+   * setting): when creating, only admins and stewards name the owner under
+   * owner_and_stewards; afterwards, status_rules says whether this person may change it.
+   */
+  get ownerLocked(): boolean {
+    if (this.isNew) {
+      return !!this.ownerRefusedByServer || this.creationRules?.can_set_owner === false;
+    }
+    return this.decision?.status_rules?.can_change_owner === false;
+  }
+
+  get ownerLockedReason(): string {
+    if (this.isNew) {
+      return this.ownerRefusedByServer
+        || this.creationRules?.cannot_set_owner_reason
+        || 'In this organisation an admin or a steward assigns the owner.';
+    }
+    return this.decision?.status_rules?.cannot_change_owner_reason
+      || 'In this organisation only some people may change the owner.';
+  }
+
+  /** The decision a new decision will supersede, when the form was opened from "Supersede". */
+  get supersedesTarget(): DecisionReference | null {
+    if (!this.supersedesId) {
+      return null;
+    }
+    const stillLinked = this.editableRelationships.some(
+      (relationship) => relationship.relationship_type === 'supersedes' && relationship.target_decision_id === this.supersedesId
+    );
+    if (!stillLinked) {
+      return null;
+    }
+    return this.decisionReferences.find((reference) => reference.id === this.supersedesId) || null;
   }
 
   /** The template's types, plus this decision's own type when the template does not list it. */
@@ -1184,18 +1109,127 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
     });
   }
 
-  getStatusIcon(status: string): string {
-    const icons: Record<string, string> = {
-      'proposed': 'schedule',
-      'accepted': 'check_circle',
-      'archived': 'archive',
-      'superseded': 'swap_horiz'
-    };
-    return icons[status] || 'help';
+  /** Creating: the server says which statuses this person may create a decision with. */
+  private loadCreationRules(): void {
+    if (!this.isNew || this.authService.isMasterAccount) {
+      return;
+    }
+    this.decisionService.getCreationRules().pipe(
+      catchError(() => of(null))
+    ).subscribe((rules) => {
+      this.creationRules = rules;
+      this.keepStatusChoosable();
+      this.keepOwnerSettable();
+    });
   }
 
-  toggleHistoryEntry(index: number): void {
-    this.expandedHistoryIndex = this.expandedHistoryIndex === index ? null : index;
+  /** Creating without the right to name the owner: no owner is chosen or sent. */
+  private keepOwnerSettable(): void {
+    if (this.isNew && this.ownerLocked) {
+      this.selectedOwnerId = null;
+      this.ownerEmail = '';
+    }
+  }
+
+  /** If "Accepted" was chosen and may not be, go back to "Proposed". */
+  private keepStatusChoosable(): void {
+    if (this.isNew && this.form.get('status')?.value === 'accepted' && !this.canCreateAccepted) {
+      this.form.get('status')?.setValue('proposed');
+    }
+  }
+
+  /**
+   * The text is shown read-only while it is locked, with the stored text. Text the person
+   * typed is never replaced without their choice: when the form holds text that differs
+   * from the stored text (a save was refused because the decision was locked meanwhile),
+   * it stays, with a notice, until they choose to put back the saved text (`force`).
+   */
+  private applyTextLock(force = false): void {
+    if (this.authService.isMasterAccount || !this.decision || !this.textLocked) {
+      return;
+    }
+    if (this.lockedTextUnsaved && !force) {
+      return;
+    }
+    for (const name of TEXT_FIELDS) {
+      this.form.get(name)?.setValue((this.decision as any)[name] ?? '', { emitEvent: false });
+    }
+  }
+
+  /** The text is locked and the form holds text that differs from the stored text. */
+  get lockedTextUnsaved(): boolean {
+    if (!this.textLocked || !this.decision || this.authService.isMasterAccount) {
+      return false;
+    }
+    return TEXT_FIELDS.some((name) => (this.form.get(name)?.value ?? '') !== ((this.decision as any)[name] ?? ''));
+  }
+
+  /** "Put back the saved text": the person chose to drop text that cannot be saved. */
+  discardTextChanges(): void {
+    this.applyTextLock(true);
+  }
+
+  /** After Change status, Undo or Reopen: the decision as the server returned it. */
+  onDecisionChanged(decision: Decision): void {
+    const unsaved = this.hasUnsavedChanges();
+    this.decision = { ...this.decision, ...decision };
+    this.form.get('status')?.setValue(decision.status, { emitEvent: false });
+    this.applyTextLock();
+    if (!unsaved) {
+      this.markSaved();
+    }
+  }
+
+  /**
+   * Before Change status, Undo, Reopen or Supersede: edits that are not saved are saved or
+   * discarded first, as the person chooses ("You have unsaved changes. Save them or
+   * discard them first."). Gives the decision to act on, or null when the person
+   * cancelled or the save failed. An arrow function, so the status panel can call it.
+   */
+  resolveUnsavedChanges = (): Observable<Decision | null> => {
+    if (!this.decision) {
+      return of(null);
+    }
+    if (!this.hasUnsavedChanges()) {
+      return of(this.decision);
+    }
+    return openUnsavedChangesDialog(this.dialog).pipe(
+      switchMap((choice) => {
+        if (choice === 'save') {
+          return this.saveEdits();
+        }
+        if (choice === 'discard') {
+          this.discardChanges();
+          return of(this.decision);
+        }
+        return of(null);
+      })
+    );
+  };
+
+  /** "Reopen" on a locked decision: the status dialog with Proposed chosen. */
+  reopen(): void {
+    this.resolveUnsavedChanges().subscribe((decision) => {
+      if (!decision?.status_rules) {
+        return;
+      }
+      openStatusDialog(this.dialog, { mode: 'change', decision, preset: 'proposed' }).subscribe((result) => {
+        if (result) {
+          this.snackBar.open(result.message, 'Close', { duration: 4000 });
+          this.onDecisionChanged(result.decision);
+        }
+      });
+    });
+  }
+
+  /** "Supersede" on a locked decision: a new decision, with the supersedes link to this one filled in. */
+  startSupersede(): void {
+    this.resolveUnsavedChanges().subscribe((decision) => {
+      if (!decision) {
+        return;
+      }
+      this.router.navigate(['/', this.tenant, 'decision', 'new'], { queryParams: { supersedes: decision.id } });
+    });
   }
 
   getRelationshipTypeOptions() {
@@ -1265,30 +1299,10 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
     this.decisionService.getDecision(id).subscribe({
       next: (decision) => {
         this.decision = decision;
-        this.form.patchValue({
-          title: decision.title,
-          status: decision.status,
-          context: decision.context,
-          decision: decision.decision,
-          consequences: decision.consequences
-        });
-        // Load decision's spaces
-      if (decision.spaces && decision.spaces.length > 0) {
-        this.selectedSpaceIds = decision.spaces.map(s => s.id);
-      }
-      // Load decision's owner
-      this.selectedOwnerId = (decision as any).owner_id || null;
-      this.ownerEmail = (decision as any).owner_email || '';
-      this.selectedDecisionType = decision.decision_type || null;
-      this.editableRelationships = (decision.outgoing_relationships || []).map((relationship) => ({
-        target_decision_id: relationship.counterpart?.id ?? null,
-        relationship_type: relationship.relationship_type,
-        notes: relationship.notes || ''
-      }));
-      if (this.authService.isMasterAccount) {
-        this.form.disable();
-      }
-        this.markSaved();
+        this.resetFormToDecision(decision);
+        if (this.authService.isMasterAccount) {
+          this.form.disable();
+        }
         this.isLoading = false;
       },
       error: () => {
@@ -1296,6 +1310,36 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
         this.router.navigate(['/']);
       }
     });
+  }
+
+  /** Everything the form holds, as the stored decision has it; nothing left unsaved. */
+  private resetFormToDecision(decision: Decision): void {
+    this.form.patchValue({
+      title: decision.title,
+      status: decision.status,
+      context: decision.context,
+      decision: decision.decision,
+      consequences: decision.consequences,
+      change_reason: ''
+    }, { emitEvent: false });
+    this.selectedSpaceIds = decision.spaces?.map(s => s.id) || [];
+    this.selectedOwnerId = decision.owner_id || null;
+    this.ownerEmail = decision.owner_email || '';
+    this.selectedDecisionType = decision.decision_type || null;
+    this.editableRelationships = (decision.outgoing_relationships || []).map((relationship) => ({
+      target_decision_id: relationship.counterpart?.id ?? null,
+      relationship_type: relationship.relationship_type,
+      notes: relationship.notes || ''
+    }));
+    this.applyTextLock(true);
+    this.markSaved();
+  }
+
+  /** Discard: every unsaved edit is replaced by what is stored. */
+  private discardChanges(): void {
+    if (this.decision) {
+      this.resetFormToDecision(this.decision);
+    }
   }
 
   onSubmit(): void {
@@ -1307,66 +1351,162 @@ export class DecisionDetailComponent implements OnInit, HasUnsavedChanges {
       return;
     }
 
+    if (this.isNew) {
+      this.isSaving = true;
+      this.create(false);
+    } else {
+      this.saveEdits().subscribe();
+    }
+  }
+
+  /**
+   * Save the edits to an existing decision. Emits the saved decision, or null when nothing
+   * was saved (the refusal is shown). Used by Save and by "Save" in the unsaved-changes question.
+   */
+  private saveEdits(): Observable<Decision | null> {
+    if (!this.decision || this.authService.isMasterAccount) {
+      return of(null);
+    }
+    if (this.form.invalid) {
+      this.snackBar.open(`${this.copy.title.label} is required.`, 'Close', { duration: 4000 });
+      return of(null);
+    }
+    const relationshipValidationError = this.validateEditableRelationships();
+    if (relationshipValidationError) {
+      this.snackBar.open(relationshipValidationError, 'Close', { duration: 4000 });
+      return of(null);
+    }
+    if (this.lockedTextUnsaved) {
+      // Saving now would drop the typed text without the person choosing to
+      this.snackBar.open('Your text changes cannot be saved. Copy anything you want to keep, then put back the saved text.',
+        'Close', { duration: 6000 });
+      return of(null);
+    }
     this.isSaving = true;
     const formValue = this.form.value;
-
-    if (this.isNew) {
-      this.decisionService.createDecision({
-        title: formValue.title,
-        context: formValue.context,
-        decision: formValue.decision,
-        status: formValue.status,
-        consequences: formValue.consequences,
+    {
+      const update: UpdateDecisionRequest = {
         space_ids: this.selectedSpaceIds,
-        owner_id: this.selectedOwnerId,
-        owner_email: this.ownerEmail || undefined,
         decision_type: this.selectedDecisionType || null,
-        relationships: this.buildRelationshipPayload()
-      } as any).subscribe({
-        next: (decision) => {
-          this.snackBar.open('Decision created successfully', 'Close', { duration: 3000 });
-          // Saved: leaving this page must not ask about unsaved changes
-          this.savedState = null;
-          this.router.navigate(['/', this.tenant, 'decision', decision.id]);
-        },
-        error: (err) => {
-          this.isSaving = false;
-          this.snackBar.open(err.error?.error || 'Failed to create decision', 'Close', { duration: 3000 });
-        }
-      });
-    } else {
-      const update: any = {
-        title: formValue.title,
-        context: formValue.context,
-        decision: formValue.decision,
-        status: formValue.status,
-        consequences: formValue.consequences,
-        space_ids: this.selectedSpaceIds,
-        owner_id: this.selectedOwnerId,
-        owner_email: this.ownerEmail || undefined,
-        decision_type: this.selectedDecisionType || null,
-        relationships: this.buildRelationshipPayload()
+        // validateEditableRelationships() made sure every row has a target
+        relationships: this.buildRelationshipPayload() as DecisionRelationshipInput[]
       };
+      // The owner is left out when this person may not change it (absent means unchanged)
+      if (!this.ownerLocked) {
+        update.owner_id = this.selectedOwnerId;
+        update.owner_email = this.ownerEmail || undefined;
+      }
+      // The status is not edited here (Change status does that); locked text is not sent
+      if (!this.textLocked) {
+        update.title = formValue.title;
+        update.context = formValue.context;
+        update.decision = formValue.decision;
+        update.consequences = formValue.consequences;
+      }
       if (formValue.change_reason) {
         update.change_reason = formValue.change_reason;
       }
 
-      this.decisionService.updateDecision(this.decision!.id, update).subscribe({
-        next: (decision) => {
+      return this.decisionService.updateDecision(this.decision.id, update).pipe(
+        map((decision) => {
           this.decision = decision;
-          this.selectedSpaceIds = decision.spaces?.map(s => s.id) || [];
-          this.selectedDecisionType = decision.decision_type || null;
-          this.form.get('change_reason')?.reset();
-          this.markSaved();
+          // The form shows what was stored (the server may have cleaned up the text)
+          this.resetFormToDecision(decision);
           this.isSaving = false;
           this.snackBar.open('Decision updated successfully', 'Close', { duration: 3000 });
-        },
-        error: (err) => {
+          return decision as Decision | null;
+        }),
+        catchError((err) => {
           this.isSaving = false;
-          this.snackBar.open(err.error?.error || 'Failed to update decision', 'Close', { duration: 3000 });
-        }
-      });
+          const refusal = (err?.error || {}) as DecisionRefusal;
+          this.snackBar.open(refusal.error || 'Failed to update decision', 'Close', { duration: 6000 });
+          if (refusal.code === 'not_permitted' && refusal.action === 'change_owner' && this.decision) {
+            // Not allowed to change the owner: put the stored owner back and lock the field,
+            // keeping every other edit so the next Save goes through
+            this.selectedOwnerId = this.decision.owner_id || null;
+            this.ownerEmail = this.decision.owner_email || '';
+            this.decision = {
+              ...this.decision,
+              status_rules: this.decision.status_rules
+                ? { ...this.decision.status_rules, can_change_owner: false, cannot_change_owner_reason: refusal.error }
+                : this.decision.status_rules
+            };
+          }
+          if ((refusal.code === 'text_locked' || refusal.code === 'not_permitted') && this.decision) {
+            // The organisation's rules (or the status) changed meanwhile: show them. Typed
+            // text that can no longer be saved stays, with a notice (applyTextLock keeps it).
+            this.decisionService.getStatusRules(this.decision.id).subscribe({
+              next: (rules) => {
+                this.decision = { ...this.decision!, status: rules.status, status_rules: rules };
+                this.applyTextLock();
+              },
+              error: () => {}
+            });
+          }
+          return of(null);
+        })
+      );
     }
+  }
+
+  /** Create the decision; a duplicate refusal asks whether to open the existing one or create anyway. */
+  private create(allowDuplicate: boolean): void {
+    const formValue = this.form.value;
+    const request: CreateDecisionRequest = {
+      title: formValue.title,
+      context: formValue.context,
+      decision: formValue.decision,
+      status: formValue.status === 'accepted' ? 'accepted' : 'proposed',
+      consequences: formValue.consequences,
+      space_ids: this.selectedSpaceIds,
+      decision_type: this.selectedDecisionType || null,
+      relationships: this.buildRelationshipPayload() as DecisionRelationshipInput[]
+    };
+    // An owner is sent only by someone who may name it (otherwise an admin or a steward assigns it)
+    if (!this.ownerLocked) {
+      request.owner_id = this.selectedOwnerId;
+      request.owner_email = this.ownerEmail || undefined;
+    }
+    if (allowDuplicate) {
+      request.allow_duplicate = true;
+    }
+    this.isSaving = true;
+    this.decisionService.createDecision(request).subscribe({
+      next: (decision) => {
+        this.snackBar.open('Decision created successfully', 'Close', { duration: 3000 });
+        // Saved: leaving this page must not ask about unsaved changes
+        this.savedState = null;
+        this.router.navigate(['/', this.tenant, 'decision', decision.id]);
+      },
+      error: (err) => {
+        this.isSaving = false;
+        const duplicate = duplicateRefusal(err);
+        if (duplicate) {
+          openDuplicateDialog(this.dialog, duplicate).subscribe((choice) => {
+            if (choice === 'create') {
+              this.create(true);
+            } else if (choice === 'open') {
+              // The existing decision is what the person wanted: nothing here to keep
+              this.savedState = null;
+              this.router.navigate(['/', this.tenant, 'decision', duplicate.existingId]);
+            }
+          });
+          return;
+        }
+        const refusal = (err?.error || {}) as DecisionRefusal;
+        if (refusal.code === 'not_permitted' && refusal.action === 'change_owner') {
+          // Not allowed to name the owner: clear and lock the owner fields, keep the rest
+          this.ownerRefusedByServer = refusal.error;
+          this.selectedOwnerId = null;
+          this.ownerEmail = '';
+        } else if (refusal.code === 'not_permitted' && request.status === 'accepted') {
+          // Not allowed to record it as accepted here: offer proposed, and say why
+          this.acceptedRefusedByServer = refusal.error;
+          this.form.get('status')?.setValue('proposed');
+        }
+        this.snackBar.open(refusal.error || 'Failed to create decision', 'Close', { duration: 6000 });
+      }
+    });
   }
 
   confirmDelete(): void {

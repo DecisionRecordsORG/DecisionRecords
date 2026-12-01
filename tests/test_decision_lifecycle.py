@@ -7,8 +7,8 @@ Covers:
    nothing when nothing changes.
 2. The module flushes and never commits: the caller's rollback undoes it.
 3. Supersede and its undo through sync_decision_relationships.
-4. The stricter rules exist as policy switches, are off for every channel in
-   this release, and work when switched on.
+4. The rules are policy switches; every channel uses them from step 1b (the
+   old policies are kept only to show what changed).
 5. Event fields for history rows written before 2.10.0 are derived when read
    and never written back.
 6. The append-only guard on decision history.
@@ -115,10 +115,17 @@ class TestCreate:
         assert ArchitectureDecision.query.count() == 0
         assert DecisionHistory.query.count() == 0
 
-    def test_current_policy_accepts_any_status_at_creation(self, session, sample_tenant, sample_user):
-        """Today's channels may create a decision as superseded or archived; 1b narrows it."""
+    def test_creation_status_before_and_after_step_1b(self, session, sample_tenant, sample_user):
+        """Step 1b: every channel creates as proposed or accepted only. The old policy
+        (CURRENT_POLICY, no longer used by any channel) accepted all four statuses."""
         for status in ArchitectureDecision.VALID_STATUSES:
-            assert _create(sample_tenant, sample_user, title=status, status=status).decision.status == status
+            outcome = _create(sample_tenant, sample_user, title=status, status=status,
+                              policy=lifecycle.CURRENT_POLICY)
+            assert outcome.decision.status == status
+        for channel in lifecycle.CHANNELS:
+            for status in ('archived', 'superseded'):
+                with pytest.raises(LifecycleError):
+                    _create(sample_tenant, sample_user, title=f'{channel}-{status}', status=status, channel=channel)
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +162,14 @@ class TestChangeStatus:
         assert refused.value.code == LifecycleError.SUPERSEDED_NOT_SETTABLE
         assert _entries(sample_decision.id) == []
 
+        # Step 1b: people cannot set it either (before, web, Slack and Teams could)
         for channel in (lifecycle.CHANNEL_WEB, lifecycle.CHANNEL_SLACK, lifecycle.CHANNEL_TEAMS):
-            assert lifecycle.policy_for_channel(channel) is lifecycle.CURRENT_POLICY
-        lifecycle.change_status(sample_decision, 'superseded', actor=sample_user, channel=lifecycle.CHANNEL_WEB)
+            assert lifecycle.policy_for_channel(channel) is lifecycle.STRICT_POLICY
+            with pytest.raises(LifecycleError):
+                lifecycle.change_status(sample_decision, 'superseded', actor=sample_user, channel=channel)
+        # The old policy, kept for comparison, could
+        lifecycle.change_status(sample_decision, 'superseded', actor=sample_user, channel=lifecycle.CHANNEL_WEB,
+                                policy=lifecycle.CURRENT_POLICY)
         assert sample_decision.status == 'superseded'
 
     @pytest.mark.parametrize('status', ['done', '', None, 3, 'ACCEPTED'])
@@ -235,7 +247,7 @@ class TestSupersedeDeleteRestore:
 
         sync_decision_relationships(newer, [{'relationship_type': 'supersedes', 'target_decision_id': older.id}],
                                     actor=sample_user, channel=lifecycle.CHANNEL_MCP,
-                                    client_ref=lifecycle.ClientRef('oauth_grant', 3))
+                                    client_ref=lifecycle.ClientRef('oauth_grant', 3), note='Replaced')
         session.commit()
         superseded = _entries(older.id)[-1]
         assert older.status == 'superseded'
@@ -278,14 +290,14 @@ class TestSupersedeDeleteRestore:
 
 class TestPolicyHooks:
 
-    def test_every_channel_uses_todays_rules(self):
+    def test_every_channel_uses_the_rules(self):
+        """Step 1b: was test_every_channel_uses_todays_rules (every switch off)."""
         for channel in lifecycle.CHANNELS:
             policy = lifecycle.policy_for_channel(channel)
-            assert not policy.enforce_transitions
-            assert not policy.require_note
-            assert not policy.use_tenant_settings
-            assert policy.duplicate_guard_seconds == 0
-            assert not policy.idempotency
+            assert policy.enforce_transitions
+            assert policy.use_tenant_settings
+            assert policy.duplicate_guard_seconds == 60
+            assert policy.require_note is policy.idempotency is (channel in lifecycle.AI_CHANNELS)
 
     def test_transitions(self, session, sample_decision, sample_user):
         sample_decision.status = 'archived'
@@ -309,8 +321,8 @@ class TestPolicyHooks:
                                     policy=lifecycle.STRICT_POLICY)
         assert refused.value.code == LifecycleError.IS_SUPERSEDED
         assert 'Remove that link' in refused.value.message
-        # Today's rule: it may
-        lifecycle.change_status(older, 'accepted', actor=sample_user, channel='web')
+        # The old policy (before step 1b) let it move
+        lifecycle.change_status(older, 'accepted', actor=sample_user, channel='web', policy=lifecycle.CURRENT_POLICY)
         assert older.status == 'accepted'
 
     def test_a_legacy_superseded_decision_without_a_link_may_move(self, session, sample_decision, sample_user):
@@ -363,8 +375,9 @@ class TestPolicyHooks:
                 lifecycle.change_status(sample_decision, 'accepted', actor=actor, channel='web',
                                         policy=lifecycle.STRICT_POLICY)
             assert refused.value.code == LifecycleError.NOT_PERMITTED
-            # Off by default: today anyone may
-            lifecycle.change_status(sample_decision, 'accepted', actor=actor, channel='web')
+            # The old policy (before step 1b) let anyone
+            lifecycle.change_status(sample_decision, 'accepted', actor=actor, channel='web',
+                                    policy=lifecycle.CURRENT_POLICY)
 
     def test_settings_default_without_a_row_or_with_nulls(self, session, sample_decision, sample_tenant):
         expected = {'status_change_authority': 'members', 'status_change_note_required': False,
@@ -388,8 +401,9 @@ class TestPolicyHooks:
         # Owner, spaces, type and relationships stay editable
         lifecycle.edit_decision(sample_decision, {'decision_type': 'Policy'}, also_changed=['owner'],
                                 actor=sample_user, channel='web', policy=lifecycle.STRICT_POLICY)
-        # Off by default
-        lifecycle.edit_decision(sample_decision, {'title': 'Changed'}, actor=sample_user, channel='web')
+        # The old policy (before step 1b) did not lock
+        lifecycle.edit_decision(sample_decision, {'title': 'Changed'}, actor=sample_user, channel='web',
+                                policy=lifecycle.CURRENT_POLICY)
         assert sample_decision.title == 'Changed'
 
     def test_duplicate_guard(self, session, sample_tenant, sample_user):
@@ -402,8 +416,8 @@ class TestPolicyHooks:
         assert refused.value.details['existing_id'] == first.id
         assert _create(sample_tenant, sample_user, title='Hire a nurse', policy=lifecycle.STRICT_POLICY,
                        allow_duplicate=True).created
-        # Off by default
-        assert _create(sample_tenant, sample_user, title='Hire a nurse').created
+        # The old policy (before step 1b) had no guard
+        assert _create(sample_tenant, sample_user, title='Hire a nurse', policy=lifecycle.CURRENT_POLICY).created
 
     def test_idempotency_key(self, session, sample_tenant, sample_user):
         policy = lifecycle.STRICT_AI_CLIENT_POLICY
@@ -515,7 +529,7 @@ class TestOldRowsAreDerived:
 
     def test_readers_return_the_fields(self, session, sample_decision, sample_user):
         lifecycle.change_status(sample_decision, 'accepted', actor=sample_user, channel='mcp',
-                                client_ref=lifecycle.ClientRef('api_key', 999999))
+                                client_ref=lifecycle.ClientRef('api_key', 999999), note='Agreed')
         session.commit()
         [item] = sample_decision.to_dict_with_history()['history']
         assert item['event_type'] == 'status_changed'

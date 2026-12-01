@@ -93,4 +93,64 @@ describe('CookieConsentComponent', () => {
 
     expect(element('analytics-notice-title')).toBeNull();
   });
+  describe('room below the page', () => {
+    function spacer(): HTMLElement | null {
+      return fixture.nativeElement.querySelector('.cookie-consent-spacer');
+    }
+
+    it('keeps a spacer as high as the banner at the end of the page while the notice is shown', async () => {
+      await open(null);
+      await new Promise((resolve) => setTimeout(resolve));
+      const banner = fixture.nativeElement.querySelector('.cookie-consent-banner') as HTMLElement;
+      expect(banner.offsetHeight).toBeGreaterThan(0);
+      expect(spacer()?.style.height).toBe(`${banner.offsetHeight}px`);
+      expect(spacer()?.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('removes the spacer once the notice is answered', async () => {
+      await open(null);
+      await new Promise((resolve) => setTimeout(resolve));
+      (element('analytics-notice-reject') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(spacer()).toBeNull();
+    });
+
+    it('has no spacer when the notice was answered before', async () => {
+      await open('rejected');
+      expect(spacer()).toBeNull();
+    });
+
+    describe('measuring after the view has drawn', () => {
+      const original = (window as any).ResizeObserver;
+      let observersCreated = 0;
+
+      beforeEach(() => {
+        observersCreated = 0;
+        (window as any).ResizeObserver = class {
+          constructor() { observersCreated++; }
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        };
+      });
+
+      afterEach(() => {
+        (window as any).ResizeObserver = original;
+      });
+
+      it('starts no ResizeObserver once it is destroyed before the waiting measurement runs', async () => {
+        await open(null);
+        // The measurement waits for the view; the component goes away first
+        fixture.destroy();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(observersCreated).toBe(0);
+      });
+
+      it('still measures the banner when it is not destroyed', async () => {
+        await open(null);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(observersCreated).toBe(1);
+      });
+    });
+  });
 });

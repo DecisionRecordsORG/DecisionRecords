@@ -372,10 +372,14 @@ class TestStatusChangeFromTheModal:
         history = DecisionHistory.query.filter_by(decision_id=decision.id).one()
         assert history.status == 'proposed', 'the state before the change is what history keeps'
         assert history.changed_by_id == org['member'].id
-        assert history.change_reason == 'Status changed from Slack'
+        # Step 1b: the person's note, or none (was the fixed text 'Status changed from Slack');
+        # the channel says where it came from
+        assert history.change_reason is None
+        assert history.channel == 'slack'
 
-    @pytest.mark.parametrize('status', ['proposed', 'accepted', 'archived', 'superseded'])
-    def test_each_of_the_four_statuses_can_be_chosen(self, api_app, status):
+    @pytest.mark.parametrize('status', ['proposed', 'accepted', 'archived'])
+    def test_each_settable_status_can_be_chosen(self, api_app, status):
+        """Step 1b: was test_each_of_the_four_statuses_can_be_chosen; superseded is no longer settable."""
         org = organisation('one.test', 'T-ONE')
         org['decision'].status = 'accepted' if status == 'proposed' else 'proposed'
         db.session.commit()
@@ -384,6 +388,16 @@ class TestStatusChangeFromTheModal:
 
         assert db.session.get(ArchitectureDecision, org['decision'].id).status == status
         assert DecisionHistory.query.filter_by(decision_id=org['decision'].id).count() == 1
+
+    def test_superseded_cannot_be_chosen(self, api_app):
+        org = organisation('one.test', 'T-ONE')
+
+        answer = self.submit(api_app, change_status_payload(org, 'U1', org['admin'], 'superseded'))
+
+        assert answer['response_action'] == 'errors'
+        assert "'superseded' cannot be set directly" in answer['errors']['status_block']
+        assert db.session.get(ArchitectureDecision, org['decision'].id).status == 'proposed'
+        assert DecisionHistory.query.filter_by(decision_id=org['decision'].id).count() == 0
 
     @pytest.mark.parametrize('status', ['deprecated', 'ACCEPTED', 'done', '', 'accepted; drop table'])
     def test_any_other_status_is_refused_and_nothing_is_written(self, api_app, status):

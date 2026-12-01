@@ -650,7 +650,7 @@ class TenantSettings(db.Model):
 
     # Decision governance (see decision_lifecycle.py). NULL, as on rows that
     # existed before 2.10.0, reads as the default; an organisation without a
-    # settings row gets the defaults too. Nothing enforces them yet.
+    # settings row gets the defaults too. Every channel enforces them.
     status_change_authority = db.Column(db.String(30), nullable=True, default='members')
     status_change_note_required = db.Column(db.Boolean, nullable=True, default=False)
     accepted_text_policy = db.Column(db.String(20), nullable=True, default='editable')
@@ -1708,8 +1708,11 @@ class ArchitectureDecision(db.Model):
 
     @property
     def active_incoming_relationships(self):
+        # A link from a deleted decision is not active: that decision is gone
+        # for everyone, and the link must not name it
         return sorted(
-            [link for link in self.incoming_relationship_links if link.deleted_at is None],
+            [link for link in self.incoming_relationship_links if link.deleted_at is None
+             and (link.source_decision is None or link.source_decision.deleted_at is None)],
             key=lambda link: (link.relationship_type, link.source_decision_id, link.id or 0)
         )
 
@@ -1791,7 +1794,7 @@ class ArchitectureDecision(db.Model):
     def to_dict_with_history(self):
         import decision_lifecycle
         data = self.to_dict(include_spaces=True, include_relationships=True)
-        events = decision_lifecycle.describe_history(self)
+        events = decision_lifecycle.describe_history(self, self.history)
         data['history'] = [h.to_dict(events.get(h.id)) for h in self.history]
         data['comments'] = [
             c.to_dict() for c in self.comments.filter(
@@ -2006,6 +2009,51 @@ def _would_create_supersedes_cycle(source_decision, target_decision):
     return False
 
 
+def live_supersedes_links_query(target_decision_id, tenant_id=None):
+    """The supersedes links that point at a decision and count: not removed, and from a
+    decision that is not deleted.
+
+    A decision soft-deleted before 2.10.0 kept its supersedes links. Such a link
+    counts nowhere (status rules, `superseded_by`, the already-superseded check,
+    restore counting, undo), so its target reads as a record marked superseded
+    without a link.
+    """
+    from sqlalchemy.orm import aliased
+    source = aliased(ArchitectureDecision)
+    query = DecisionRelationship.query.join(
+        source, DecisionRelationship.source_decision_id == source.id
+    ).filter(
+        DecisionRelationship.target_decision_id == target_decision_id,
+        DecisionRelationship.relationship_type == 'supersedes',
+        DecisionRelationship.deleted_at.is_(None),
+        source.deleted_at.is_(None),
+    )
+    if tenant_id:
+        query = query.filter(DecisionRelationship.tenant_id == tenant_id)
+    return query
+
+
+def lock_decisions(decisions):
+    """Lock the rows of these decisions for the rest of the transaction, in ascending id order,
+    and reload them (PostgreSQL SELECT ... FOR UPDATE; SQLite ignores it and serialises writes
+    itself). Lock order everywhere: the organisation row first (creating a decision), then
+    decision rows by ascending id, so two requests never wait on each other in a circle.
+    Pending changes are flushed first so the reload loses nothing."""
+    wanted = sorted({d.id for d in decisions if d is not None and d.id is not None})
+    if not wanted:
+        return
+    db.session.flush()
+    for decision_id in wanted:
+        decision_lock_query(decision_id).first()
+
+
+def decision_lock_query(decision_id):
+    """SELECT ... FOR UPDATE on one decision, reloading it (see lock_decisions)."""
+    return db.session.query(ArchitectureDecision).filter(
+        ArchitectureDecision.id == decision_id
+    ).populate_existing().with_for_update()
+
+
 def _build_supersedes_reason(source_decision):
     display_id = source_decision.get_display_id() or (
         f"ADR-{source_decision.decision_number}" if source_decision.decision_number else f"ADR-{source_decision.id}"
@@ -2013,30 +2061,40 @@ def _build_supersedes_reason(source_decision):
     return f"Superseded by {display_id}"
 
 
-def _restore_superseded_target_status(relationship, actor=None, channel=None, client_ref=None):
+def _restore_superseded_target_status(relationship, actor=None, channel=None, client_ref=None, note=None,
+                                      status_from=None):
+    """Give the target of a supersedes link that is being removed its earlier status back,
+    when no other active supersedes link points at it. Returns True when it was restored.
+
+    The earlier status is the one `relationship` recorded, or the one `status_from` (another
+    supersedes link to the same decision) recorded: undoing every link at once restores the
+    status recorded by the oldest, the status before the decision was first superseded."""
     target_decision = relationship.target_decision
     if not target_decision or target_decision.deleted_at is not None:
-        return
+        return False
 
-    other_supersedes = DecisionRelationship.query.filter(
-        DecisionRelationship.target_decision_id == target_decision.id,
-        DecisionRelationship.relationship_type == 'supersedes',
-        DecisionRelationship.deleted_at == None,
-        DecisionRelationship.id != relationship.id
-    )
-    if relationship.tenant_id:
-        other_supersedes = other_supersedes.filter(DecisionRelationship.tenant_id == relationship.tenant_id)
+    # Other links that still count (removed links and links from deleted decisions do not)
+    other_supersedes = live_supersedes_links_query(
+        target_decision.id, relationship.tenant_id
+    ).filter(DecisionRelationship.id != relationship.id)
     if other_supersedes.count() > 0:
-        return
+        return False
 
     if target_decision.status != 'superseded':
-        return
+        return False
 
-    restored_status = relationship.target_previous_status or 'accepted'
-    if restored_status not in ArchitectureDecision.VALID_STATUSES or restored_status == 'superseded':
-        restored_status = 'accepted'
-
+    # What it was before this link: a record already marked superseded without a
+    # link stays superseded; nothing recorded (links older than the field) gives
+    # 'accepted', as before, and the entry says the status was not recorded.
     import decision_lifecycle
+    previous = (status_from or relationship).target_previous_status
+    unrecorded = False
+    if previous not in ArchitectureDecision.VALID_STATUSES:
+        restored_status = 'accepted'
+        unrecorded = True
+    else:
+        restored_status = previous
+
     decision_lifecycle.undo_supersede(
         target_decision,
         restored_status=restored_status,
@@ -2045,17 +2103,54 @@ def _restore_superseded_target_status(relationship, actor=None, channel=None, cl
         actor=actor,
         channel=channel,
         client_ref=client_ref,
+        note=note,
+        previous_status_unrecorded=unrecorded,
     )
+    return True
 
 
-def sync_decision_relationships(decision, requested_relationships, actor=None, channel=None, client_ref=None):
+def _supersedes_targets_moved(decision, existing_by_key, requested_by_key):
+    """The decisions whose status a supersedes link added or removed by a sync moves."""
+    return [
+        existing_relationship.target_decision
+        for relationship_key, existing_relationship in existing_by_key.items()
+        if relationship_key not in requested_by_key and existing_relationship.relationship_type == 'supersedes'
+    ] + [
+        _find_relationship_target(decision, requested_relationship['target_decision_id'])
+        for relationship_key, requested_relationship in requested_by_key.items()
+        if relationship_key not in existing_by_key and requested_relationship['relationship_type'] == 'supersedes'
+    ]
+
+
+def supersedes_targets_of_sync(decision, normalized_requested):
+    """The decisions a sync_decision_relationships(decision, normalized_requested) call would
+    lock, so a caller that also locks `decision` can take every lock at once, in order."""
+    requested_by_key = {
+        (relationship['target_decision_id'], relationship['relationship_type']): relationship
+        for relationship in normalized_requested
+    }
+    existing_by_key = {
+        (relationship.target_decision_id, relationship.relationship_type): relationship
+        for relationship in decision.active_outgoing_relationships
+    }
+    return _supersedes_targets_moved(decision, existing_by_key, requested_by_key)
+
+
+def sync_decision_relationships(decision, requested_relationships, actor=None, channel=None, client_ref=None,
+                                note=None):
     """Make the decision's outgoing relationships the requested ones.
 
     Adding a supersedes link marks the target superseded and removing the last
     one restores its earlier status; both go through decision_lifecycle, which
     writes the target's history entry. `channel` and `client_ref` are recorded
-    on those entries. Flushes nothing itself and never commits.
+    on those entries. With a channel, the rules of that channel apply to adding
+    or removing a supersedes link: authority over the target and, where one is
+    required, a note (`note`, or for a new link its own notes); a refusal raises
+    decision_lifecycle.LifecycleError before anything changes. Flushes nothing
+    itself and never commits.
     """
+    import decision_lifecycle
+
     normalized_requested = normalize_decision_relationships(
         requested_relationships,
         tenant_id=decision.tenant_id,
@@ -2071,6 +2166,25 @@ def sync_decision_relationships(decision, requested_relationships, actor=None, c
     }
     now = datetime.now(timezone.utc)
 
+    # Lock the decisions whose status a supersedes link added or removed here moves,
+    # so the already-superseded check and a status change cannot race
+    lock_decisions(_supersedes_targets_moved(decision, existing_by_key, requested_by_key))
+
+    # Check every supersedes link that is added or removed before changing anything
+    for relationship_key, existing_relationship in existing_by_key.items():
+        if relationship_key not in requested_by_key and existing_relationship.relationship_type == 'supersedes' \
+                and existing_relationship.target_decision is not None:
+            decision_lifecycle.check_supersedes_change(
+                existing_relationship.target_decision, actor=actor, channel=channel, note=note)
+    for relationship_key, requested_relationship in requested_by_key.items():
+        if relationship_key in existing_by_key or requested_relationship['relationship_type'] != 'supersedes':
+            continue
+        target_decision = _find_relationship_target(decision, requested_relationship['target_decision_id'])
+        if target_decision is not None:
+            decision_lifecycle.check_supersedes_change(
+                target_decision, actor=actor, channel=channel,
+                note=requested_relationship.get('notes') or note)
+
     for relationship_key, existing_relationship in existing_by_key.items():
         if relationship_key in requested_by_key:
             updated_notes = requested_by_key[relationship_key].get('notes')
@@ -2080,7 +2194,7 @@ def sync_decision_relationships(decision, requested_relationships, actor=None, c
             continue
 
         if existing_relationship.relationship_type == 'supersedes':
-            _restore_superseded_target_status(existing_relationship, actor, channel, client_ref)
+            _restore_superseded_target_status(existing_relationship, actor, channel, client_ref, note=note)
 
         existing_relationship.deleted_at = now
         existing_relationship.deleted_by_id = actor.id if actor else None
@@ -2099,23 +2213,20 @@ def sync_decision_relationships(decision, requested_relationships, actor=None, c
             if _would_create_supersedes_cycle(decision, target_decision):
                 raise ValueError("Supersedes relationships cannot form a cycle")
 
-            existing_supersedes = DecisionRelationship.query.filter(
-                DecisionRelationship.target_decision_id == target_decision.id,
-                DecisionRelationship.relationship_type == 'supersedes',
-                DecisionRelationship.deleted_at == None
-            )
-            if decision.tenant_id:
-                existing_supersedes = existing_supersedes.filter(DecisionRelationship.tenant_id == decision.tenant_id)
+            existing_supersedes = live_supersedes_links_query(target_decision.id, decision.tenant_id)
             if existing_supersedes.count() > 0:
                 raise ValueError("That decision is already superseded by another active decision")
 
             target_previous_status = target_decision.status
             if target_decision.status != 'superseded':
-                import decision_lifecycle
+                reason = _build_supersedes_reason(decision)
+                given = requested_relationship.get('notes') or note
+                if given:
+                    reason = decision_lifecycle._with_prefix(f'{reason}:', given)
                 decision_lifecycle.mark_superseded(
                     target_decision,
                     superseding_decision=decision,
-                    reason=_build_supersedes_reason(decision),
+                    reason=reason,
                     actor=actor,
                     channel=channel,
                     client_ref=client_ref,
