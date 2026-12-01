@@ -18,8 +18,14 @@ Rules for callers
   `changed_fields`, `channel`, `client_ref_kind`/`client_ref_id`,
   `related_decision_id`). The snapshot columns keep their old meaning: the
   state before the event (for `created`, the state as created).
-* Input is sanitised by the caller, as before; this module stores what it is
-  given.
+* Creating a decision sanitises its title and texts here, as the web app
+  does, so no channel can store markup (sanitising twice changes nothing).
+  Other input is sanitised by the caller, as before.
+* Every status change, whatever caused it, is queued on the session
+  (`take_status_changes`); the caller sends one notification per decision
+  after its commit. A rollback empties the queue.
+* Row locks, always in this order: the organisation's row (creating a
+  decision), then decision rows by ascending id (`models.lock_decisions`).
 
 The rules
 ---------
@@ -48,10 +54,14 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 import sqlalchemy as sa
 
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
 from models import (
     db, ArchitectureDecision, DecisionHistory, DecisionRelationship, GlobalRole, MaturityState,
-    Tenant, TenantMembership, TenantSettings,
+    Tenant, TenantMembership, TenantSettings, live_supersedes_links_query, lock_decisions,
 )
+from security import sanitize_text_field, sanitize_title
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +103,8 @@ CLIENT_KINDS = (CLIENT_API_KEY, CLIENT_OAUTH_GRANT)
 UNNAMED_CLIENT = 'an AI client'
 
 NOTE_MAX_LENGTH = 500
+TITLE_MAX_LENGTH = 255
+TEXT_MAX_LENGTH = 50000  # the web app's limit for context, decision and consequences
 IDEMPOTENCY_KEY_MAX_LENGTH = 200
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 DUPLICATE_WINDOW_SECONDS = 60
@@ -280,17 +292,56 @@ def settings_for_tenant(tenant_id) -> dict:
 
 
 def active_supersedes_links(decision) -> List[DecisionRelationship]:
-    """The active supersedes links that point at `decision`."""
+    """The active supersedes links that point at `decision`. A link from a deleted
+    decision is not active (see models.live_supersedes_links_query)."""
     if not decision.id:
         return []
-    query = DecisionRelationship.query.filter(
-        DecisionRelationship.target_decision_id == decision.id,
-        DecisionRelationship.relationship_type == 'supersedes',
-        DecisionRelationship.deleted_at.is_(None),
-    )
-    if decision.tenant_id:
-        query = query.filter(DecisionRelationship.tenant_id == decision.tenant_id)
-    return query.order_by(DecisionRelationship.id).all()
+    return live_supersedes_links_query(decision.id, decision.tenant_id).order_by(
+        DecisionRelationship.id).all()
+
+
+# ---------------------------------------------------------------------------
+# Status changes waiting for their notification
+# ---------------------------------------------------------------------------
+
+_PENDING_STATUS_CHANGES = 'decision_lifecycle_status_changes'
+
+
+@dataclass
+class StatusChange:
+    """A decision whose status changed in this transaction: its status before the first
+    change, and the note of the last one."""
+    decision_id: int
+    previous_status: str
+    note: Optional[str] = None
+
+
+def _queue_status_change(decision, previous_status, note):
+    pending = db.session.info.setdefault(_PENDING_STATUS_CHANGES, {})
+    if decision.id in pending:
+        pending[decision.id].note = note
+    else:
+        pending[decision.id] = StatusChange(decision.id, previous_status, note)
+
+
+def take_status_changes() -> List[StatusChange]:
+    """The status changes queued since the last call, once per decision, oldest first.
+
+    Call after the commit and notify each one whose decision is still there and whose
+    status differs from where it started (a change undone in the same transaction is
+    no change). The queue is emptied.
+    """
+    pending = db.session.info.pop(_PENDING_STATUS_CHANGES, None) or {}
+    return list(pending.values())
+
+
+def discard_status_changes() -> None:
+    db.session.info.pop(_PENDING_STATUS_CHANGES, None)
+
+
+@sa.event.listens_for(Session, 'after_soft_rollback')
+def _forget_status_changes_on_rollback(session, previous_transaction):
+    session.info.pop(_PENDING_STATUS_CHANGES, None)
 
 
 # ---------------------------------------------------------------------------
@@ -374,10 +425,15 @@ def note_required(decision, channel, policy: Optional[Policy] = None) -> bool:
     return False
 
 
-def _check_note(decision, note, policy: Policy, channel, check_length=True):
-    if check_length and note is not None and len(note) > NOTE_MAX_LENGTH:
+def _check_note_length(note):
+    if note is not None and len(note) > NOTE_MAX_LENGTH:
         raise LifecycleError(
             LifecycleError.NOTE_TOO_LONG, f'The note must be {NOTE_MAX_LENGTH} characters or fewer.')
+
+
+def _check_note(decision, note, policy: Policy, channel, check_length=True):
+    if check_length:
+        _check_note_length(note)
     if note_required(decision, channel, policy) and not (note or '').strip():
         if channel in AI_CHANNELS:
             message = ('A note is required: say in a sentence why the status changes '
@@ -420,6 +476,33 @@ def authority_refusal(decision) -> str:
            else 'admins and stewards')
     return (f"You cannot change the status of {display_id(decision)}: in this organisation only "
             f"{who} may. Ask one of them.")
+
+
+def owner_change_refusal(decision) -> str:
+    """Why someone without authority cannot change the decision's owner, in words."""
+    authority = tenant_settings_for(decision)['status_change_authority']
+    who = ("the decision's owner, admins and stewards" if authority == AUTHORITY_OWNER_AND_STEWARDS
+           else 'admins and stewards')
+    return (f"You cannot change the owner of {display_id(decision)}: in this organisation only "
+            f"{who} may. Ask one of them.")
+
+
+def check_owner_change(decision, actor, channel, policy: Optional[Policy] = None):
+    """Refuse a change of the decision's owner (owner_id or owner_email) by someone without
+    authority over its status, judged on the decision as it is before the change.
+
+    Under 'members' anyone may. Under the stricter settings the owner counts for
+    authority, so otherwise a member could make themselves owner and then change
+    the status.
+    """
+    policy = policy or policy_for_channel(channel)
+    if not policy.use_tenant_settings:
+        return
+    if tenant_settings_for(decision)['status_change_authority'] == AUTHORITY_MEMBERS:
+        return
+    if not may_change_status(decision, actor):
+        raise LifecycleError(LifecycleError.NOT_PERMITTED, owner_change_refusal(decision),
+                             action='change_owner')
 
 
 def _check_authority(decision, actor, policy: Policy):
@@ -561,7 +644,14 @@ def _lock_tenant(tenant_id):
     next decision number are read under this lock (PostgreSQL row lock; SQLite locks the whole
     database on write)."""
     if tenant_id:
-        db.session.query(Tenant.id).filter(Tenant.id == tenant_id).with_for_update().first()
+        tenant_lock_query(tenant_id).first()
+
+
+def tenant_lock_query(tenant_id):
+    """SELECT ... FOR NO KEY UPDATE on the organisation's row (PostgreSQL): creates in one
+    organisation wait for each other, while inserts that only reference the row (a
+    decision's foreign key, which takes FOR KEY SHARE) are not blocked."""
+    return db.session.query(Tenant.id).filter(Tenant.id == tenant_id).with_for_update(key_share=True)
 
 
 def _naive(value):
@@ -626,6 +716,11 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     """
     _check_channel(channel)
     policy = policy or policy_for_channel(channel)
+    # Sanitised as the web app does (idempotent, so text the caller sanitised is unchanged)
+    title = sanitize_title(title or '', max_length=TITLE_MAX_LENGTH) or ''
+    context = sanitize_text_field(context or '', max_length=TEXT_MAX_LENGTH) or ''
+    decision = sanitize_text_field(decision or '', max_length=TEXT_MAX_LENGTH) or ''
+    consequences = sanitize_text_field(consequences or '', max_length=TEXT_MAX_LENGTH) or ''
     if not isinstance(status, str) or status not in STATUSES or (
             policy.creatable_statuses is not None and status not in policy.creatable_statuses):
         allowed = policy.creatable_statuses or STATUSES
@@ -663,12 +758,13 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
             )
 
     if policy.use_tenant_settings and status != 'proposed':
-        probe = ArchitectureDecision(tenant_id=tenant_id, domain=domain, owner_id=owner_id)
+        # Judged with no owner: naming yourself owner gives no authority to accept
+        probe = ArchitectureDecision(tenant_id=tenant_id, domain=domain, owner_id=None)
         if not may_change_status(probe, actor):
             raise LifecycleError(
                 LifecycleError.NOT_PERMITTED,
                 f"You cannot create a decision as {status} in this organisation. "
-                "Create it as proposed and ask the decision's owner, an admin or a steward to accept it.",
+                "Create it as proposed and ask an admin or a steward to accept it.",
             )
 
     actor_id = actor.id if actor is not None else None
@@ -692,8 +788,23 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     if use_key:
         record.idempotency_key = idempotency_key
         record.idempotency_key_at = now
-    db.session.add(record)
-    db.session.flush()
+        # Where the organisation lock does nothing (SQLite), two creates with one key
+        # can both pass the lookup; the unique index stops the second, which then
+        # returns the first decision instead of failing.
+        savepoint = db.session.begin_nested()
+        try:
+            db.session.add(record)
+            db.session.flush()
+        except IntegrityError:
+            savepoint.rollback()
+            existing = _find_by_idempotency_key(tenant_id, idempotency_key)
+            if existing is None:
+                raise
+            return Outcome(decision=existing, changed=False, created=False)
+        savepoint.commit()
+    else:
+        db.session.add(record)
+        db.session.flush()
 
     entry = _record(record, EVENT_CREATED, actor=actor, channel=channel, client_ref=client_ref,
                     note=note, new_status=status)
@@ -724,11 +835,15 @@ def change_status(decision, new_status, *, actor, channel, client_ref=None, note
 
     The same status changes nothing and writes nothing. The caller must have
     looked the decision up in the actor's organisation, deleted ones excluded.
-    Checks, in order: the status may be set at all, it is not the current one,
-    the actor has authority, the move is allowed from here, the note.
+    Checks, in order: the note is not too long (bad input is refused even when
+    nothing would change), the status may be set at all, it is not the current
+    one, the actor has authority, the move is allowed from here, a required note.
     """
     policy = policy or policy_for_channel(channel)
+    _check_note_length(note)
     _check_settable(new_status, policy, decision)
+    if new_status != decision.status:
+        lock_decisions([decision])
     previous = decision.status
     if new_status == previous:
         return Outcome(decision=decision, changed=False, previous_status=previous)
@@ -745,6 +860,7 @@ def change_status(decision, new_status, *, actor, channel, client_ref=None, note
     if actor is not None:
         decision.updated_by_id = actor.id
     db.session.flush()
+    _queue_status_change(decision, previous, note)
     return Outcome(decision=decision, changed=True, event_type=EVENT_STATUS_CHANGED,
                    previous_status=previous, status_changed=True, history_entry=entry)
 
@@ -778,6 +894,8 @@ def edit_decision(decision, changes: Dict[str, object], *, actor, channel, clien
         return Outcome(decision=decision, changed=False, previous_status=previous)
 
     _check_text_lock(decision, [name for name in changed if name in TEXT_FIELDS], policy)
+    if 'owner' in changed_fields:
+        check_owner_change(decision, actor, channel, policy)
     if status_moves:
         _check_settable(changes['status'], policy)
         _check_transition(decision, changes['status'], policy)
@@ -802,6 +920,7 @@ def edit_decision(decision, changes: Dict[str, object], *, actor, channel, clien
         setattr(decision, name, changes[name])
     if status_moves:
         decision.status = changes['status']
+        _queue_status_change(decision, previous, note)
     if actor is not None:
         decision.updated_by_id = actor.id
     db.session.flush()
@@ -839,22 +958,40 @@ def mark_superseded(decision, *, superseding_decision, reason, actor, channel, c
     decision.status = 'superseded'
     if actor is not None:
         decision.updated_by_id = actor.id
+    _queue_status_change(decision, previous, reason)
     return Outcome(decision=decision, changed=True, event_type=EVENT_SUPERSEDED, previous_status=previous,
                    status_changed=True, history_entry=entry)
 
 
+LEGACY_SUPERSEDED_KEPT = ('It was marked superseded without a link before that link, '
+                          'so it stays superseded')
+PREVIOUS_STATUS_UNRECORDED = 'Its status before that link was not recorded, so it is accepted'
+
+
 def undo_supersede(decision, *, restored_status, superseding_decision, superseding_decision_id,
-                   actor, channel, client_ref=None, note=None) -> Outcome:
+                   actor, channel, client_ref=None, note=None, previous_status_unrecorded=False) -> Outcome:
     """Restore `decision`'s earlier status because its last supersedes link was removed.
 
     Called by sync_decision_relationships. Without a note, the reason older code
     wrote is used, so the entry reads the same as before; a note is added after it.
+    A decision that was already marked superseded without a link when the link
+    was added stays superseded, and the reason says so; so does a link that did
+    not record the earlier status (the decision becomes accepted).
     """
     source_label = (superseding_decision.get_display_id() if superseding_decision is not None else None) \
         or f'ADR-{superseding_decision_id}'
     reason = f'{SUPERSEDE_UNDONE_REASON_PREFIX}{source_label}'
+    extra = None
+    if restored_status == 'superseded':
+        extra = LEGACY_SUPERSEDED_KEPT
+    elif previous_status_unrecorded:
+        extra = PREVIOUS_STATUS_UNRECORDED
+    if extra:
+        reason = f'{reason}. {extra}'
     if note:
         reason = _with_prefix(f'{reason}:', note)
+    elif extra:
+        reason = f'{reason}.'
     previous = decision.status
     entry = _record(decision, EVENT_SUPERSEDE_UNDONE, actor=actor, channel=channel or CHANNEL_SYSTEM,
                     client_ref=client_ref, note=reason, previous_status=previous, new_status=restored_status,
@@ -862,8 +999,10 @@ def undo_supersede(decision, *, restored_status, superseding_decision, supersedi
     decision.status = restored_status
     if actor is not None:
         decision.updated_by_id = actor.id
+    if restored_status != previous:
+        _queue_status_change(decision, previous, reason)
     return Outcome(decision=decision, changed=True, event_type=EVENT_SUPERSEDE_UNDONE, previous_status=previous,
-                   status_changed=True, history_entry=entry)
+                   status_changed=restored_status != previous, history_entry=entry)
 
 
 def find_relationship(source, target, relationship_type) -> Optional[DecisionRelationship]:
@@ -904,6 +1043,7 @@ def remove_relationship(relationship, *, actor, channel, client_ref=None, note=N
         raise LifecycleError(
             LifecycleError.NOTE_TOO_LONG, f'The note must be {NOTE_MAX_LENGTH} characters or fewer.')
     if relationship.relationship_type == 'supersedes':
+        lock_decisions([target])
         check_supersedes_change(target, actor=actor, channel=channel, note=note, policy=policy)
     target_label = display_id(target) if target is not None else f'ADR-{relationship.target_decision_id}'
     record_note = f'Removed relationship {relationship.relationship_type} to {target_label}'
@@ -948,6 +1088,8 @@ def delete_decision(decision, *, actor, channel, now=None, retention_days=DELETI
     previous = decision.status
     entry = _record(decision, EVENT_DELETED, actor=actor, channel=channel, previous_status=previous)
     if undo_supersedes:
+        lock_decisions([link.target_decision for link in decision.active_outgoing_relationships
+                        if link.relationship_type == 'supersedes'])
         for link in list(decision.active_outgoing_relationships):
             if link.relationship_type != 'supersedes':
                 continue
@@ -968,6 +1110,48 @@ def restore_decision(decision, *, actor=None, channel=CHANNEL_SYSTEM) -> Outcome
     decision.deleted_by_id = None
     decision.deletion_expires_at = None
     return Outcome(decision=decision, changed=True, event_type=EVENT_RESTORED, history_entry=entry)
+
+
+RESTORED_LINK_DROPPED_NOTE = 'it no longer superseded that decision when the organisation was restored'
+
+
+def reconcile_restored_supersedes(decisions, *, now=None) -> int:
+    """After an organisation's decisions are restored, keep only the supersedes links that
+    still describe their target. Returns how many links were removed.
+
+    Deleting one decision removes its supersedes links (from 2.10.0), so those do not
+    come back. A link of a decision deleted on its own before 2.10.0 was kept but
+    counted nowhere while it was deleted, and its target may have moved on. The rule:
+    a restored decision's supersedes link stays when its target is still superseded
+    and no newer link supersedes it; otherwise the link is removed, with a
+    `relationship_changed` entry on the restored decision (channel system), and the
+    target's status is left as it is. Links between decisions deleted together with
+    the organisation are untouched by this, as their targets are still superseded.
+    """
+    now = now or _now()
+    removed = 0
+    for source in sorted(decisions, key=lambda d: d.id):
+        for link in list(source.active_outgoing_relationships):
+            if link.relationship_type != 'supersedes':
+                continue
+            target = link.target_decision
+            keep = target is not None and target.deleted_at is None and target.status == 'superseded'
+            if keep:
+                newest = live_supersedes_links_query(target.id, link.tenant_id).order_by(
+                    DecisionRelationship.id.desc()).first()
+                keep = newest is None or newest.id == link.id
+            if keep:
+                continue
+            label = display_id(target) if target is not None else f'ADR-{link.target_decision_id}'
+            record_relationship_change(
+                source, actor=None, channel=CHANNEL_SYSTEM,
+                note=f'Removed relationship supersedes to {label}: {RESTORED_LINK_DROPPED_NOTE}.',
+                related_decision_id=link.target_decision_id)
+            link.deleted_at = now
+            link.deleted_by_id = None
+            removed += 1
+    db.session.flush()
+    return removed
 
 
 # ---------------------------------------------------------------------------

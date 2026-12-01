@@ -317,9 +317,12 @@ class TestCreating:
             assert body['code'] == 'not_permitted'
         _create(user_client, status='proposed')
 
-    def test_owner_may_create_as_accepted_under_owner_and_stewards(self, user_client, test_tenant, test_user):
+    def test_naming_yourself_owner_does_not_let_you_create_as_accepted(self, user_client, test_tenant, test_user):
+        """Security review: rewritten on purpose; it used to pass."""
         _settings(test_tenant, status_change_authority='owner_and_stewards')
-        assert _create(user_client, status='accepted', owner_id=test_user.id)['status'] == 'accepted'
+        body = _create(user_client, expect=403, status='accepted', owner_id=test_user.id)
+        assert body['code'] == 'not_permitted'
+        assert _create(user_client, status='proposed', owner_id=test_user.id)['status'] == 'proposed'
 
 
 @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])

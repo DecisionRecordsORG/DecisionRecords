@@ -390,10 +390,17 @@ class TestAuthority:
         # Proposed stays open to every member
         assert _create(sample_tenant, people[who], title='Proposed one', status='proposed').created
 
-    def test_owner_may_create_as_accepted_under_owner_and_stewards(self, session, sample_tenant, people):
+    def test_naming_yourself_owner_does_not_let_you_create_as_accepted(self, session, sample_tenant, people):
+        """Security review: 'as accepted' is judged with no owner, so a member who names
+        themselves owner is refused (rewritten on purpose: it used to pass)."""
         _settings(sample_tenant, status_change_authority='owner_and_stewards')
-        outcome = _create(sample_tenant, people['member'], status='accepted', owner_id=people['member'].id)
-        assert outcome.decision.status == 'accepted'
+        with pytest.raises(LifecycleError) as refused:
+            _create(sample_tenant, people['member'], status='accepted', owner_id=people['member'].id)
+        assert refused.value.code == LifecycleError.NOT_PERMITTED
+        session.rollback()
+        # Proposed, with any owner, stays open
+        assert _create(sample_tenant, people['member'], status='proposed',
+                       owner_id=people['member'].id).decision.status == 'proposed'
 
     @pytest.mark.parametrize('authority', sorted(AUTHORITY))
     def test_adding_and_removing_a_supersedes_link(self, session, sample_tenant, people, authority):
@@ -636,12 +643,19 @@ class TestRemovingLinks:
         assert _entries(first.id)[-1].event_type == 'relationship_changed'
         assert _entries(older.id)[-1].event_type == 'superseded'
 
+        # The second link recorded 'superseded' as the status before it: the record
+        # gets exactly that back (rewritten on purpose after the security review; it
+        # used to become 'accepted', a status nobody gave it), and the entry says so
         last = lifecycle.find_relationship(second, older, 'supersedes')
         outcome = lifecycle.remove_relationship(last, actor=sample_user, channel=MCP, note='Undo')
         session.commit()
-        assert outcome.target_restored and older.status == 'accepted'
+        assert outcome.target_restored and older.status == 'superseded'
+        assert outcome.restored_status is None
         entry = _entries(older.id)[-1]
         assert entry.event_type == 'supersede_undone' and entry.change_reason.endswith(': Undo')
+        assert (entry.previous_status, entry.new_status) == ('superseded', 'superseded')
+        assert lifecycle.LEGACY_SUPERSEDED_KEPT in entry.change_reason
+        assert lifecycle.is_legacy_superseded(older)
 
     def test_ai_must_give_a_note_to_remove_a_supersedes_link(self, session, sample_tenant, sample_user,
                                                              sample_membership):

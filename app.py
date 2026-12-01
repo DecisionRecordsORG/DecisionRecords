@@ -3606,6 +3606,9 @@ def api_create_decision():
         except Exception as e:
             logger.warning(f"Failed to send Slack notification for new decision: {e}")
 
+    # A decision this one supersedes changed its status
+    _notify_web_status_changes()
+
     payload = decision.to_dict(include_spaces=True, include_relationships=True)
     payload['status_rules'] = decision_lifecycle.status_rules_for(decision, g.current_user)
     return jsonify(payload), 201
@@ -3666,6 +3669,26 @@ def _notify_web_status_change(decision, note):
             notify_decision_status_changed(decision)
         except Exception as e:
             logger.warning(f"Failed to send Slack notification for status change: {e}")
+
+
+def _notify_web_status_changes():
+    """After the commit: one notification per decision whose status changed in this request,
+    whatever moved it (a status change, a supersedes link added or removed, the superseding
+    decision deleted). Changes undone within the request are not sent."""
+    for change in decision_lifecycle.take_status_changes():
+        changed = db.session.get(ArchitectureDecision, change.decision_id)
+        if changed is None or changed.deleted_at is not None or changed.status == change.previous_status:
+            continue
+        try:
+            _notify_web_status_change(changed, change.note)
+        except Exception as e:
+            logger.warning(f"Failed to notify about a status change: {e}")
+
+
+@app.before_request
+def _forget_unsent_status_changes():
+    # A request starts with no queued status changes (decision_lifecycle.take_status_changes)
+    decision_lifecycle.discard_status_changes()
 
 
 def _web_decision_or_404(decision_id):
@@ -3742,7 +3765,7 @@ def api_change_decision_status(decision_id):
         })
 
     db.session.commit()
-    _notify_web_status_change(decision, note)
+    _notify_web_status_changes()
     return jsonify({
         'message': f'Status of {display} changed from {outcome.previous_status} to {decision.status}',
         'changed': True,
@@ -3799,16 +3822,31 @@ def api_undo_supersede(decision_id):
         db.session.rollback()
         return lifecycle_error_response(exc)
     db.session.commit()
+    _notify_web_status_changes()
 
-    if decision.status != previous:
-        _notify_web_status_change(decision, note)
+    if decision.status == 'superseded':
+        # It was marked superseded without a link before the link was added
+        message = (f'{display} is no longer superseded by another decision. It was marked superseded '
+                   'without a link before, so it stays superseded.')
+    else:
+        message = f'{display} is no longer superseded; its status is {decision.status} again.'
     return jsonify({
-        'message': f'{display} is no longer superseded; its status is {decision.status} again.',
+        'message': message,
         'previous_status': previous,
         'restored_status': decision.status,
         'removed_links': removed,
         'decision': _decision_payload(decision, g.current_user),
     })
+
+
+def _owner_id_value(value):
+    """owner_id from a request as an integer (None when empty or not a number)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 @app.route('/api/decisions/<int:decision_id>', methods=['PUT'])
@@ -3903,10 +3941,11 @@ def api_update_decision(decision_id):
     owner_changed = False
     old_owner_id = decision.owner_id
     old_owner_email = decision.owner_email
-    if 'owner_id' in data and owner_id != decision.owner_id:
+    # (an id sent as text and an address that differs only in case are the same owner)
+    if 'owner_id' in data and _owner_id_value(owner_id) != decision.owner_id:
         has_changes = True
         owner_changed = True
-    if 'owner_email' in data and owner_email != decision.owner_email:
+    if 'owner_email' in data and (owner_email or '').lower() != (decision.owner_email or '').lower():
         has_changes = True
         owner_changed = True
 
@@ -4032,13 +4071,8 @@ def api_update_decision(decision_id):
             except Exception as e:
                 logger.warning(f"Failed to notify decision owner on update: {e}")
 
-    # Send Slack notification if status changed (Enterprise only)
-    if status_changed and is_slack_enabled():
-        try:
-            from ee.backend.slack.slack_service import notify_decision_status_changed
-            notify_decision_status_changed(decision)
-        except Exception as e:
-            logger.warning(f"Failed to send Slack notification for status change: {e}")
+    # Decisions whose status a supersedes link added or removed here changed
+    _notify_web_status_changes()
 
     return jsonify(_decision_payload(decision, g.current_user))
 
@@ -4166,6 +4200,8 @@ def api_delete_decision(decision_id):
     )
 
     db.session.commit()
+    # The decisions it superseded got their earlier status back
+    _notify_web_status_changes()
 
     return jsonify({
         'message': 'Decision deleted successfully',
@@ -10260,10 +10296,14 @@ def api_restore_tenant(domain):
         # Restore all soft-deleted decisions
         decisions = ArchitectureDecision.query.filter_by(tenant_id=tenant.id).all()
         restored_count = 0
+        restored = []
         for decision in decisions:
             if decision.deleted_at:
                 decision_lifecycle.restore_decision(decision, channel=decision_lifecycle.CHANNEL_SYSTEM)
                 restored_count += 1
+                restored.append(decision)
+        # A supersedes link that no longer describes its target is not brought back
+        decision_lifecycle.reconcile_restored_supersedes(restored)
 
         # A tenant audit log entry needs a tenant user as its actor and a super
         # admin is not one. Writing one with no actor failed on the NOT NULL
