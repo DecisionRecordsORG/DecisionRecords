@@ -835,10 +835,13 @@ class TestTeamsBot:
     @pytest.mark.parametrize('authority', sorted(AUTHORITY))
     def test_create_as_accepted_needs_authority(self, teams, authority):
         _settings(teams['tenant'], status_change_authority=authority)
-        self._invoke(teams, {'action': 'submit_decision', 'title': 'Accepted one', 'status': 'accepted'})
-        # The member is the owner by default in Teams, so owner_and_stewards lets them
-        expected = 0 if authority == 'stewards' else 1
-        assert ArchitectureDecision.query.filter_by(title='Accepted one').count() == expected
+        answer = json.dumps(self._invoke(
+            teams, {'action': 'submit_decision', 'title': 'Accepted one', 'status': 'accepted'}))
+        # The member is the owner by default in Teams; being the owner gives no
+        # authority to create as accepted (security review: it used to under
+        # owner_and_stewards). Only 'members' lets a member.
+        expected = 1 if authority == 'members' else 0
+        assert ArchitectureDecision.query.filter_by(title='Accepted one').count() == expected, answer
 
 
 try:
@@ -876,5 +879,6 @@ class TestTeamsTab:
         tenant_a, _ = two_orgs
         _settings(tenant_a, status_change_authority=authority)
         response = self._post(client, title='Tab accepted', status='accepted')
-        # The tab makes the creator (a plain member) the owner
-        assert response.status_code == (403 if authority == 'stewards' else 201), response.get_json()
+        # The tab makes the creator (a plain member) the owner, which gives no authority
+        # to create as accepted (security review: it used to under owner_and_stewards)
+        assert response.status_code == (201 if authority == 'members' else 403), response.get_json()
