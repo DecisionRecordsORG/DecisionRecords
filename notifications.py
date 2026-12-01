@@ -245,6 +245,45 @@ You are receiving this because you subscribed to decision update notifications.
         send_email(email_config, subscriber.email, subject, html_content, text_content)
 
 
+def notify_decision_event(db, decision, event, note=None, channel=None):
+    """Tell subscribers about a new decision or a status change, from any channel.
+
+    The one rule for every channel (web, Slack, Teams, the MCP server and the AI
+    REST API): subscribers are emailed and, when Slack is connected, the event is
+    posted to Slack, except that the Slack channel does not post to Slack about
+    its own action (it confirms in Slack itself). Call it after the commit.
+    Never raises: the change is already saved.
+
+    event: 'created' or 'status_changed'.
+    """
+    from models import EmailConfig
+
+    try:
+        email_config = EmailConfig.query.filter_by(domain=decision.domain, enabled=True).first()
+        if not email_config:
+            email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+        if event == 'created':
+            notify_subscribers_new_decision(db, decision, email_config)
+        else:
+            notify_subscribers_decision_updated(db, decision, email_config, note, True)
+    except Exception as e:
+        logger.warning(f"Failed to email subscribers about a decision ({event}): {e}")
+
+    if channel == 'slack':
+        return
+    try:
+        from feature_flags import is_slack_enabled
+        if is_slack_enabled():
+            if event == 'created':
+                from ee.backend.slack.slack_service import notify_decision_created
+                notify_decision_created(decision)
+            else:
+                from ee.backend.slack.slack_service import notify_decision_status_changed
+                notify_decision_status_changed(decision)
+    except Exception as e:
+        logger.warning(f"Failed to send Slack notification about a decision ({event}): {e}")
+
+
 def notify_decision_owner(email_config, decision, owner_email, owner_name=None, base_url=None):
     """Notify a person that they've been assigned as the owner of a decision.
 

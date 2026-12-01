@@ -140,7 +140,9 @@ def use_the_product(client):
     decision_id = created.get_json()['id']
     assert client.get(f'/api/decisions/{decision_id}').status_code == 200
     assert client.get('/api/decisions').status_code == 200
-    assert client.put(f'/api/decisions/{decision_id}', json={'status': 'accepted'}).status_code == 200
+    assert client.put(f'/api/decisions/{decision_id}', json={'context': BODY + ' (edited)'}).status_code == 200
+    # Step 1b: the status changes through its own route, not the edit
+    assert client.post(f'/api/decisions/{decision_id}/status', json={'status': 'accepted'}).status_code == 200
     assert client.get('/api/user/me').status_code == 200
     return decision_id
 

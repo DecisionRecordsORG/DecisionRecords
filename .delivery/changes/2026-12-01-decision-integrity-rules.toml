@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-01-decision-integrity-rules"
+title = "Decision integrity, step 1b (backend): the rules switched on in every channel"
+summary = "Shared core: decision_lifecycle.py applies the decision integrity rules in every channel: status transitions, superseded only through a supersedes link, status at creation proposed or accepted, a note for AI clients (and for people when the organisation requires it), the three organisation settings (who may change a status, note required, locked text for agreed decisions), a duplicate-title guard within 60 seconds, idempotency keys for AI clients, and an organisation row lock on every create. New web routes: POST /api/decisions/<id>/status, POST /api/decisions/<id>/undo-supersede, GET /api/decisions/<id>/status-rules, GET/PUT /api/tenant/governance (admins, audit logged); PUT /api/decisions/<id> no longer changes the status. Deleting a superseding decision restores what it superseded. The daily retention run clears idempotency keys older than 24 hours. History readers page and batch their lookups. No migration. Enterprise (private submodule, paired branch): Slack, the Teams bot and tab, the MCP server (reason required, new unlink_decisions tool, idempotency_key and allow_duplicate on create) and the AI REST API apply the same rules, and creation and status change notify subscribers and Slack from every channel. The web UI for the new routes follows on the same branches."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"

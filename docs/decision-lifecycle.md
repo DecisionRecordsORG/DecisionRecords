@@ -43,18 +43,30 @@ Readers (`describe_history`) return, for each entry: `event_type`, `previous_sta
 
 The trail is protected against the application, not against someone with direct database access.
 
-## The stricter rules (switched off)
+## The rules
 
-The module holds the rules planned in the decision integrity design. Each is a switch on a `Policy`:
+Every channel uses them (`policy_for_channel`): `STRICT_POLICY` for people (web, Slack, Teams), `STRICT_AI_CLIENT_POLICY` for AI clients (the MCP server, the AI REST API and apps connected by OAuth). `CURRENT_POLICY` and `AI_CLIENT_POLICY` are the rules before step 1b and are kept only for tests.
 
 | Switch | Rule |
 |---|---|
-| `settable_statuses` | statuses that may be set directly (AI clients today: all but `superseded`) |
-| `creatable_statuses` | statuses a decision may be created with |
+| `settable_statuses` | `superseded` is never set directly: a decision becomes superseded when a supersedes link points at it |
+| `creatable_statuses` | a new decision is `proposed` or `accepted` |
 | `enforce_transitions` | only the moves in `TRANSITIONS`; a superseded decision with an active supersedes link cannot move |
-| `require_note` | a note for every status change |
+| `require_note` | AI clients give a note for every status change, supersede and removal of a supersedes link |
 | `use_tenant_settings` | the organisation's `status_change_authority`, `status_change_note_required` and `accepted_text_policy` |
-| `duplicate_guard_seconds` | refuse a create whose title matches one created that many seconds ago, unless `allow_duplicate` |
-| `idempotency` | a repeat of `idempotency_key` within 24 hours returns the existing decision |
+| `duplicate_guard_seconds` | refuse a create whose title (trimmed, case-insensitive) matches one created in the organisation in the last 60 seconds, unless `allow_duplicate` |
+| `idempotency` | AI clients: a repeat of `idempotency_key` within 24 hours returns the existing decision with `created` false |
 
-`policy_for_channel` returns `CURRENT_POLICY` for people and `AI_CLIENT_POLICY` for AI clients: the rules each channel had before the module. `STRICT_POLICY` and `STRICT_AI_CLIENT_POLICY` are the design's rules and are not used by any channel yet. The organisation settings live on `tenant_settings`; an empty value, or no settings row, reads as the default (`members`, off, `editable`).
+Moves allowed (`TRANSITIONS`): proposed to accepted or archived; accepted to archived or proposed; archived to proposed or accepted. A record that is `superseded` with no active link (the web app allowed it before) moves to proposed, accepted or archived, and its entry's reason starts with "Was superseded without a supersedes link." (`superseded_without_link` in the readers). Asking for the current status changes nothing and writes nothing. A refusal (`LifecycleError`) names the current status, the one asked for and the allowed ones (`details`).
+
+Who may change a status (`status_change_authority`): `members` (default), `owner_and_stewards` (the decision's `owner_id`, admins, stewards) or `stewards` (admins and stewards); a provisional admin counts as an admin while the organisation is in its bootstrap state, the same check as deleting a decision. It covers every status change, creating as `accepted`, adding a supersedes link (authority over the decision being superseded) and removing one. An API key or connected app has exactly its user's authority. `status_change_note_required` makes the note required for people. `accepted_text_policy` `locked` refuses edits of the title, context, decision and consequences of an accepted, superseded or archived decision; owner, spaces, type, relationships and comments stay editable. `status_rules_for(decision, user, channel)` says all of this for a client to show. Admins change the settings with `GET/PUT /api/tenant/governance`; each change is in the audit log.
+
+Every create locks the organisation's row while it checks the duplicate guard and the idempotency key and takes the next number. The daily retention run clears idempotency keys older than 24 hours without moving `updated_at`, whatever the volume limits hold back. An idempotency key older than 24 hours that is still stored is forgotten when the same key is used again.
+
+`remove_relationship` removes one link (MCP `unlink_decisions`, the web "Undo" on a superseded decision); removing the last supersedes link restores the earlier status. Deleting a decision that supersedes others restores each of them, with a `supersede_undone` entry ending "The superseding decision was deleted."; the deletion of a whole organisation does not.
+
+Notifications, one rule for every channel: after the commit, creation and status change email subscribers and post to Slack (`notifications.notify_decision_event`), except that Slack does not post to Slack about its own action.
+
+`history_page(decision, offset, limit)` reads one page of history and the one entry after it, and `describe_history` looks up related decisions and client names once per read, in the decision's organisation only.
+
+The web routes for these rules are `POST /api/decisions/<id>/status`, `POST /api/decisions/<id>/undo-supersede`, `GET /api/decisions/<id>/status-rules` and `GET/PUT /api/tenant/governance`.

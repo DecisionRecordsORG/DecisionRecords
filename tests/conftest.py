@@ -91,6 +91,26 @@ def no_retention_thread_outlives_a_test():
         pytest.fail(f'{len(alive)} retention scheduler thread(s) were left running by this test')
 
 
+@pytest.fixture(autouse=True)
+def real_app_is_left_on_an_in_memory_database():
+    """Put the real app back on an in-memory database after a test that loaded it on a file.
+
+    Migration tests load app.py on a SQLite file holding an old schema (and set
+    DATABASE_URL to it). Many tests later do `import app` and use that module
+    as it is: left on the file, they ran against the old schema and failed with
+    an OperationalError, depending on which tests ran before them.
+    """
+    yield
+    module = sys.modules.get('app')
+    application = getattr(module, 'app', None)
+    if application is None or not hasattr(application, 'config'):
+        return
+    uri = str(application.config.get('SQLALCHEMY_DATABASE_URI') or '')
+    if uri.startswith('sqlite:///') and uri != 'sqlite:///:memory:':
+        from tests.app_test_utils import load_test_app
+        load_test_app(secret_key='restored-after-a-file-database-' + 'x' * 16)
+
+
 @pytest.fixture
 def session(app):
     """Create database session for testing."""

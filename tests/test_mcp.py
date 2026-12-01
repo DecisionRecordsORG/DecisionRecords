@@ -62,7 +62,7 @@ class TestGetTools:
     def test_get_tools_returns_correct_number(self, app, session):
         """get_tools returns all relationship-aware MCP tools."""
         tools = get_tools()
-        assert len(tools) == 13
+        assert len(tools) == 14
 
     def test_get_tools_returns_expected_tool_names(self, app, session):
         """get_tools returns tools with expected names."""
@@ -82,6 +82,7 @@ class TestGetTools:
             'link_decisions',
             'supersede_decision',
             'update_decision_status',
+            'unlink_decisions',
         ]
         assert tool_names == expected_names
 
@@ -396,9 +397,16 @@ class TestValidateToolInput:
         assert error is None
 
     def test_validate_supersede_decision_requires_fields(self, app, session):
+        # Step 1b: notes is required (a supersede is a status change of the older decision)
         error = validate_tool_input('supersede_decision', {
             'source_decision_id': 'ADR-10',
             'target_decision_id': 'ADR-2'
+        })
+        assert error == 'Missing required field: notes'
+        error = validate_tool_input('supersede_decision', {
+            'source_decision_id': 'ADR-10',
+            'target_decision_id': 'ADR-2',
+            'notes': 'Replaced after the review'
         })
         assert error is None
 
@@ -764,7 +772,8 @@ class TestMCPToolHandlerExecuteTool:
 
         success, result = handler_with_write.execute_tool('supersede_decision', {
             'source_decision_id': str(source.id),
-            'target_decision_id': str(target.id)
+            'target_decision_id': str(target.id),
+            'notes': 'Replaced after the review'
         })
         assert success is True
         session.refresh(target)
@@ -905,7 +914,7 @@ class TestHandleMCPRequest:
         assert response['id'] == 1
         assert 'result' in response
         assert 'tools' in response['result']
-        assert len(response['result']['tools']) == 13
+        assert len(response['result']['tools']) == 14
 
     def test_handle_request_server_discover(
         self, app, session, enable_mcp, valid_api_key
@@ -1241,7 +1250,7 @@ class TestMCPAPIEndpoint:
         data = response.get_json()
         assert 'result' in data
         assert 'tools' in data['result']
-        assert len(data['result']['tools']) == 13
+        assert len(data['result']['tools']) == 14
         # A request without protocol metadata is served under the earlier revisions.
         assert 'resultType' not in data['result']
 
@@ -1549,7 +1558,8 @@ class TestMCPAPIEndpoint:
                     'name': 'supersede_decision',
                     'arguments': {
                         'source_decision_id': '1',
-                        'target_decision_id': '2'
+                        'target_decision_id': '2',
+                        'notes': 'Replaced after the review'
                     }
                 }
             },

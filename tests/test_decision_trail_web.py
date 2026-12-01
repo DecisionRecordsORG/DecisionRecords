@@ -5,10 +5,9 @@ Each web event writes exactly one history entry on the decision it happened
 to, with channel 'web' (or 'system' for the super admin's deletion and
 restore of an organisation), and the history readers return the event fields.
 
-Also pins the one behaviour change of step 1a: an edit that changes the text
-and the status together is a status change, so subscribers are told the
-status changed (before, the change detection stopped at the first changed
-field and the status notification was not sent).
+Step 1a fixed an edit that changed the text and the status together (no status
+notification was sent). From step 1b an edit cannot change the status at all;
+the status has its own route, which notifies once.
 """
 import json
 from unittest.mock import patch
@@ -60,10 +59,11 @@ class TestWebTrail:
         history = response.get_json()['history']
         assert history[0]['event_type'] == 'edited' and history[0]['channel'] == 'web'
 
-    def test_status_edit_writes_a_status_change(self, user_client):
+    def test_status_change_writes_a_status_change(self, user_client):
+        """Step 1b: the status changes through POST /api/decisions/<id>/status (was PUT)."""
         created = _create(user_client)
         with patch('app.notify_subscribers_decision_updated') as email:
-            user_client.put(f"/api/decisions/{created['id']}", json={'status': 'accepted'})
+            user_client.post(f"/api/decisions/{created['id']}/status", json={'status': 'accepted'})
 
         entry = _entries(created['id'])[-1]
         assert entry.event_type == 'status_changed'
@@ -71,28 +71,28 @@ class TestWebTrail:
         assert json.loads(entry.changed_fields) == []
         assert email.call_args.args[4] is True
 
-    def test_text_and_status_together_is_a_status_change_and_notifies_as_one(self, user_client):
-        """The fix: before, the change loop stopped at the title and no status notification was sent."""
+    def test_text_and_status_together_is_refused_and_writes_nothing(self, user_client):
+        """Step 1b replaces the 1a fix (an edit changing text and status notified as a status change):
+        an edit can no longer change the status, so text and status cannot change together."""
         created = _create(user_client)
         with patch('app.notify_subscribers_decision_updated') as email:
             response = user_client.put(f"/api/decisions/{created['id']}",
                                        json={'title': 'Renamed', 'status': 'archived'})
-        assert response.status_code == 200
+        assert response.status_code == 400
+        assert response.get_json()['code'] == 'use_status_route'
+        assert [e.event_type for e in _entries(created['id'])] == ['created']
+        email.assert_not_called()
 
-        [created_entry, entry] = _entries(created['id'])
-        assert entry.event_type == 'status_changed'
-        assert json.loads(entry.changed_fields) == ['title']
-        email.assert_called_once()
-        assert email.call_args.args[4] is True, 'subscribers are told the status changed'
-
-    def test_text_and_status_together_posts_the_status_change_to_slack(self, user_client):
+    def test_a_status_change_notifies_subscribers_and_slack_once(self, user_client):
         slack_service = pytest.importorskip('ee.backend.slack.slack_service')
         created = _create(user_client)
-        with patch('app.notify_subscribers_decision_updated'), \
+        with patch('app.notify_subscribers_decision_updated') as email, \
                 patch('app.is_slack_enabled', return_value=True), \
                 patch.object(slack_service, 'notify_decision_status_changed') as slack:
-            user_client.put(f"/api/decisions/{created['id']}", json={'title': 'Renamed', 'status': 'archived'})
+            user_client.put(f"/api/decisions/{created['id']}", json={'title': 'Renamed'})
+            user_client.post(f"/api/decisions/{created['id']}/status", json={'status': 'archived'})
         slack.assert_called_once()
+        assert [call.args[4] for call in email.call_args_list] == [False, True]
 
     def test_an_unchanged_save_writes_nothing(self, user_client):
         created = _create(user_client)
@@ -153,7 +153,7 @@ class TestWebTrail:
 
     def test_history_route_returns_the_event_fields(self, user_client):
         created = _create(user_client)
-        user_client.put(f"/api/decisions/{created['id']}", json={'status': 'accepted'})
+        user_client.post(f"/api/decisions/{created['id']}/status", json={'status': 'accepted'})
 
         history = user_client.get(f"/api/decisions/{created['id']}/history").get_json()
         assert [item['event_type'] for item in history] == ['status_changed', 'created']
