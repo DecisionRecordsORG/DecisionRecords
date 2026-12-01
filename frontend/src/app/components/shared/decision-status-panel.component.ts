@@ -6,6 +6,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { Observable, of } from 'rxjs';
 import { Decision, DecisionStatus, StatusRules } from '../../models/decision.model';
 import { openStatusDialog } from './status-change-dialog.component';
 import { statusIcon, statusLabel } from './decision-status';
@@ -164,6 +165,12 @@ export class DecisionStatusPanelComponent {
   @Input() tenant = '';
   /** A master account sees the status but cannot change it. */
   @Input() readOnly = false;
+  /**
+   * Called before Change status and Undo open their dialog: the host saves or discards
+   * unsaved edits first, as the person chooses, and gives the decision to act on (null:
+   * stop). Without it the panel acts on `decision`.
+   */
+  @Input() beforeAction: (() => Observable<Decision | null>) | null = null;
   /** The decision after a status change or an undone supersede. */
   @Output() decisionChange = new EventEmitter<Decision>();
 
@@ -187,24 +194,40 @@ export class DecisionStatusPanelComponent {
     return `Only ${who} can undo this${how}.`;
   }
 
+  /** The decision to act on once the host has dealt with unsaved edits (null: the person cancelled). */
+  private ready(): Observable<Decision | null> {
+    return this.beforeAction ? this.beforeAction() : of(this.decision);
+  }
+
   changeStatus(preset?: DecisionStatus): void {
     if (!this.rules?.can_change_status) {
       return;
     }
-    openStatusDialog(this.dialog, { mode: 'change', decision: this.decision, preset }).subscribe((result) => {
-      if (result) {
-        this.snackBar.open(result.message, 'Close', { duration: 4000 });
-        this.decisionChange.emit(result.decision);
+    this.ready().subscribe((decision) => {
+      // Saving may have changed what this person may do: the saved decision's rules decide
+      if (!decision?.status_rules?.can_change_status) {
+        return;
       }
+      openStatusDialog(this.dialog, { mode: 'change', decision, preset }).subscribe((result) => {
+        if (result) {
+          this.snackBar.open(result.message, 'Close', { duration: 4000 });
+          this.decisionChange.emit(result.decision);
+        }
+      });
     });
   }
 
   undoSupersede(): void {
-    openStatusDialog(this.dialog, { mode: 'undo', decision: this.decision }).subscribe((result) => {
-      if (result) {
-        this.snackBar.open(result.message, 'Close', { duration: 4000 });
-        this.decisionChange.emit(result.decision);
+    this.ready().subscribe((decision) => {
+      if (!decision?.status_rules?.can_undo_supersede) {
+        return;
       }
+      openStatusDialog(this.dialog, { mode: 'undo', decision }).subscribe((result) => {
+        if (result) {
+          this.snackBar.open(result.message, 'Close', { duration: 4000 });
+          this.decisionChange.emit(result.decision);
+        }
+      });
     });
   }
 }

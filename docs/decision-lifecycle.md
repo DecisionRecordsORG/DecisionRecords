@@ -25,7 +25,7 @@ A status moves only along these steps:
 | superseded, with a link | nothing: remove the link first |
 | superseded, without a link | proposed, accepted, archived |
 
-`superseded` is never chosen. A decision becomes superseded when another decision is linked to it with `supersedes` (in the web edit form, by creating a decision with that link, from Supersede on a locked decision, or with the MCP tools `supersede_decision` and `link_decisions`). While that link is there, its status cannot change. Removing the link (Undo in the web app, `unlink_decisions` in MCP, or removing the relationship in the edit form) gives it back the status it had before the link. A record marked superseded without a link (older versions allowed it, and so does a link from a decision deleted before this version) behaves like an archived decision; the history entry of its next status change starts "Was superseded without a supersedes link."
+`superseded` is never chosen. A decision becomes superseded when another decision is linked to it with `supersedes` (in the web edit form, by creating a decision with that link, from Supersede on a locked decision, or with the MCP tools `supersede_decision` and `link_decisions`). While that link is there, its status cannot change. Removing the link (Undo in the web app, `unlink_decisions` in MCP, or removing the relationship in the edit form) gives it back the status it had before the link. Older data may hold more than one live supersedes link to one decision: Undo removes all of them and gives back the status recorded by the oldest, the status before the decision was first superseded. A record marked superseded without a link (older versions allowed it, and so does a link from a decision deleted before this version) behaves like an archived decision; the history entry of its next status change starts "Was superseded without a supersedes link."
 
 Asking for the status a decision already has changes nothing and records nothing. A refusal says what the status is, what was asked for, and which statuses are allowed.
 
@@ -45,16 +45,19 @@ Admins set three rules on the Governance tab of Organisation settings (or with `
 
 | Action | `members` | `owner_and_stewards` | `stewards` |
 |---|---|---|---|
-| Create a proposed decision, naming any owner | everyone | everyone | everyone |
+| Create a proposed decision | everyone | everyone | everyone |
+| Name the owner of a new decision | everyone | admins, stewards | everyone |
 | Create an accepted decision | everyone | admins, stewards | admins, stewards |
 | Change a status | everyone | owner, admins, stewards | admins, stewards |
 | Add or remove a supersedes link | everyone | owner of the older decision, admins, stewards | admins, stewards |
 | Change the owner | everyone | the current owner, admins, stewards | admins, stewards |
 | Edit title, context, decision, consequences | everyone, unless the decision is locked | same | same |
 
-Creating as accepted is judged with no owner: naming yourself owner gives no authority. Changing the owner is judged on the decision before the change, so a member cannot make themselves owner and then change the status. An API key or app connected by OAuth acts with exactly its user's authority. A super admin account cannot change decisions.
+Under `owner_and_stewards` the owner may change the decision's status, so the owner is assigned by someone who has that authority anyway: when a decision is created, only an admin or a steward (or a provisional admin in a bootstrap organisation) may name its owner. For anyone else an owner they chose (the web create forms, Slack's owner picker, Teams' People Picker) is refused (403 `not_permitted`, `action: "change_owner"`), and an owner a channel fills in by itself (the Teams bot and the Teams tab make the creator the owner) is left out: the decision is created without an owner. Under `members` everyone may change the status anyway, and under `stewards` the owner gives no authority, so anyone may name an owner. Creating as accepted is judged with no owner. Changing the owner is judged on the decision before the change. So a member can neither create a decision naming themselves owner nor make themselves owner later, and then change its status. An API key or app connected by OAuth acts with exactly its user's authority. A super admin account cannot change decisions.
 
-In the web app, what a person may not do is shown before they try: Change status is disabled with the reason, the owner fields are disabled with the reason, and "Accepted" is not offered at creation (`GET /api/decisions/creation-rules`). The server checks again and its refusal is shown in words.
+In the web app, what a person may not do is shown before they try: Change status is disabled with the reason, the owner fields are disabled with the reason (on the create forms too, from `can_set_owner`), "Accepted" is not offered at creation (`GET /api/decisions/creation-rules`), and Supersede is shown only to people who may record a decision that supersedes this one (`can_supersede`). The server checks again and its refusal is shown in words.
+
+When the form has unsaved changes, Change status, Undo, Reopen and Supersede first ask "You have unsaved changes. Save them or discard them first." with Save, Discard and Cancel. Typed text is never replaced without the person choosing: if a save is refused because the decision was locked meanwhile, the typed text stays on the page, with a notice, until the person puts the saved text back.
 
 ## Locked decisions
 
@@ -74,7 +77,7 @@ A create whose title (trimmed, case-insensitive) matches a decision created in t
 
 ## Notifications
 
-After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is escaped.
+After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is shown as text: tags and comments are removed, everything else (a `<` in "x < 5", for example) is escaped.
 
 ## The history trail
 
@@ -107,17 +110,17 @@ All need a signed-in session; a super admin gets 403; a decision of another orga
 | Route | Purpose |
 |---|---|
 | `POST /api/decisions` | create; `status` `proposed` or `accepted`, `allow_duplicate` |
-| `GET /api/decisions/creation-rules` | the statuses the signed-in user may create with (`allowed_statuses`, `cannot_create_reasons`, `settings`) |
+| `GET /api/decisions/creation-rules` | the statuses the signed-in user may create with (`allowed_statuses`, `cannot_create_reasons`), whether they may name the owner (`can_set_owner`, `cannot_set_owner_reason`), and `settings` |
 | `PUT /api/decisions/<id>` | edit; does not change the status (a different `status` is refused with `use_status_route`) |
 | `POST /api/decisions/<id>/status` | change the status: `{"status", "note"}` |
-| `POST /api/decisions/<id>/undo-supersede` | remove the supersedes links pointing at the decision and restore its earlier status: `{"note"}` |
+| `POST /api/decisions/<id>/undo-supersede` | remove every supersedes link pointing at the decision and restore its status before the oldest of them: `{"note"}` |
 | `GET /api/decisions/<id>/status-rules` | what the signed-in user may do (also in the decision payload as `status_rules`) |
 | `DELETE /api/decisions/<id>` | delete (admins and stewards); restores what it superseded |
 | `GET/PUT /api/tenant/governance` | the three settings (admins) |
 
 Every refusal has the shape `{"error": "<sentence>", "code": "<code>", ...}`. Codes: `invalid_status`, `superseded_not_settable`, `transition_not_allowed`, `is_superseded`, `note_required`, `note_too_long`, `invalid_note`, `not_permitted` (403; with `action: "change_owner"` for an owner change), `text_locked`, `duplicate`, `not_superseded`, `use_status_route`.
 
-`status_rules` holds: `status`, `can_change_status`, `allowed_statuses`, `cannot_change_status_reason`, `note_required`, `note_max_length`, `text_locked`, `text_locked_reason`, `superseded_by` (the decisions whose active supersedes link points here), `superseded_without_link`, `can_undo_supersede`, `can_change_owner`, `cannot_change_owner_reason` and `settings`.
+`status_rules` holds: `status`, `can_change_status`, `allowed_statuses`, `cannot_change_status_reason`, `note_required`, `note_max_length`, `text_locked`, `text_locked_reason`, `superseded_by` (the decisions whose active supersedes link points here), `superseded_without_link`, `can_undo_supersede`, `can_supersede` (may record a decision that supersedes this one), `can_change_owner`, `cannot_change_owner_reason` and `settings`.
 
 ## For developers
 
@@ -126,7 +129,8 @@ Every refusal has the shape `{"error": "<sentence>", "code": "<code>", ...}`. Co
 Rules for callers:
 
 - The module adds rows and flushes. It never commits or rolls back: the caller owns the transaction.
-- It sends no notifications. Every status change it makes, whatever caused it, is queued on the session; the caller sends one notification per decision after its commit (`take_status_changes`, `notifications.notify_status_changes`). A rollback empties the queue.
+- It sends no notifications. Every status change it makes, whatever caused it, is queued on the session; the caller sends one notification per decision after its commit (`take_status_changes`, `notifications.notify_status_changes`). A rollback of the whole transaction empties the queue; a savepoint's rollback does not.
+- `create_decision` takes `owner_is_default`: true when the channel filled the owner in by itself (the creator), so it is left out where the person may not name one; false (the default) when the person chose it, so it is refused there.
 - It sanitises the title and texts of a new decision as the web app does. Sanitising is idempotent. On edits it stores what it is given: the caller sanitises (the web route does).
 - A refused change raises `LifecycleError` (with `code`, `message` and `details`) before anything is written.
 
@@ -144,7 +148,7 @@ Rules for callers:
 
 Each channel has a policy (`policy_for_channel`): `STRICT_POLICY` for people (web, Slack, Teams) and `STRICT_AI_CLIENT_POLICY` for AI clients (the MCP server, the AI REST API and apps connected by OAuth), which also requires a note and honours `idempotency_key`. `CURRENT_POLICY` and `AI_CLIENT_POLICY` are the rules before these were switched on and are kept only for tests. The settings live on `TenantSettings`; an organisation without a row gets the defaults.
 
-Locks: every create locks the organisation's row (`FOR NO KEY UPDATE` on PostgreSQL) while it checks the duplicate guard and the idempotency key and takes the next number. Where that lock does nothing (SQLite), a second create with the same key is stopped by the unique index and returns the first decision. A status change, adding a supersedes link and removing one lock the decision whose status they move (`FOR UPDATE`). Locks are always taken in one order: the organisation row first, then decision rows by ascending id. The daily retention run clears idempotency keys older than 24 hours without moving `updated_at`.
+Locks: every create locks the organisation's row (`FOR NO KEY UPDATE` on PostgreSQL) while it checks the duplicate guard and the idempotency key and takes the next number. Where that lock does nothing (SQLite), a second create with the same key is stopped by the unique index and returns the first decision. A status change, adding a supersedes link and removing one lock the decision whose status they move (`FOR UPDATE`); an edit that changes the text locks the decision it edits and judges the "locked" setting after taking the lock. The web edit route takes all its locks at once (the decision and the decisions a supersedes link it adds or removes moves). Locks are always taken in one order: the organisation row first, then decision rows by ascending id. The daily retention run clears idempotency keys older than 24 hours without moving `updated_at`.
 
 Append-only: `before_update` and `before_delete` mapper listeners on `DecisionHistory` raise `HistoryIsAppendOnly`. The history relationship of a decision uses `passive_deletes='all'`. Bulk deletes do not pass through mapper events: the retention run's permanent removal of a decision and the erasure of an organisation remove history that way.
 

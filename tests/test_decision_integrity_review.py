@@ -192,10 +192,18 @@ class TestCreatingAsAccepted:
         assert ArchitectureDecision.query.filter_by(tenant_id=test_tenant.id).count() == 0
 
     @pytest.mark.parametrize('authority', STRICT)
-    def test_member_may_create_proposed_with_any_owner(self, user_client, test_tenant, admin_user, authority):
+    def test_member_may_create_proposed_and_name_an_owner_only_under_stewards(self, user_client, test_tenant,
+                                                                             admin_user, authority):
+        """Final review: under 'owner_and_stewards' the owner may change the status, so only an
+        admin or a steward names it at creation (test_decision_owner_at_creation.py)."""
         _settings(test_tenant, status_change_authority=authority)
-        created = _create(user_client, owner_id=admin_user.id)
-        assert (created['status'], created['owner_id']) == ('proposed', admin_user.id)
+        if authority == 'stewards':
+            created = _create(user_client, owner_id=admin_user.id)
+            assert (created['status'], created['owner_id']) == ('proposed', admin_user.id)
+        else:
+            refused = _create(user_client, expect=403, owner_id=admin_user.id)
+            assert refused['action'] == 'change_owner'
+            assert _create(user_client)['status'] == 'proposed'
 
     @pytest.mark.parametrize('authority', STRICT)
     def test_steward_and_admin_may(self, steward_client, admin_client, test_tenant, authority):

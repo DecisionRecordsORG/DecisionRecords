@@ -239,6 +239,8 @@ export interface StatusRules {
   superseded_by: SupersedingDecisionRef[];
   superseded_without_link: boolean;
   can_undo_supersede: boolean;
+  /** Whether this user may record a decision that supersedes this one (show "Supersede" only then). */
+  can_supersede?: boolean;
   /** False when the organisation's setting lets only some people change the owner and this user is not one of them. */
   can_change_owner?: boolean;
   cannot_change_owner_reason?: string | null;
@@ -251,6 +253,9 @@ export interface CreationRules {
   default_status: DecisionStatus;
   /** Why a status is not allowed, by status (only the refused ones). */
   cannot_create_reasons: Partial<Record<DecisionStatus, string>>;
+  /** False when only admins and stewards may name the owner of a new decision (the owner fields are disabled). */
+  can_set_owner?: boolean;
+  cannot_set_owner_reason?: string | null;
   settings: GovernanceSettings;
 }
 

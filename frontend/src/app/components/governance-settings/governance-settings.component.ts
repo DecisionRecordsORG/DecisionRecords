@@ -263,7 +263,8 @@ export class GovernanceSettingsComponent implements OnInit {
     {
       value: 'owner_and_stewards',
       label: "The decision's owner, admins and stewards",
-      explanation: 'The person named as owner of a decision can change its status, as can admins and stewards.',
+      explanation: 'The person named as owner of a decision can change its status, as can admins and stewards. '
+        + 'The owner is assigned by an admin or a steward.',
       recommended: true
     },
     {

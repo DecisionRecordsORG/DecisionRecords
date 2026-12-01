@@ -64,6 +64,15 @@ describe('GovernanceSettingsComponent', () => {
     expect(component.hasChanges).toBeFalse();
   });
 
+  it("says that under the owner setting an admin or a steward assigns the owner", async () => {
+    adminService.getGovernance.and.returnValue(of(response(defaults)));
+    await create();
+    const owner = component.authorityChoices.find((choice) => choice.value === 'owner_and_stewards')!;
+    expect(owner.explanation).toContain('The owner is assigned by an admin or a steward.');
+    expect((fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' '))
+      .toContain('The owner is assigned by an admin or a steward.');
+  });
+
   it('sends only the settings that changed and confirms', async () => {
     adminService.getGovernance.and.returnValue(of(response(defaults)));
     const saved = { ...defaults, accepted_text_policy: 'locked' as const };

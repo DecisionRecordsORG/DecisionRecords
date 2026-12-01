@@ -341,6 +341,10 @@ def discard_status_changes() -> None:
 
 @sa.event.listens_for(Session, 'after_soft_rollback')
 def _forget_status_changes_on_rollback(session, previous_transaction):
+    # A savepoint rolled back (begin_nested) leaves the outer transaction, and the
+    # changes it queued, in place: only a rollback of the whole transaction forgets them
+    if previous_transaction is not None and previous_transaction.nested:
+        return
     session.info.pop(_PENDING_STATUS_CHANGES, None)
 
 
@@ -587,6 +591,9 @@ def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
         ],
         'superseded_without_link': decision.status == 'superseded' and not links,
         'can_undo_supersede': bool(links) and may,
+        # Recording a decision that supersedes this one adds a supersedes link to it, which
+        # needs the same authority (check_supersedes_change)
+        'can_supersede': may,
         'can_change_owner': may_change_owner,
         'cannot_change_owner_reason': None if may_change_owner else owner_change_refusal(decision),
         'settings': settings,
@@ -726,28 +733,55 @@ def create_status_refusal(status) -> str:
             "Create it as proposed and ask an admin or a steward to accept it.")
 
 
+def may_set_owner_at_creation(actor, *, tenant_id, policy: Policy) -> bool:
+    """Whether `actor` may name an owner (owner_id or owner_email) when creating a decision.
+
+    Under 'owner_and_stewards' the owner may change the decision's status, so an
+    owner must be assigned by someone who has that authority anyway: an admin or a
+    steward (a provisional admin of a bootstrap organisation). Otherwise a member
+    could create a decision naming themselves (or a colleague) owner and then accept
+    it. Under 'members' everyone may change the status anyway, and under 'stewards'
+    the owner gives no authority, so anyone may name an owner.
+    """
+    if not policy.use_tenant_settings:
+        return True
+    if settings_for_tenant(tenant_id)['status_change_authority'] != AUTHORITY_OWNER_AND_STEWARDS:
+        return True
+    return _is_steward(actor, tenant_id)
+
+
+def create_owner_refusal() -> str:
+    """Why someone cannot name the owner of a new decision, in words."""
+    return ("You cannot choose the owner of a new decision in this organisation: the owner may "
+            "change its status, so an admin or a steward assigns the owner. Create it without an "
+            "owner and ask one of them.")
+
+
 def creation_rules_for(actor, *, tenant_id, channel=CHANNEL_WEB) -> dict:
-    """The statuses `actor` may create a decision with in the organisation `tenant_id`, for a
-    create form to offer. The same checks as create_decision. A note is never required at
-    creation."""
+    """The statuses `actor` may create a decision with in the organisation `tenant_id`, and
+    whether they may name its owner, for a create form to offer. The same checks as
+    create_decision. A note is never required at creation."""
     policy = policy_for_channel(channel)
     creatable = list(policy.creatable_statuses or STATUSES)
     allowed = [status for status in creatable
                if may_create_with_status(status, actor=actor, tenant_id=tenant_id, policy=policy)]
     refused = [status for status in creatable if status not in allowed]
+    can_set_owner = may_set_owner_at_creation(actor, tenant_id=tenant_id, policy=policy)
     return {
         'allowed_statuses': allowed,
         'default_status': 'proposed',
         'cannot_create_reasons': {status: create_status_refusal(status) for status in refused},
+        'can_set_owner': can_set_owner,
+        'cannot_set_owner_reason': None if can_set_owner else create_owner_refusal(),
         'settings': settings_for_tenant(tenant_id),
     }
 
 
 def create_decision(*, domain, title, actor, channel, tenant_id=None, context='', decision='',
                     consequences='', status='proposed', decision_type=None, owner_id=None,
-                    owner_email=None, client_ref=None, note=None, created_at=None,
-                    record_updated_by=True, idempotency_key=None, allow_duplicate=False,
-                    policy: Optional[Policy] = None) -> Outcome:
+                    owner_email=None, owner_is_default=False, client_ref=None, note=None,
+                    created_at=None, record_updated_by=True, idempotency_key=None,
+                    allow_duplicate=False, policy: Optional[Policy] = None) -> Outcome:
     """Create a decision with the organisation's next number and a `created` history entry.
 
     The organisation's row is locked first, so two creates at once cannot get
@@ -756,6 +790,13 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     a repeat of `idempotency_key` in the organisation within 24 hours returns the
     existing decision with `created=False` and writes nothing; an older key is
     forgotten and the create goes ahead.
+
+    The owner (`owner_id`, `owner_email`): under 'owner_and_stewards' only someone
+    who may set it (may_set_owner_at_creation) names one. The caller says whether
+    the person chose it (`owner_is_default=False`: refused with `not_permitted`,
+    `action: "change_owner"`) or the channel filled it in on its own, such as the
+    Teams bot making the creator the owner (`owner_is_default=True`: the decision is
+    created without an owner).
     """
     _check_channel(channel)
     policy = policy or policy_for_channel(channel)
@@ -802,6 +843,14 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
 
     if not may_create_with_status(status, actor=actor, tenant_id=tenant_id, policy=policy):
         raise LifecycleError(LifecycleError.NOT_PERMITTED, create_status_refusal(status))
+    if (owner_id is not None or owner_email) and not may_set_owner_at_creation(
+            actor, tenant_id=tenant_id, policy=policy):
+        if not owner_is_default:
+            raise LifecycleError(LifecycleError.NOT_PERMITTED, create_owner_refusal(),
+                                 action='change_owner')
+        # Filled in by the channel, not chosen: an admin or a steward assigns it later
+        owner_id = None
+        owner_email = None
 
     actor_id = actor.id if actor is not None else None
     record = ArchitectureDecision(
@@ -921,6 +970,13 @@ def edit_decision(decision, changes: Dict[str, object], *, actor, channel, clien
     unknown = set(changes) - set(EDITABLE_FIELDS) - {'status'}
     if unknown:
         raise ValueError(f'Not editable: {sorted(unknown)}')
+
+    # A text change (or a status move) locks the decision's row and reloads it, so the
+    # lock rule below is judged on its status as committed: an edit that read
+    # "proposed" cannot write text just after a concurrent accept under 'locked'.
+    if ('status' in changes and changes['status'] != decision.status) or any(
+            name in changes and changes[name] != getattr(decision, name) for name in TEXT_FIELDS):
+        lock_decisions([decision])
 
     changed = [name for name in EDITABLE_FIELDS if name in changes and changes[name] != getattr(decision, name)]
     previous = decision.status
@@ -1063,13 +1119,14 @@ class UnlinkOutcome:
 
 
 def remove_relationship(relationship, *, actor, channel, client_ref=None, note=None,
-                        policy: Optional[Policy] = None) -> UnlinkOutcome:
+                        policy: Optional[Policy] = None, restore_status_from=None) -> UnlinkOutcome:
     """Remove one relationship, with a `relationship_changed` entry on the decision it starts from.
 
     Removing a supersedes link needs authority over the decision it points at and,
     for AI clients (and people when the organisation says so), a note. Removing the
     last supersedes link restores that decision's earlier status, with a
-    `supersede_undone` entry.
+    `supersede_undone` entry: the status this link recorded, or the one
+    `restore_status_from` (another supersedes link to the same decision) recorded.
     """
     from models import _restore_superseded_target_status
 
@@ -1089,7 +1146,8 @@ def remove_relationship(relationship, *, actor, channel, client_ref=None, note=N
     before = target.status if target is not None else None
     restored = False
     if relationship.relationship_type == 'supersedes':
-        restored = _restore_superseded_target_status(relationship, actor, channel, client_ref, note=note)
+        restored = _restore_superseded_target_status(relationship, actor, channel, client_ref, note=note,
+                                                     status_from=restore_status_from)
     relationship.deleted_at = _now()
     relationship.deleted_by_id = actor.id if actor is not None else None
     if actor is not None:

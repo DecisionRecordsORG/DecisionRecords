@@ -265,6 +265,7 @@ class TestStatusRules:
             'superseded_by': [],
             'superseded_without_link': False,
             'can_undo_supersede': False,
+            'can_supersede': True,
             'can_change_owner': True,
             'cannot_change_owner_reason': None,
             'settings': {'status_change_authority': 'members', 'status_change_note_required': False,
@@ -324,7 +325,11 @@ class TestCreating:
         _settings(test_tenant, status_change_authority='owner_and_stewards')
         body = _create(user_client, expect=403, status='accepted', owner_id=test_user.id)
         assert body['code'] == 'not_permitted'
-        assert _create(user_client, status='proposed', owner_id=test_user.id)['status'] == 'proposed'
+        # Final review: naming yourself owner of a proposed decision is refused too, as the
+        # owner may accept it (test_decision_owner_at_creation.py)
+        body = _create(user_client, expect=403, status='proposed', owner_id=test_user.id)
+        assert body['code'] == 'not_permitted' and body['action'] == 'change_owner'
+        assert _create(user_client, status='proposed')['owner_id'] is None
 
 
 @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])

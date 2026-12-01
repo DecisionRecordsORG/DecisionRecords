@@ -119,6 +119,8 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
   readonly privacyPolicyUrl = PRIVACY_POLICY_URL;
   private choiceSubscription?: Subscription;
   private resizeObserver?: ResizeObserver;
+  private reserveTimer?: ReturnType<typeof setTimeout>;
+  private destroyed = false;
 
   constructor(
     private analyticsConsent: AnalyticsConsentService,
@@ -131,8 +133,9 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
     // person answers through the "Analytics" switch on their profile
     this.choiceSubscription = this.analyticsConsent.choice$.subscribe(choice => {
       this.showBanner = choice === null;
-      // After the view has drawn (or removed) the banner
-      setTimeout(() => this.reserveSpace());
+      // After the view has drawn (or removed) the banner; a newer answer replaces a waiting one
+      clearTimeout(this.reserveTimer);
+      this.reserveTimer = setTimeout(() => this.reserveSpace());
     });
     const stored = this.analyticsConsent.choice;
     if (stored !== null) {
@@ -141,8 +144,12 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    clearTimeout(this.reserveTimer);
+    this.reserveTimer = undefined;
     this.choiceSubscription?.unsubscribe();
     this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
   }
 
   /**
@@ -152,7 +159,9 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
    * clicked without answering first.
    */
   private reserveSpace(): void {
-    if (!isPlatformBrowser(this.platformId)) {
+    this.reserveTimer = undefined;
+    // Never observe anything once the component is gone
+    if (this.destroyed || !isPlatformBrowser(this.platformId)) {
       return;
     }
     this.resizeObserver?.disconnect();

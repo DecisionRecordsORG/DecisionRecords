@@ -243,3 +243,62 @@ class TestAccountEmailsUseProductName:
         assert message['subject'] == 'Reset Your Decision Records Credentials'
         assert 'https://app.example.test/example.com/setup?token=abc' in message['text']
         assert_no_old_wording(message)
+
+
+class TestTextInHtmlEmails:
+    """Only tag-shaped text is removed from the HTML part: comparisons stay."""
+
+    SENTENCE = 'x < 5 and y > 3'
+    ESCAPED = 'x &lt; 5 and y &gt; 3'
+
+    def test_helper_keeps_comparisons_and_removes_tags(self):
+        assert notifications._h(self.SENTENCE) == self.ESCAPED
+        assert notifications._h('a<5, b>3 & c') == 'a&lt;5, b&gt;3 &amp; c'
+        assert notifications._h('<a href="https://evil.test">Click</a> <!-- hidden --> me') == 'Click  me'
+        assert notifications._h('<script>alert(1)</script>') == 'alert(1)'
+        assert notifications._h('<!DOCTYPE html><?xml version="1.0"?>text') == 'text'
+        # An escaped tag shows as text, never as live markup
+        assert notifications._h('&lt;script&gt;') == '&lt;script&gt;'
+
+    @pytest.mark.parametrize('field', ['title', 'context', 'decision', 'consequences'])
+    def test_new_decision_email_keeps_the_sentence_in_each_field(self, session, email_config, sent, field):
+        author = make_user(session, f'author@{DOMAIN}')
+        make_user(session, f'reader@{DOMAIN}', notify_on_create=True)
+        decision = make_decision(session, author)
+        setattr(decision, field, self.SENTENCE)
+        session.commit()
+
+        notifications.notify_subscribers_new_decision(db, decision, email_config)
+
+        [message] = sent
+        assert self.ESCAPED in message['html']
+        assert self.SENTENCE in message['text']
+
+    @pytest.mark.parametrize('field', ['title', 'context', 'decision', 'consequences', 'change_reason'])
+    def test_updated_email_keeps_the_sentence_in_each_field(self, session, email_config, sent, field):
+        author = make_user(session, f'author@{DOMAIN}')
+        make_user(session, f'reader@{DOMAIN}', notify_on_update=True, notify_on_status_change=True)
+        decision = make_decision(session, author)
+        reason = None
+        if field == 'change_reason':
+            reason = self.SENTENCE
+        else:
+            setattr(decision, field, self.SENTENCE)
+            session.commit()
+
+        notifications.notify_subscribers_decision_updated(db, decision, email_config, reason, True)
+
+        [message] = sent
+        assert self.ESCAPED in message['html']
+
+    def test_owner_email_keeps_the_sentence_in_the_title(self, session, email_config, sent):
+        author = make_user(session, f'author@{DOMAIN}')
+        decision = make_decision(session, author)
+        decision.title = self.SENTENCE
+        session.commit()
+
+        notifications.notify_decision_owner(email_config, decision, f'owner@{DOMAIN}', 'Owner',
+                                            'https://app.example.test')
+
+        [message] = sent
+        assert self.ESCAPED in message['html']

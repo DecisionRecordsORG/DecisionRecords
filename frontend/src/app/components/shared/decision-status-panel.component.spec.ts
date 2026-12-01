@@ -3,6 +3,7 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { of } from 'rxjs';
 
 import { DecisionStatusPanelComponent } from './decision-status-panel.component';
 import { Decision, GovernanceSettings, StatusRules } from '../../models/decision.model';
@@ -118,5 +119,49 @@ describe('DecisionStatusPanelComponent', () => {
     const root = render(rules({ can_undo_supersede: false }), true);
     expect(byTestId(root, 'change-status-button')).toBeNull();
     expect(byTestId(root, 'undo-supersede-who')).toBeNull();
+  });
+
+  describe('unsaved edits in the host form', () => {
+    function changeable(): StatusRules {
+      return rules({ status: 'proposed', can_change_status: true, allowed_statuses: ['accepted', 'archived'],
+                     cannot_change_status_reason: null, superseded_by: [], can_undo_supersede: false });
+    }
+
+    it('asks the host first and opens nothing when the person cancels', () => {
+      render(changeable());
+      const dialog = TestBed.inject(MatDialog) as jasmine.SpyObj<MatDialog>;
+      const asked = jasmine.createSpy('beforeAction').and.returnValue(of(null));
+      fixture.componentInstance.beforeAction = asked;
+
+      fixture.componentInstance.changeStatus();
+
+      expect(asked).toHaveBeenCalled();
+      expect(dialog.open).not.toHaveBeenCalled();
+    });
+
+    it('opens Change status on the decision the host gives back (after saving)', () => {
+      render(changeable());
+      const dialog = TestBed.inject(MatDialog) as jasmine.SpyObj<MatDialog>;
+      dialog.open.and.returnValue({ afterClosed: () => of(undefined) } as any);
+      const saved = { ...fixture.componentInstance.decision, title: 'Saved title' };
+      fixture.componentInstance.beforeAction = () => of(saved);
+
+      fixture.componentInstance.changeStatus('accepted');
+
+      expect((dialog.open.calls.mostRecent().args[1] as any).data).toEqual(
+        { mode: 'change', decision: saved, preset: 'accepted' });
+    });
+
+    it('asks the host before Undo too', () => {
+      render(rules());
+      const dialog = TestBed.inject(MatDialog) as jasmine.SpyObj<MatDialog>;
+      const asked = jasmine.createSpy('beforeAction').and.returnValue(of(null));
+      fixture.componentInstance.beforeAction = asked;
+
+      fixture.componentInstance.undoSupersede();
+
+      expect(asked).toHaveBeenCalled();
+      expect(dialog.open).not.toHaveBeenCalled();
+    });
   });
 });

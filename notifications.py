@@ -7,15 +7,19 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_TAG = re.compile(r'<[^>]*>')
+# Tag-shaped text only: an element tag (`<a href=...>`, `</p>`, `<br/>`), a
+# comment, a declaration (`<!DOCTYPE ...>`) or a processing instruction. A '<'
+# that does not start one, as in 'x < 5 and y > 3', is ordinary text and stays.
+_TAG = re.compile(r'<!--.*?-->|</?[A-Za-z][^>]*>|<![A-Za-z\[][^>]*>|<\?[^>]*>', re.DOTALL)
 
 
 def _h(value):
     """Text a person or another system supplied, safe to put in an HTML email body.
 
     Stored text may hold the few tags and the entities the sanitiser lets through,
-    or (for records written before every channel sanitised) raw markup. Tags are
-    removed, entities read back as characters, and the result is escaped, so the
+    or (for records written before every channel sanitised) raw markup. Tags and
+    comments are removed (a '<' or '>' that is not part of one, as in 'x < 5', is
+    kept), entities read back as characters, and the result is escaped, so the
     email shows text and never live markup: '<a href=...>x</a>' becomes 'x',
     'a &amp; b' shows as 'a & b', and '&lt;script&gt;' shows as '<script>'.
     Plain-text parts are not passed through this.

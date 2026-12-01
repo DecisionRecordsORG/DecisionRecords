@@ -13,7 +13,7 @@ from flask import Flask, Response, render_template, request, jsonify, session, r
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
 import decision_lifecycle
 
 # EE:START - EE Model Imports
@@ -3830,10 +3830,13 @@ def api_undo_supersede(decision_id):
     previous = decision.status
     removed = []
     try:
+        # Every live link goes (older data may hold more than one); the status given back
+        # is the one the oldest link recorded: the status before it was first superseded
         for link in links:
             source = link.source_decision
             decision_lifecycle.remove_relationship(
-                link, actor=g.current_user, channel=decision_lifecycle.CHANNEL_WEB, note=note)
+                link, actor=g.current_user, channel=decision_lifecycle.CHANNEL_WEB, note=note,
+                restore_status_from=links[0])
             removed.append({'id': source.id, 'display_id': decision_lifecycle.display_id(source)})
     except decision_lifecycle.LifecycleError as exc:
         db.session.rollback()
@@ -3996,6 +3999,13 @@ def api_update_decision(decision_id):
     }
     if decision_type_changed:
         field_changes['decision_type'] = new_decision_type
+    # Take every row lock this request needs at once, in ascending id order: the
+    # decision itself (edit_decision locks it for a text change) and the decisions a
+    # supersedes link added or removed moves (sync_decision_relationships locks them)
+    to_lock = [decision]
+    if relationships_changed:
+        to_lock += supersedes_targets_of_sync(decision, normalized_relationships)
+    lock_decisions(to_lock)
     try:
         edit = decision_lifecycle.edit_decision(
             decision, field_changes,
@@ -13826,7 +13836,10 @@ def teams_tab_create_decision():
             context=text_field('context'),
             decision=text_field('decision'),
             consequences=text_field('consequences'),
+            # The tab makes the creator the owner unless the organisation leaves
+            # assigning owners to admins and stewards (then it has none)
             owner_id=user.id,
+            owner_is_default=True,
             created_at=datetime.now(timezone.utc),
             actor=user,
             channel=decision_lifecycle.CHANNEL_TEAMS,

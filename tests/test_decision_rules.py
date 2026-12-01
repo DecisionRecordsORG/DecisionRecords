@@ -345,7 +345,8 @@ AUTHORITY = {
 class TestAuthority:
 
     def _owned(self, sample_tenant, people):
-        decision = _create(sample_tenant, people['owner'], title='Owned', owner_id=people['owner'].id,
+        # Created by an admin, who may name the owner under every setting
+        decision = _create(sample_tenant, people['admin'], title='Owned', owner_id=people['owner'].id,
                            allow_duplicate=True).decision
         return decision
 
@@ -398,9 +399,14 @@ class TestAuthority:
             _create(sample_tenant, people['member'], status='accepted', owner_id=people['member'].id)
         assert refused.value.code == LifecycleError.NOT_PERMITTED
         session.rollback()
-        # Proposed, with any owner, stays open
-        assert _create(sample_tenant, people['member'], status='proposed',
-                       owner_id=people['member'].id).decision.status == 'proposed'
+        # Final review: naming yourself owner of a proposed decision is refused too under
+        # 'owner_and_stewards' (the owner may accept it); without an owner it is open
+        with pytest.raises(LifecycleError) as refused:
+            _create(sample_tenant, people['member'], status='proposed', owner_id=people['member'].id)
+        assert refused.value.code == LifecycleError.NOT_PERMITTED
+        assert refused.value.details == {'action': 'change_owner'}
+        session.rollback()
+        assert _create(sample_tenant, people['member'], status='proposed').decision.status == 'proposed'
 
     @pytest.mark.parametrize('authority', sorted(AUTHORITY))
     def test_adding_and_removing_a_supersedes_link(self, session, sample_tenant, people, authority):
@@ -432,7 +438,8 @@ class TestAuthority:
     def test_authority_is_over_the_superseded_decision(self, session, sample_tenant, people):
         """The member owns the older decision, so may supersede it even with a newer one owned by others."""
         _settings(sample_tenant, status_change_authority='owner_and_stewards')
-        older = _create(sample_tenant, people['member'], title='Mine', owner_id=people['member'].id).decision
+        # A steward made the member the owner
+        older = _create(sample_tenant, people['steward'], title='Mine', owner_id=people['member'].id).decision
         newer = self._owned(sample_tenant, people)
         _supersede(newer, older, people['member'])
         assert older.status == 'superseded'

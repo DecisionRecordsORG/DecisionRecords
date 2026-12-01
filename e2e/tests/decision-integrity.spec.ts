@@ -584,4 +584,111 @@ test.describe('Governance settings', () => {
     expect(stored.consequences).toBe(consequences);
     expect(stored.owner_email || null).toBeNull();
   });
+
+  test('owner-at-creation-needs-authority: under the owner setting a member creates without naming an owner', async ({ page }) => {
+    await setRules(admin, { status_change_authority: 'owner_and_stewards' });
+    await loginAsUser(page, MEMBER, PASSWORD);
+    const rulesLoaded = page.waitForResponse((response) => response.url().includes('/api/decisions/creation-rules'));
+    await page.goto(`/${TENANT}/decision/new`, { waitUntil: 'domcontentloaded' });
+    expect((await (await rulesLoaded).json()).can_set_owner).toBe(false);
+    await expect(page.locator('[data-testid="owner-locked-reason"]'))
+      .toContainText('an admin or a steward assigns the owner', { timeout: 20000 });
+    await expect(page.locator('[data-testid="owner-email-input"]')).toBeDisabled();
+    await expect(page.locator('mat-select[data-testid="owner-select"]')).toHaveAttribute('aria-disabled', 'true');
+
+    const title = 'Integrity ownerless by a member ' + Date.now();
+    await fillTitleAndCreate(page, title);
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 15000 });
+    const id = Number(page.url().split('/').pop());
+    const stored = await (await admin.get(`/api/decisions/${id}`)).json();
+    expect(stored.owner_id || null).toBeNull();
+    // Nobody with authority owns it, so the member cannot accept it either
+    await expect(page.locator('[data-testid="change-status-button"]')).toBeDisabled({ timeout: 20000 });
+
+    // A steward may name the owner
+    await loginAsUser(page, STEWARD, PASSWORD);
+    const stewardRules = page.waitForResponse((response) => response.url().includes('/api/decisions/creation-rules'));
+    await page.goto(`/${TENANT}/decision/new`, { waitUntil: 'domcontentloaded' });
+    expect((await (await stewardRules).json()).can_set_owner).toBe(true);
+    await expect(page.locator('[data-testid="owner-email-input"]')).toBeEnabled({ timeout: 20000 });
+    await expect(page.locator('[data-testid="owner-locked-reason"]')).toHaveCount(0);
+  });
+
+  test('lock-notice-for-a-member: Reopen says why it is closed and Supersede is not offered', async ({ page }) => {
+    await setRules(admin, { status_change_authority: 'stewards', accepted_text_policy: 'locked' });
+    const created = await createDecision(admin, 'Integrity lock notice member ' + Date.now(), { status: 'accepted' });
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, created.id);
+
+    const notice = page.locator('[data-testid="text-lock-notice"]');
+    await expect(notice).toBeVisible();
+    const reopen = notice.locator('[data-testid="lock-reopen-button"]');
+    await expect(reopen).toBeDisabled();
+    const reason = notice.locator('[data-testid="lock-reopen-reason"]');
+    await expect(reason).toBeVisible();
+    await expect(reason).toContainText(`You cannot change the status of ${created.display_id}`);
+    await expect(reopen).toHaveAttribute('aria-describedby', (await reason.getAttribute('id'))!);
+    await expect(notice.locator('[data-testid="lock-supersede-button"]')).toHaveCount(0);
+    // The member may not change the owner, so the notice does not say it can be changed
+    await expect(notice.locator('[data-testid="text-lock-detail"]')).toHaveText('The spaces, type and relationships can still be changed.');
+  });
+
+  test('unsaved-text-before-change-status: Cancel keeps it, Save saves it, then the status changes', async ({ page }) => {
+    await setRules(admin, { accepted_text_policy: 'locked' });
+    const created = await createDecision(admin, 'Integrity unsaved then accept ' + Date.now());
+    await loginAsUser(page, ADMIN, PASSWORD);
+    await openDecisionPage(page, created.id);
+    await answerConsent(page);
+
+    const typed = 'Typed before accepting ' + Date.now();
+    await page.locator('textarea[formcontrolname="context"]').fill(typed);
+    await page.locator('[data-testid="change-status-button"]').click();
+
+    const question = page.locator('mat-dialog-container:has([data-testid="unsaved-changes-message"])');
+    await expect(question).toBeVisible({ timeout: 10000 });
+    await expect(question).toContainText('You have unsaved changes. Save them or discard them first.');
+    await question.locator('[data-testid="unsaved-changes-cancel"]').click();
+    await expect(question).toBeHidden();
+    await expect(page.locator('mat-dialog-container:has([data-testid="status-dialog"])')).toHaveCount(0);
+    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue(typed);
+
+    await page.locator('[data-testid="change-status-button"]').click();
+    await expect(question).toBeVisible({ timeout: 10000 });
+    await question.locator('[data-testid="unsaved-changes-save"]').click();
+    const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
+    await expect(dialog).toBeVisible({ timeout: 10000 });
+    await dialog.locator('[data-testid="status-option-accepted"]').click();
+    await dialog.locator('[data-testid="status-dialog-submit"]').click();
+    await expect(dialog).toBeHidden({ timeout: 10000 });
+
+    await expect(page.locator('[data-testid="text-lock-notice"]')).toBeVisible();
+    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue(typed);
+    const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    expect(stored.status).toBe('accepted');
+    expect(stored.context).toBe(typed);
+  });
+
+  test('unsaved-text-discarded-before-change-status: Discard puts the stored text back first', async ({ page }) => {
+    await setRules(admin, { accepted_text_policy: 'locked' });
+    const created = await createDecision(admin, 'Integrity unsaved then discard ' + Date.now());
+    await loginAsUser(page, ADMIN, PASSWORD);
+    await openDecisionPage(page, created.id);
+    await answerConsent(page);
+
+    await page.locator('textarea[formcontrolname="context"]').fill('Typed and thrown away');
+    await page.locator('[data-testid="change-status-button"]').click();
+    const question = page.locator('mat-dialog-container:has([data-testid="unsaved-changes-message"])');
+    await expect(question).toBeVisible({ timeout: 10000 });
+    await question.locator('[data-testid="unsaved-changes-discard"]').click();
+
+    const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
+    await expect(dialog).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue('Context written when the decision was proposed.');
+    await dialog.locator('[data-testid="status-option-accepted"]').click();
+    await dialog.locator('[data-testid="status-dialog-submit"]').click();
+    await expect(dialog).toBeHidden({ timeout: 10000 });
+    const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    expect(stored.status).toBe('accepted');
+    expect(stored.context).toBe('Context written when the decision was proposed.');
+  });
 });

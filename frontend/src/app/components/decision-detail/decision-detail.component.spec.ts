@@ -13,6 +13,8 @@ import { DecisionTemplateService } from '../../services/decision-template.servic
 import { governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
 import { CreationRules, Decision, Space, StatusRules, TenantMember } from '../../models/decision.model';
 import { DuplicateDecisionDialogComponent } from '../shared/duplicate-decision-dialog.component';
+import { UnsavedChangesDialogComponent } from '../shared/unsaved-changes-dialog.component';
+import { StatusChangeDialogComponent } from '../shared/status-change-dialog.component';
 
 describe('DecisionDetailComponent', () => {
   let component: DecisionDetailComponent;
@@ -609,6 +611,199 @@ describe('DecisionDetailComponent', () => {
       fixture.detectChanges();
       expect(component.ownerLocked).toBeFalse();
       expect(fixture.nativeElement.querySelector('[data-testid="owner-locked-reason"]')).toBeNull();
+    });
+  });
+
+  describe('owner at creation', () => {
+    const SET_OWNER_REFUSAL = 'You cannot choose the owner of a new decision in this organisation: the owner may change its status, so an admin or a steward assigns the owner. Create it without an owner and ask one of them.';
+
+    it('disables the owner fields with the reason and sends no owner when only admins and stewards name it', async () => {
+      decisionService.getCreationRules.and.returnValue(of(creationRules({
+        allowed_statuses: ['proposed'], cannot_create_reasons: { accepted: CREATE_REFUSAL },
+        can_set_owner: false, cannot_set_owner_reason: SET_OWNER_REFUSAL,
+        settings: { status_change_authority: 'owner_and_stewards', status_change_note_required: false, accepted_text_policy: 'editable' }
+      })));
+      decisionService.createDecision.and.returnValue(of({ ...mockDecision, id: 99 }));
+      createPage();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(component.ownerLocked).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="owner-locked-reason"]').textContent).toContain(SET_OWNER_REFUSAL);
+      expect(fixture.nativeElement.querySelector('input[data-testid="owner-email-input"]').disabled).toBeTrue();
+
+      component.form.patchValue({ title: 'Ownerless' });
+      component.onSubmit();
+      const sent = decisionService.createDecision.calls.mostRecent().args[0] as any;
+      expect('owner_id' in sent).toBeFalse();
+      expect('owner_email' in sent).toBeFalse();
+    });
+
+    it('leaves the owner fields open when the person may name the owner', () => {
+      decisionService.getCreationRules.and.returnValue(of(creationRules({ can_set_owner: true, cannot_set_owner_reason: null })));
+      createPage();
+      fixture.detectChanges();
+      expect(component.ownerLocked).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="owner-locked-reason"]')).toBeNull();
+    });
+
+    it('clears and locks the owner when the server refuses it, keeping the rest of the form', () => {
+      createPage();
+      decisionService.createDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 403, error: { error: SET_OWNER_REFUSAL, code: 'not_permitted', action: 'change_owner' }
+      })));
+      component.form.patchValue({ title: 'Mine', context: 'Why' });
+      component.selectedOwnerId = 7;
+
+      component.onSubmit();
+      fixture.detectChanges();
+
+      expect(component.selectedOwnerId).toBeNull();
+      expect(component.ownerLocked).toBeTrue();
+      expect(component.ownerLockedReason).toBe(SET_OWNER_REFUSAL);
+      expect(component.form.get('context')?.value).toBe('Why');
+      expect(component.form.get('status')?.value).toBe('proposed');
+    });
+  });
+
+  describe('unsaved edits before a status action', () => {
+    const LOCKED = 'DR-42 is accepted and locked. Reopen it to change it, or record a new decision that supersedes it.';
+    const proposed: Decision = { ...mockDecision, status: 'proposed',
+      status_rules: statusRules({ status: 'proposed', allowed_statuses: ['accepted', 'archived'] }) };
+    const acceptedAndLocked: Decision = { ...mockDecision, status: 'accepted',
+      status_rules: statusRules({ text_locked: true, text_locked_reason: LOCKED,
+        settings: { status_change_authority: 'members', status_change_note_required: false, accepted_text_policy: 'locked' } }) };
+
+    /** The page's dialogs: the unsaved-changes question answers `choice`; the status dialog `statusResult`. */
+    function dialogs(choice: 'save' | 'discard' | 'cancel', statusResult: any = undefined): jasmine.Spy {
+      return spyOn((component as any).dialog, 'open').and.callFake((type: unknown) => ({
+        afterClosed: () => of(type === UnsavedChangesDialogComponent ? choice : statusResult)
+      }));
+    }
+
+    function opened(spy: jasmine.Spy): unknown[] {
+      return spy.calls.all().map((call) => call.args[0]);
+    }
+
+    it('acts at once when nothing is unsaved', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      createPage('42');
+      const open = dialogs('cancel');
+      let given: Decision | null = null;
+      component.resolveUnsavedChanges().subscribe((decision) => (given = decision));
+      expect(given as unknown).toEqual(component.decision);
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it('Cancel keeps the typed text and opens no status dialog', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, not saved' });
+      const open = dialogs('cancel');
+
+      component.reopen();
+
+      expect(opened(open)).toEqual([UnsavedChangesDialogComponent]);
+      expect(component.form.get('context')?.value).toBe('Typed, not saved');
+      expect(decisionService.updateDecision).not.toHaveBeenCalled();
+    });
+
+    it('Discard puts back the stored text, then opens the status dialog', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, not saved' });
+      component.selectedOwnerId = 8;
+      const open = dialogs('discard');
+
+      component.reopen();
+
+      expect(opened(open)).toEqual([UnsavedChangesDialogComponent, StatusChangeDialogComponent]);
+      expect(component.form.get('context')?.value).toBe(mockDecision.context);
+      expect(component.selectedOwnerId).toBeNull();
+      expect(component.hasUnsavedChanges()).toBeFalse();
+      expect(decisionService.updateDecision).not.toHaveBeenCalled();
+    });
+
+    it('Save saves the typed text first, then opens the status dialog on the saved decision', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      const saved = { ...proposed, context: 'Typed, then saved' };
+      decisionService.updateDecision.and.returnValue(of(saved));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, then saved' });
+      const open = dialogs('save');
+
+      component.reopen();
+
+      expect((decisionService.updateDecision.calls.mostRecent().args[1] as any).context).toBe('Typed, then saved');
+      expect(opened(open)).toEqual([UnsavedChangesDialogComponent, StatusChangeDialogComponent]);
+      expect((open.calls.mostRecent().args[1] as any).data.decision.context).toBe('Typed, then saved');
+      expect(component.hasUnsavedChanges()).toBeFalse();
+    });
+
+    it('a failed Save opens no status dialog and keeps the text', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 500, error: { error: 'Failed' } })));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, not saved' });
+      const open = dialogs('save');
+
+      component.reopen();
+
+      expect(opened(open)).toEqual([UnsavedChangesDialogComponent]);
+      expect(component.form.get('context')?.value).toBe('Typed, not saved');
+    });
+
+    it('Supersede asks first, and goes nowhere on Cancel', () => {
+      decisionService.getDecision.and.returnValue(of(acceptedAndLocked));
+      createPage('42');
+      component.selectedOwnerId = 8;
+      dialogs('cancel');
+
+      component.startSupersede();
+
+      expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('accepting under "locked" never replaces typed text without a choice', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, not saved' });
+
+      // The status changed (for example in another tab) while text was typed
+      component.onDecisionChanged(acceptedAndLocked);
+      fixture.detectChanges();
+
+      expect(component.form.get('context')?.value).toBe('Typed, not saved');
+      expect(component.lockedTextUnsaved).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="locked-text-unsaved"]').textContent).toContain(LOCKED);
+
+      component.discardTextChanges();
+      fixture.detectChanges();
+      expect(component.form.get('context')?.value).toBe(mockDecision.context);
+      expect(fixture.nativeElement.querySelector('[data-testid="locked-text-unsaved"]')).toBeNull();
+    });
+
+    it('keeps the typed text when a save is refused because the decision was locked meanwhile', () => {
+      decisionService.getDecision.and.returnValue(of(proposed));
+      decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 409, error: { error: LOCKED, code: 'text_locked', fields: ['context'] } })));
+      decisionService.getStatusRules.and.returnValue(of(acceptedAndLocked.status_rules!));
+      createPage('42');
+      component.form.patchValue({ context: 'Typed, not saved' });
+
+      component.onSubmit();
+      fixture.detectChanges();
+
+      expect(component.form.get('context')?.value).toBe('Typed, not saved');
+      expect(component.textLocked).toBeTrue();
+      expect(component.lockedTextUnsaved).toBeTrue();
+      expect(component.hasUnsavedChanges()).toBeTrue();
+      // Saving again would drop the text: refused until the person chooses
+      decisionService.updateDecision.calls.reset();
+      component.onSubmit();
+      expect(decisionService.updateDecision).not.toHaveBeenCalled();
     });
   });
 });

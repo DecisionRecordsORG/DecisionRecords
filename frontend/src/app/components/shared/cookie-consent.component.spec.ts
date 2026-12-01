@@ -119,5 +119,38 @@ describe('CookieConsentComponent', () => {
       await open('rejected');
       expect(spacer()).toBeNull();
     });
+
+    describe('measuring after the view has drawn', () => {
+      const original = (window as any).ResizeObserver;
+      let observersCreated = 0;
+
+      beforeEach(() => {
+        observersCreated = 0;
+        (window as any).ResizeObserver = class {
+          constructor() { observersCreated++; }
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        };
+      });
+
+      afterEach(() => {
+        (window as any).ResizeObserver = original;
+      });
+
+      it('starts no ResizeObserver once it is destroyed before the waiting measurement runs', async () => {
+        await open(null);
+        // The measurement waits for the view; the component goes away first
+        fixture.destroy();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(observersCreated).toBe(0);
+      });
+
+      it('still measures the banner when it is not destroyed', async () => {
+        await open(null);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(observersCreated).toBe(1);
+      });
+    });
   });
 });

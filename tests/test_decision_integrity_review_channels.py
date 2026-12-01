@@ -165,7 +165,7 @@ def slack(org, monkeypatch):
     return org
 
 
-def _slack_create(slack, status='proposed', owner_slack_id=None, **fields):
+def _slack_create(slack, status='proposed', owner_slack_id=None, who='member', **fields):
     values = {
         'title_block': {'title': {'value': fields.get('title', 'From Slack')}},
         'status_block': {'status': {'selected_option': {'value': status}}},
@@ -176,7 +176,7 @@ def _slack_create(slack, status='proposed', owner_slack_id=None, **fields):
     if owner_slack_id:
         values['owner_block'] = {'owner': {'selected_user': owner_slack_id}}
     payload = {'user': {'id': 'U0'},
-               'view': {'callback_id': 'create_decision', 'private_metadata': f"{slack['member'].id}:C1",
+               'view': {'callback_id': 'create_decision', 'private_metadata': f"{slack[who].id}:C1",
                         'state': {'values': values}}}
     return slack['service']._create_decision_from_modal(payload)
 
@@ -190,10 +190,34 @@ class TestSlack:
         assert response['response_action'] == 'errors'
         assert 'cannot create a decision as accepted' in response['errors']['status_block']
         assert ArchitectureDecision.query.filter_by(title='Mine, accepted').count() == 0
-        # Proposed with any owner is fine
-        _slack_create(slack, owner_slack_id='U2', title='Steward owns it')
-        created = ArchitectureDecision.query.filter_by(title='Steward owns it').one()
-        assert created.owner_id == slack['steward'].id
+        # Proposed with an owner: under 'stewards' the owner gives no authority, so it is
+        # fine; under 'owner_and_stewards' only an admin or a steward names the owner
+        response = _slack_create(slack, owner_slack_id='U2', title='Steward owns it')
+        if authority == 'stewards':
+            created = ArchitectureDecision.query.filter_by(title='Steward owns it').one()
+            assert created.owner_id == slack['steward'].id
+        else:
+            assert response['response_action'] == 'errors'
+            assert 'an admin or a steward assigns the owner' in response['errors']['owner_block']
+            assert ArchitectureDecision.query.filter_by(title='Steward owns it').count() == 0
+
+    @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])
+    @pytest.mark.parametrize('who', ['member', 'steward'])
+    @pytest.mark.parametrize('pick', [None, 'U0', 'U1'])
+    def test_owner_picked_at_creation(self, slack, authority, who, pick):
+        """The owner picker is the person's own choice: refused for a member under
+        'owner_and_stewards', set otherwise. No pick: no owner, never refused."""
+        _settings(slack['tenant'], status_change_authority=authority)
+        title = f'Slack {authority} {who} {pick}'
+        response = _slack_create(slack, owner_slack_id=pick, who=who, title=title)
+        refused = pick is not None and authority == 'owner_and_stewards' and who == 'member'
+        if refused:
+            assert response['errors']['owner_block'] == decision_lifecycle.create_owner_refusal()
+            assert ArchitectureDecision.query.filter_by(title=title).count() == 0
+        else:
+            created = ArchitectureDecision.query.filter_by(title=title).one()
+            expected = {None: None, 'U0': slack['member'].id, 'U1': slack['owner'].id}[pick]
+            assert created.owner_id == expected
 
     def test_create_is_sanitised_and_the_email_has_no_markup(self, slack):
         sent = _mailbox(slack['tenant'].domain, 'reader@review.example')
@@ -308,8 +332,45 @@ class TestTeams:
         assert ArchitectureDecision.query.filter_by(title='Picked myself').count() == 0, answer
         assert 'cannot create a decision as accepted' in answer
         data.update(status='proposed', owner_entra_id=teams['oids']['steward'], title='Steward picked')
-        _teams_invoke(teams, data, name=name)
-        assert ArchitectureDecision.query.filter_by(title='Steward picked').one().owner_id == teams['steward'].id
+        answer = json.dumps(_teams_invoke(teams, data, name=name))
+        if authority == 'stewards':
+            assert ArchitectureDecision.query.filter_by(title='Steward picked').one().owner_id \
+                == teams['steward'].id
+        else:
+            # Only an admin or a steward names the owner under 'owner_and_stewards'
+            assert ArchitectureDecision.query.filter_by(title='Steward picked').count() == 0, answer
+            assert 'an admin or a steward assigns the owner' in answer
+
+    @pytest.mark.parametrize('name', ['task/submit', 'composeExtension/submitAction'])
+    @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])
+    @pytest.mark.parametrize('who', ['member', 'steward'])
+    def test_the_creator_is_the_owner_only_when_they_could_name_one(self, teams, name, authority, who):
+        """Without a pick the bot makes the creator the owner: under 'owner_and_stewards' a
+        member's decision is created without an owner instead (and without an error)."""
+        _settings(teams['tenant'], status_change_authority=authority)
+        title = f'No pick {authority} {who} {name}'
+        answer = json.dumps(_teams_invoke(teams, {'action': 'submit_decision', 'title': title,
+                                                  'status': 'proposed'}, who=who, name=name))
+        created = ArchitectureDecision.query.filter_by(title=title).one()
+        if authority == 'owner_and_stewards' and who == 'member':
+            assert created.owner_id is None, answer
+        else:
+            assert created.owner_id == teams[who].id, answer
+
+    @pytest.mark.parametrize('name', ['task/submit', 'composeExtension/submitAction'])
+    @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])
+    @pytest.mark.parametrize('who', ['member', 'steward'])
+    def test_a_picked_owner_is_the_persons_choice(self, teams, name, authority, who):
+        _settings(teams['tenant'], status_change_authority=authority)
+        title = f'Pick {authority} {who} {name}'
+        answer = json.dumps(_teams_invoke(teams, {'action': 'submit_decision', 'title': title,
+                                                  'status': 'proposed',
+                                                  'owner_entra_id': teams['oids'][who]}, who=who, name=name))
+        if authority == 'owner_and_stewards' and who == 'member':
+            assert ArchitectureDecision.query.filter_by(title=title).count() == 0, answer
+            assert 'an admin or a steward assigns the owner' in answer
+        else:
+            assert ArchitectureDecision.query.filter_by(title=title).one().owner_id == teams[who].id, answer
 
     @pytest.mark.parametrize('name', ['task/submit', 'composeExtension/submitAction'])
     def test_create_is_sanitised_and_the_email_has_no_markup(self, teams, name):
@@ -362,6 +423,19 @@ class TestTeamsTab:
         _settings(tenant_a, status_change_authority=authority)
         response = self._post(client, title='Tab accepted', status='accepted')
         assert response.status_code == 403 and response.get_json()['code'] == 'not_permitted'
+
+    @pytest.mark.parametrize('authority', ['members', 'owner_and_stewards', 'stewards'])
+    def test_the_creator_is_the_owner_only_when_they_could_name_one(self, client, two_orgs, authority):
+        """The tab makes the creator the owner; under 'owner_and_stewards' a member's
+        decision is created without one, and without an error."""
+        tenant_a, _ = two_orgs
+        _settings(tenant_a, status_change_authority=authority)
+        response = self._post(client, title=f'Tab owner {authority}')
+        assert response.status_code == 201, response.get_json()
+        decision = db.session.get(ArchitectureDecision, response.get_json()['decision']['id'])
+        alice = User.query.filter_by(email=ALICE).one()  # a member, not an admin or steward
+        assert decision.created_by_id == alice.id
+        assert decision.owner_id == (None if authority == 'owner_and_stewards' else alice.id)
 
 
 # ============================================================================

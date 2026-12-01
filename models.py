@@ -2061,9 +2061,14 @@ def _build_supersedes_reason(source_decision):
     return f"Superseded by {display_id}"
 
 
-def _restore_superseded_target_status(relationship, actor=None, channel=None, client_ref=None, note=None):
+def _restore_superseded_target_status(relationship, actor=None, channel=None, client_ref=None, note=None,
+                                      status_from=None):
     """Give the target of a supersedes link that is being removed its earlier status back,
-    when no other active supersedes link points at it. Returns True when it was restored."""
+    when no other active supersedes link points at it. Returns True when it was restored.
+
+    The earlier status is the one `relationship` recorded, or the one `status_from` (another
+    supersedes link to the same decision) recorded: undoing every link at once restores the
+    status recorded by the oldest, the status before the decision was first superseded."""
     target_decision = relationship.target_decision
     if not target_decision or target_decision.deleted_at is not None:
         return False
@@ -2082,7 +2087,7 @@ def _restore_superseded_target_status(relationship, actor=None, channel=None, cl
     # link stays superseded; nothing recorded (links older than the field) gives
     # 'accepted', as before, and the entry says the status was not recorded.
     import decision_lifecycle
-    previous = relationship.target_previous_status
+    previous = (status_from or relationship).target_previous_status
     unrecorded = False
     if previous not in ArchitectureDecision.VALID_STATUSES:
         restored_status = 'accepted'
@@ -2102,6 +2107,33 @@ def _restore_superseded_target_status(relationship, actor=None, channel=None, cl
         previous_status_unrecorded=unrecorded,
     )
     return True
+
+
+def _supersedes_targets_moved(decision, existing_by_key, requested_by_key):
+    """The decisions whose status a supersedes link added or removed by a sync moves."""
+    return [
+        existing_relationship.target_decision
+        for relationship_key, existing_relationship in existing_by_key.items()
+        if relationship_key not in requested_by_key and existing_relationship.relationship_type == 'supersedes'
+    ] + [
+        _find_relationship_target(decision, requested_relationship['target_decision_id'])
+        for relationship_key, requested_relationship in requested_by_key.items()
+        if relationship_key not in existing_by_key and requested_relationship['relationship_type'] == 'supersedes'
+    ]
+
+
+def supersedes_targets_of_sync(decision, normalized_requested):
+    """The decisions a sync_decision_relationships(decision, normalized_requested) call would
+    lock, so a caller that also locks `decision` can take every lock at once, in order."""
+    requested_by_key = {
+        (relationship['target_decision_id'], relationship['relationship_type']): relationship
+        for relationship in normalized_requested
+    }
+    existing_by_key = {
+        (relationship.target_decision_id, relationship.relationship_type): relationship
+        for relationship in decision.active_outgoing_relationships
+    }
+    return _supersedes_targets_moved(decision, existing_by_key, requested_by_key)
 
 
 def sync_decision_relationships(decision, requested_relationships, actor=None, channel=None, client_ref=None,
@@ -2136,16 +2168,7 @@ def sync_decision_relationships(decision, requested_relationships, actor=None, c
 
     # Lock the decisions whose status a supersedes link added or removed here moves,
     # so the already-superseded check and a status change cannot race
-    to_lock = [
-        existing_relationship.target_decision
-        for relationship_key, existing_relationship in existing_by_key.items()
-        if relationship_key not in requested_by_key and existing_relationship.relationship_type == 'supersedes'
-    ] + [
-        _find_relationship_target(decision, requested_relationship['target_decision_id'])
-        for relationship_key, requested_relationship in requested_by_key.items()
-        if relationship_key not in existing_by_key and requested_relationship['relationship_type'] == 'supersedes'
-    ]
-    lock_decisions(to_lock)
+    lock_decisions(_supersedes_targets_moved(decision, existing_by_key, requested_by_key))
 
     # Check every supersedes link that is added or removed before changing anything
     for relationship_key, existing_relationship in existing_by_key.items():
