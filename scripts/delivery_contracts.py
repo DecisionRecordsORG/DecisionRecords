@@ -35,6 +35,7 @@ SHARED_CORE_PATTERNS = (
     "client_address.py",
     "crypto.py",
     "data_export.py",
+    "decision_lifecycle.py",
     "decision_relationships.py",
     "decision_templates.py",
     "feature_flags.py",

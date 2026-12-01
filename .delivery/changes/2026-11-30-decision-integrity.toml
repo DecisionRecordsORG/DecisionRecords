@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-11-30-decision-integrity"
+title = "Decision integrity, step 1a: one lifecycle module for every channel and a complete history trail"
+summary = "Shared core: decision_lifecycle.py is the one module that creates a decision, changes its status, edits it and records deletion and restoration; the web routes, the Teams tab and sync_decision_relationships call it. Every event writes one decision_history entry with the event type, statuses before and after, changed fields, channel, the AI client's credential reference and the related decision; readers (decision page, history route, organisation export) return these fields and derive them for older entries when read. History is append-only through the ORM. Startup migration 2.10.0 adds nullable columns (history event fields, decision idempotency key, three governance settings on tenant_settings, status at deletion and deleting user on retention_erasures) and a partial unique index; no existing row is changed. The stricter rules (transitions, notes, authority, locked text, duplicate guard, idempotency) exist as policy switches and are off. One behaviour fix: an edit changing text and status together now sends the status notification. Enterprise (private submodule, paired branch): Slack, the Teams bot, the MCP server and the AI REST API go through the module and their history readers return the event fields."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"
