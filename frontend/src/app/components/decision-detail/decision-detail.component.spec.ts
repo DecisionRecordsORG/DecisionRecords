@@ -11,7 +11,7 @@ import { SpaceService } from '../../services/space.service';
 import { AuthService } from '../../services/auth.service';
 import { DecisionTemplateService } from '../../services/decision-template.service';
 import { governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
-import { Decision, Space, StatusRules, TenantMember } from '../../models/decision.model';
+import { CreationRules, Decision, Space, StatusRules, TenantMember } from '../../models/decision.model';
 import { DuplicateDecisionDialogComponent } from '../shared/duplicate-decision-dialog.component';
 
 describe('DecisionDetailComponent', () => {
@@ -69,6 +69,19 @@ describe('DecisionDetailComponent', () => {
     };
   }
 
+  function creationRules(overrides: Partial<CreationRules> = {}): CreationRules {
+    return {
+      allowed_statuses: ['proposed', 'accepted'],
+      default_status: 'proposed',
+      cannot_create_reasons: {},
+      settings: { status_change_authority: 'members', status_change_note_required: false, accepted_text_policy: 'editable' },
+      ...overrides
+    };
+  }
+
+  const CREATE_REFUSAL = 'You cannot create a decision as accepted in this organisation. Create it as proposed and ask an admin or a steward to accept it.';
+  const OWNER_REFUSAL = 'You cannot change the owner of DR-42: in this organisation only admins and stewards may. Ask one of them.';
+
   const members: TenantMember[] = [{ id: 7, name: 'Ada Lovelace' }, { id: 8, name: 'Grace Hopper' }];
 
   /**
@@ -121,9 +134,11 @@ describe('DecisionDetailComponent', () => {
       'createDecision',
       'updateDecision',
       'deleteDecision',
-      'getStatusRules'
+      'getStatusRules',
+      'getCreationRules'
     ]);
     decisionService.getStatusRules.and.returnValue(of(statusRules()));
+    decisionService.getCreationRules.and.returnValue(of(creationRules()));
     spaceService = jasmine.createSpyObj<SpaceService>('SpaceService', ['getSpaces']);
     templateService = jasmine.createSpyObj<DecisionTemplateService>('DecisionTemplateService', ['getTenantTemplate']);
     templateService.getTenantTemplate.and.returnValue(of(tenantTemplate()));
@@ -505,7 +520,7 @@ describe('DecisionDetailComponent', () => {
 
     it('goes back to Proposed and says why when creating as accepted is refused', () => {
       createPage();
-      const refusal = 'You cannot create a decision as accepted in this organisation. Create it as proposed and ask the decision\'s owner, an admin or a steward to accept it.';
+      const refusal = CREATE_REFUSAL;
       decisionService.createDecision.and.returnValue(throwError(() => new HttpErrorResponse({
         status: 403, error: { error: refusal, code: 'not_permitted' }
       })));
@@ -516,6 +531,84 @@ describe('DecisionDetailComponent', () => {
       expect(component.form.get('status')?.value).toBe('proposed');
       expect(component.canCreateAccepted).toBeFalse();
       expect((component as any).snackBar.open).toHaveBeenCalledWith(refusal, 'Close', jasmine.anything());
+    });
+    it('offers Accepted at creation only when the server says this person may', () => {
+      decisionService.getCreationRules.and.returnValue(of(creationRules({
+        allowed_statuses: ['proposed'],
+        cannot_create_reasons: { accepted: CREATE_REFUSAL },
+        settings: { status_change_authority: 'stewards', status_change_note_required: false, accepted_text_policy: 'editable' }
+      })));
+      createPage();
+      fixture.detectChanges();
+
+      expect(decisionService.getCreationRules).toHaveBeenCalled();
+      expect(decisionService.getStatusRules).not.toHaveBeenCalled();
+      expect(component.canCreateAccepted).toBeFalse();
+      expect(component.acceptedRefusal).toBe(CREATE_REFUSAL);
+      expect(fixture.nativeElement.querySelector('[data-testid="create-accepted-hint"]')).not.toBeNull();
+    });
+
+    it('offers Accepted at creation when the server allows it, whoever is named owner', () => {
+      createPage();
+      component.selectedOwnerId = null;
+      fixture.detectChanges();
+      expect(component.canCreateAccepted).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="create-accepted-hint"]')).toBeNull();
+    });
+  });
+
+  describe('owner authority', () => {
+    it('disables the owner fields with the reason and leaves the owner out of the save', async () => {
+      decisionService.getDecision.and.returnValue(of({
+        ...mockDecision, owner_id: 7,
+        status_rules: statusRules({ can_change_owner: false, cannot_change_owner_reason: OWNER_REFUSAL })
+      }));
+      decisionService.updateDecision.and.returnValue(of(mockDecision));
+      createPage('42');
+      fixture.detectChanges();
+      // ngModel applies [disabled] asynchronously
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(component.ownerLocked).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="owner-locked-reason"]').textContent).toContain(OWNER_REFUSAL);
+      expect(fixture.nativeElement.querySelector('input[data-testid="owner-email-input"]').disabled).toBeTrue();
+
+      component.form.patchValue({ title: 'Renamed' });
+      component.onSubmit();
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect('owner_id' in sent).toBeFalse();
+      expect('owner_email' in sent).toBeFalse();
+      expect(sent.title).toBe('Renamed');
+    });
+
+    it('keeps the other edits when the server refuses an owner change, and puts the owner back', () => {
+      decisionService.getDecision.and.returnValue(of({ ...mockDecision, owner_id: 7, status_rules: statusRules() }));
+      decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 403, error: { error: OWNER_REFUSAL, code: 'not_permitted', action: 'change_owner' }
+      })));
+      decisionService.getStatusRules.and.returnValue(of(statusRules({ can_change_owner: false, cannot_change_owner_reason: OWNER_REFUSAL })));
+      createPage('42');
+
+      component.form.patchValue({ title: 'Renamed', context: 'More context' });
+      component.selectedOwnerId = 8;
+      component.onSubmit();
+      fixture.detectChanges();
+
+      expect((component as any).snackBar.open).toHaveBeenCalledWith(OWNER_REFUSAL, 'Close', jasmine.anything());
+      expect(component.form.get('title')?.value).toBe('Renamed');
+      expect(component.form.get('context')?.value).toBe('More context');
+      expect(component.selectedOwnerId).toBe(7);
+      expect(component.ownerLocked).toBeTrue();
+      expect(component.hasUnsavedChanges()).toBeTrue();
+    });
+
+    it('leaves the owner fields open when the person may change it', () => {
+      decisionService.getDecision.and.returnValue(of({ ...mockDecision, status_rules: statusRules({ can_change_owner: true }) }));
+      createPage('42');
+      fixture.detectChanges();
+      expect(component.ownerLocked).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="owner-locked-reason"]')).toBeNull();
     });
   });
 });

@@ -1,11 +1,10 @@
-import { DecisionHistory, GovernanceSettings, User } from '../../models/decision.model';
+import { DecisionHistory } from '../../models/decision.model';
 import { DECISION_FORM_COPY } from './decision-form-copy';
 import {
   changedFieldsText,
   historyChannelText,
   historyNote,
-  historySummary,
-  mayCreateAccepted
+  historySummary
 } from './decision-status';
 
 function entry(fields: Partial<DecisionHistory>): DecisionHistory {
@@ -95,28 +94,6 @@ describe('decision status helpers', () => {
     it('is empty for no fields', () => {
       expect(changedFieldsText(null)).toBe('');
       expect(changedFieldsText([])).toBe('');
-    });
-  });
-
-  describe('mayCreateAccepted', () => {
-    const member = { id: 3, global_role: 'user' } as User;
-    const steward = { id: 4, global_role: 'steward' } as User;
-    const settings = (authority: GovernanceSettings['status_change_authority']): GovernanceSettings =>
-      ({ status_change_authority: authority, status_change_note_required: false, accepted_text_policy: 'editable' });
-
-    it('lets every member when the organisation keeps the default (or it is not known)', () => {
-      expect(mayCreateAccepted(member, settings('members'), null)).toBeTrue();
-      expect(mayCreateAccepted(member, null, null)).toBeTrue();
-    });
-
-    it('lets admins and stewards only, under stewards', () => {
-      expect(mayCreateAccepted(member, settings('stewards'), 3)).toBeFalse();
-      expect(mayCreateAccepted(steward, settings('stewards'), null)).toBeTrue();
-    });
-
-    it('lets the owner too, under owner and stewards', () => {
-      expect(mayCreateAccepted(member, settings('owner_and_stewards'), 3)).toBeTrue();
-      expect(mayCreateAccepted(member, settings('owner_and_stewards'), 7)).toBeFalse();
     });
   });
 });

@@ -115,6 +115,14 @@ async function fillTitleAndCreate(page: Page, title: string): Promise<void> {
   await createButton.click();
 }
 
+/** Answer the usage statistics question if it is shown: it sits over the bottom of the page. */
+async function answerConsent(page: Page): Promise<void> {
+  const consent = page.locator('.cookie-consent-banner button:has-text("Reject")');
+  if (await consent.isVisible({ timeout: 2000 }).catch(() => false)) {
+    await consent.click();
+  }
+}
+
 async function openStatusDialog(page: Page): Promise<Locator> {
   await page.locator('[data-testid="change-status-button"]').click();
   const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
@@ -215,9 +223,12 @@ test.describe('Decision integrity', () => {
     const line = page.locator('[data-testid="superseded-line"]');
     await expect(line).toContainText(`Superseded by ${newer.display_id}`);
     await expect(line.locator('[data-testid="superseded-by-link"]')).toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
-    // Behind a link, the status is changed by removing the link, not with Change status
+    // Behind a link, the status is changed by removing the link (Undo), not with Change status;
+    // the Undo button says so, so the sentence is not repeated
     await expect(page.locator('[data-testid="change-status-button"]')).toBeDisabled();
-    await expect(page.locator('[data-testid="change-status-reason"]')).toContainText('Remove that link');
+    await expect(line.locator('[data-testid="undo-supersede-button"]')).toBeVisible();
+    await expect(page.locator('[data-testid="change-status-reason"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="status-panel"]')).not.toContainText('Remove that link');
     const supersededEntry = historyEntries(page).first();
     expect(await words(supersededEntry.locator('[data-testid="history-summary"]')))
       .toBe(`Superseded by ${newer.display_id} Accepted → Superseded`);
@@ -488,5 +499,89 @@ test.describe('Governance settings', () => {
     await expect(page.locator('input[formcontrolname="title"]')).not.toBeEditable();
     await expect(page.locator('[data-testid="lock-reopen-button"]')).toBeEnabled();
     await expect(page.locator('[data-testid="lock-supersede-button"]')).toBeEnabled();
+  });
+  test('superseded-line-who-can-undo: a member who may not undo is told who can', async ({ page }) => {
+    const older = await createDecision(admin, 'Integrity who can undo older ' + Date.now(), { status: 'accepted' });
+    const newer = await createDecision(admin, 'Integrity who can undo newer ' + Date.now(), {
+      relationships: [{ target_decision_id: older.id, relationship_type: 'supersedes' }]
+    });
+    await setRules(admin, { status_change_authority: 'stewards' });
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, older.id);
+
+    await expect(page.locator('[data-testid="superseded-line"]')).toContainText(`Superseded by ${newer.display_id}`);
+    await expect(page.locator('[data-testid="undo-supersede-button"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="undo-supersede-who"]'))
+      .toHaveText(`Only an admin or a steward can undo this by removing the link from ${newer.display_id}.`);
+    await expect(page.locator('[data-testid="status-panel"]')).not.toContainText('Remove that link');
+  });
+
+  test('create-accepted-follows-the-server: under admins and stewards a member creates only proposed', async ({ page }) => {
+    await setRules(admin, { status_change_authority: 'stewards' });
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await page.goto(`/${TENANT}/decision/new`, { waitUntil: 'domcontentloaded' });
+    const select = page.locator('[data-testid="create-status-select"]');
+    await expect(select).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('[data-testid="create-accepted-hint"]')).toContainText('admins and stewards may record it as accepted', { timeout: 10000 });
+    await select.click();
+    await expect(page.locator('mat-option:has-text("Accepted")')).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Escape');
+
+    // A steward may
+    await loginAsUser(page, STEWARD, PASSWORD);
+    // Wait until the rules have arrived before checking that nothing is refused
+    const rulesLoaded = page.waitForResponse((response) => response.url().includes('/api/decisions/creation-rules'));
+    await page.goto(`/${TENANT}/decision/new`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-testid="create-status-select"]')).toBeVisible({ timeout: 20000 });
+    expect((await (await rulesLoaded).json()).allowed_statuses).toEqual(['proposed', 'accepted']);
+    await expect(page.locator('[data-testid="create-accepted-hint"]')).toHaveCount(0);
+    await page.locator('[data-testid="create-status-select"]').click();
+    await expect(page.locator('mat-option:has-text("Accepted")')).not.toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Escape');
+  });
+
+  test('owner-field-needs-authority: the owner fields are closed to a member under admins and stewards', async ({ page }) => {
+    const created = await createDecision(admin, 'Integrity owner closed ' + Date.now());
+    await setRules(admin, { status_change_authority: 'stewards' });
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, created.id);
+
+    await expect(page.locator('[data-testid="owner-locked-reason"]'))
+      .toContainText(`You cannot change the owner of ${created.display_id}: in this organisation only admins and stewards may.`);
+    await expect(page.locator('[data-testid="owner-email-input"]')).toBeDisabled();
+    await expect(page.locator('mat-select[data-testid="owner-select"]')).toHaveAttribute('aria-disabled', 'true');
+    // The rest of the form still saves
+    await answerConsent(page);
+    await page.locator('textarea[formcontrolname="consequences"]').fill('Edited by a member without owner authority.');
+    await page.locator('button:has-text("Save Changes")').click();
+    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Decision updated successfully")').first()).toBeVisible({ timeout: 10000 });
+  });
+
+  test('owner-change-refused-keeps-edits: a refusal by the server keeps the other edits', async ({ page }) => {
+    const created = await createDecision(admin, 'Integrity owner refused ' + Date.now());
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, created.id);
+    await answerConsent(page);
+    await expect(page.locator('[data-testid="owner-email-input"]')).toBeEnabled();
+
+    const consequences = 'Kept after the refusal ' + Date.now();
+    await page.locator('textarea[formcontrolname="consequences"]').fill(consequences);
+    await page.locator('[data-testid="owner-email-input"]').fill('someone@partner.example');
+    // Meanwhile an admin allows only admins and stewards
+    await setRules(admin, { status_change_authority: 'stewards' });
+    await page.locator('button:has-text("Save Changes")').click();
+
+    await expect(page.locator('.mat-mdc-snack-bar-label').filter({ hasText: 'You cannot change the owner of' }).first())
+      .toBeVisible({ timeout: 10000 });
+    await expect(page.locator('textarea[formcontrolname="consequences"]')).toHaveValue(consequences);
+    await expect(page.locator('[data-testid="owner-email-input"]')).toHaveValue('');
+    await expect(page.locator('[data-testid="owner-email-input"]')).toBeDisabled();
+
+    // Saving again keeps the edit and leaves the owner as it was
+    await page.locator('button:has-text("Save Changes")').click();
+    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Decision updated successfully")').first()).toBeVisible({ timeout: 10000 });
+    const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    expect(stored.consequences).toBe(consequences);
+    expect(stored.owner_email || null).toBeNull();
   });
 });

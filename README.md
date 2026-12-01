@@ -121,7 +121,7 @@ See [docs/self-hosting.md](docs/self-hosting.md) for detailed deployment instruc
 Every decision record has the same fields:
 
 - **Title** - Short name for the decision
-- **Status** - `proposed`, `accepted`, `archived`, or `superseded`
+- **Status** - `proposed`, `accepted`, `archived`, or `superseded` (a decision becomes superseded when a newer decision is linked to it; see [Decision lifecycle](docs/decision-lifecycle.md) for the rules and the organisation settings)
 - **Context** - What prompted the decision: the situation, the problem, and what limits the options
 - **Decision** - What was decided, stated plainly ("We will...")
 - **Consequences** - What follows from the decision: benefits, costs, and accepted risks

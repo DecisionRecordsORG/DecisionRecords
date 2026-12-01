@@ -265,6 +265,8 @@ class TestStatusRules:
             'superseded_by': [],
             'superseded_without_link': False,
             'can_undo_supersede': False,
+            'can_change_owner': True,
+            'cannot_change_owner_reason': None,
             'settings': {'status_change_authority': 'members', 'status_change_note_required': False,
                          'accepted_text_policy': 'editable'},
         }

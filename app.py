@@ -3614,6 +3614,23 @@ def api_create_decision():
     return jsonify(payload), 201
 
 
+@app.route('/api/decisions/creation-rules', methods=['GET'])
+@login_required
+def api_decision_creation_rules():
+    """The statuses the signed-in user may create a decision with (the create form reads it).
+
+    Computed by decision_lifecycle with the same checks as POST /api/decisions,
+    for the user's own organisation only.
+    """
+    if is_master_account():
+        return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
+    tenant = get_current_tenant()
+    if not tenant:
+        return jsonify({'error': 'Tenant not found'}), 404
+    return jsonify(decision_lifecycle.creation_rules_for(
+        g.current_user, tenant_id=tenant.id, channel=decision_lifecycle.CHANNEL_WEB))
+
+
 @app.route('/api/decisions/<int:decision_id>', methods=['GET'])
 @login_required
 def api_get_decision(decision_id):

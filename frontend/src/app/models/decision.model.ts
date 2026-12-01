@@ -239,6 +239,18 @@ export interface StatusRules {
   superseded_by: SupersedingDecisionRef[];
   superseded_without_link: boolean;
   can_undo_supersede: boolean;
+  /** False when the organisation's setting lets only some people change the owner and this user is not one of them. */
+  can_change_owner?: boolean;
+  cannot_change_owner_reason?: string | null;
+  settings: GovernanceSettings;
+}
+
+/** GET /api/decisions/creation-rules: the statuses this user may create a decision with. */
+export interface CreationRules {
+  allowed_statuses: DecisionStatus[];
+  default_status: DecisionStatus;
+  /** Why a status is not allowed, by status (only the refused ones). */
+  cannot_create_reasons: Partial<Record<DecisionStatus, string>>;
   settings: GovernanceSettings;
 }
 
@@ -267,6 +279,8 @@ export interface DecisionRefusal {
   existing_display_id?: string;
   allowed?: DecisionStatus[];
   fields?: string[];
+  /** On a 403 not_permitted: what was refused, e.g. 'change_owner'. */
+  action?: string;
 }
 
 export type HistoryEventType =

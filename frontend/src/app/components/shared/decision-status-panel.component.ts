@@ -33,7 +33,7 @@ import { statusIcon, statusLabel } from './decision-status';
                 [matTooltip]="rules.can_change_status ? '' : (rules.cannot_change_status_reason || '')">
             <button mat-stroked-button type="button" data-testid="change-status-button"
                     (click)="changeStatus()" [disabled]="!rules.can_change_status"
-                    [attr.aria-describedby]="rules.can_change_status ? null : reasonId">
+                    [attr.aria-describedby]="rules.can_change_status || rules.can_undo_supersede ? null : reasonId">
               <mat-icon>published_with_changes</mat-icon>
               Change status
             </button>
@@ -59,9 +59,18 @@ import { statusIcon, statusLabel } from './decision-status';
             </button>
           }
         </div>
+        @if (!readOnly && !rules.can_undo_supersede) {
+          <p class="status-reason" [id]="reasonId" data-testid="undo-supersede-who">{{ undoWhoText }}</p>
+        }
       }
 
-      @if (!readOnly && rules && !rules.can_change_status && rules.cannot_change_status_reason) {
+      @if (rules && rules.superseded_without_link) {
+        <p class="status-reason" data-testid="superseded-without-link">
+          No decision is linked as its replacement.
+        </p>
+      }
+
+      @if (!readOnly && rules && rules.superseded_by.length === 0 && !rules.can_change_status && rules.cannot_change_status_reason) {
         <p class="status-reason" [id]="reasonId" data-testid="change-status-reason">
           {{ rules.cannot_change_status_reason }}
         </p>
@@ -166,6 +175,16 @@ export class DecisionStatusPanelComponent {
 
   get rules(): StatusRules | undefined {
     return this.decision?.status_rules;
+  }
+
+  /** Who may undo the supersede, for a person who may not (the Undo button would say it otherwise). */
+  get undoWhoText(): string {
+    const ref = this.rules?.superseded_by[0]?.display_id;
+    const who = this.rules?.settings?.status_change_authority === 'owner_and_stewards'
+      ? "this decision's owner, an admin or a steward"
+      : 'an admin or a steward';
+    const how = ref ? ` by removing the link from ${ref}` : '';
+    return `Only ${who} can undo this${how}.`;
   }
 
   changeStatus(preset?: DecisionStatus): void {

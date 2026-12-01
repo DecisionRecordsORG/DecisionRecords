@@ -1,14 +1,134 @@
 # Decision lifecycle and the history trail
 
+This page describes how a decision is created, how its status changes, who may change it, what is recorded, and what is notified. It applies to every channel: the web app, the Teams tab, and in the Enterprise Edition Slack, the Teams bot, the MCP server and the AI REST API. The first part is for people who run or use Decision Records; the second part is for people who change its code.
+
+## Statuses
+
+| Status | Meaning |
+|---|---|
+| `proposed` | under discussion; the text can be changed |
+| `accepted` | agreed and in effect |
+| `archived` | no longer in effect, kept for reference (rejected, retired, or replaced without a link) |
+| `superseded` | replaced by a newer decision that is linked to it with the relationship `supersedes` |
+
+There is no `deprecated` status.
+
+A new decision is created as `proposed` (the default) or `accepted`. Nothing else can be chosen at creation.
+
+A status moves only along these steps:
+
+| From | To |
+|---|---|
+| proposed | accepted, archived |
+| accepted | archived, proposed (reopened) |
+| archived | proposed, accepted |
+| superseded, with a link | nothing: remove the link first |
+| superseded, without a link | proposed, accepted, archived |
+
+`superseded` is never chosen. A decision becomes superseded when another decision is linked to it with `supersedes` (in the web edit form, by creating a decision with that link, from Supersede on a locked decision, or with the MCP tools `supersede_decision` and `link_decisions`). While that link is there, its status cannot change. Removing the link (Undo in the web app, `unlink_decisions` in MCP, or removing the relationship in the edit form) gives it back the status it had before the link. A record marked superseded without a link (older versions allowed it, and so does a link from a decision deleted before this version) behaves like an archived decision; the history entry of its next status change starts "Was superseded without a supersedes link."
+
+Asking for the status a decision already has changes nothing and records nothing. A refusal says what the status is, what was asked for, and which statuses are allowed.
+
+## Organisation settings
+
+Admins set three rules on the Governance tab of Organisation settings (or with `GET/PUT /api/tenant/governance`). A provisional admin may while the organisation is in its bootstrap state. Each change is written to the audit log. An organisation that never changes them keeps the defaults.
+
+| Setting | Values | Default |
+|---|---|---|
+| Who may change a decision's status (`status_change_authority`) | `members`: every member. `owner_and_stewards`: the decision's owner, admins and stewards. `stewards`: admins and stewards | `members` |
+| Require a note with every status change (`status_change_note_required`) | on or off. Applies to people; AI clients always give one | off |
+| Agreed decisions (`accepted_text_policy`) | `editable` or `locked` | `editable` |
+
+"Owner" means the member chosen as the decision's owner (`owner_id`), not an external owner email address. "Admins" includes a provisional admin while the organisation is in its bootstrap state, the same check as deleting a decision.
+
+## Who may do what
+
+| Action | `members` | `owner_and_stewards` | `stewards` |
+|---|---|---|---|
+| Create a proposed decision, naming any owner | everyone | everyone | everyone |
+| Create an accepted decision | everyone | admins, stewards | admins, stewards |
+| Change a status | everyone | owner, admins, stewards | admins, stewards |
+| Add or remove a supersedes link | everyone | owner of the older decision, admins, stewards | admins, stewards |
+| Change the owner | everyone | the current owner, admins, stewards | admins, stewards |
+| Edit title, context, decision, consequences | everyone, unless the decision is locked | same | same |
+
+Creating as accepted is judged with no owner: naming yourself owner gives no authority. Changing the owner is judged on the decision before the change, so a member cannot make themselves owner and then change the status. An API key or app connected by OAuth acts with exactly its user's authority. A super admin account cannot change decisions.
+
+In the web app, what a person may not do is shown before they try: Change status is disabled with the reason, the owner fields are disabled with the reason, and "Accepted" is not offered at creation (`GET /api/decisions/creation-rules`). The server checks again and its refusal is shown in words.
+
+## Locked decisions
+
+With `accepted_text_policy` set to `locked`, the title, context, decision and consequences of an accepted, archived or superseded decision cannot be changed. The owner, spaces, type, relationships and comments can. To change an accepted decision's text, reopen it (change its status to proposed) or record a new decision that supersedes it. An archived or superseded decision's text cannot be changed; record a new decision instead.
+
+## Notes
+
+A note says why the status changed. It is optional unless the organisation requires one, and at most 500 characters. AI clients (MCP and the AI REST API) must always give one (`reason` or `note` for a status change, `notes` for `supersede_decision` and for `link_decisions` with `supersedes`, `note` for `unlink_decisions`).
+
+## Deleting
+
+Deleting a decision that supersedes others removes those links and gives each superseded decision back its earlier status, with a history entry ending "The superseding decision was deleted." No decision is left superseded behind a link nobody can see. A deleted decision is removed permanently 30 days later by the retention run; its retention record keeps its identifier, the counts, its status at deletion and who deleted it, and no title or text. When a super admin restores a deleted organisation, a restored decision's supersedes link stays only while its target is still superseded and no newer link supersedes it. The deletion of a whole organisation does not restore anything.
+
+## Duplicates and retries
+
+A create whose title (trimmed, case-insensitive) matches a decision created in the same organisation in the last 60 seconds is refused, naming the existing one; the web app asks whether to open it or create anyway (`allow_duplicate`). AI clients may send an `idempotency_key`: a repeat within 24 hours returns the decision already created with `created: false`.
+
+## Notifications
+
+After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is escaped.
+
+## The history trail
+
+Every event writes one entry on the decision it happened to. Entries are never changed or deleted by the application; they are removed only with the decision itself (permanent removal after 30 days) or with the organisation.
+
+| Field | Meaning |
+|---|---|
+| `event_type` | `created`, `edited`, `status_changed`, `superseded`, `supersede_undone`, `relationship_changed`, `deleted`, `restored` |
+| snapshot (`title`, `context`, `decision`, `consequences`, `decision_type`, `status`) | the state before the event; for `created`, the decision as created |
+| `previous_status`, `new_status` | set when the status moved |
+| `changed_fields` | the fields that changed: `title`, `context`, `decision`, `consequences`, `decision_type`, `owner`, `spaces`, `relationships` |
+| `change_reason` | the note |
+| `changed_by` | the person, or empty for the system |
+| `channel` | `web`, `slack`, `teams`, `mcp`, `api` or `system` |
+| `client` | for `mcp` and `api`: the API key or OAuth connection that acted, by id; its name is looked up when read (an OAuth app is named only when it is a known app, otherwise "an AI client") |
+| `related_decision` | the other decision of a supersede or link |
+| `derived`, `details_recorded` | for entries written before version 2.10.0 (see below) |
+| `superseded_without_link` | the status change left a superseded record that had no link |
+
+The decision page shows each entry as one line (for example "Status Proposed → Accepted", "Edited Context, Consequences", "Superseded by FZV-057"), with who, when, the channel and the note. `GET /api/decisions/<id>/history`, the organisation export, MCP `get_decision_history` and `GET /api/ai/decisions/<id>/history` return the fields.
+
+Entries written before migration `2.10.0` have no stored event fields. They are worked out when read, by comparing each entry with the next one and the newest with the current record (`derived` true), and never written back. An old entry in which nothing compared changed reads "Edited (details not recorded)" (`details_recorded` false).
+
+The trail is protected against the application, not against someone with direct database access.
+
+## Web routes
+
+All need a signed-in session; a super admin gets 403; a decision of another organisation, an unknown id and a deleted decision give 404.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/decisions` | create; `status` `proposed` or `accepted`, `allow_duplicate` |
+| `GET /api/decisions/creation-rules` | the statuses the signed-in user may create with (`allowed_statuses`, `cannot_create_reasons`, `settings`) |
+| `PUT /api/decisions/<id>` | edit; does not change the status (a different `status` is refused with `use_status_route`) |
+| `POST /api/decisions/<id>/status` | change the status: `{"status", "note"}` |
+| `POST /api/decisions/<id>/undo-supersede` | remove the supersedes links pointing at the decision and restore its earlier status: `{"note"}` |
+| `GET /api/decisions/<id>/status-rules` | what the signed-in user may do (also in the decision payload as `status_rules`) |
+| `DELETE /api/decisions/<id>` | delete (admins and stewards); restores what it superseded |
+| `GET/PUT /api/tenant/governance` | the three settings (admins) |
+
+Every refusal has the shape `{"error": "<sentence>", "code": "<code>", ...}`. Codes: `invalid_status`, `superseded_not_settable`, `transition_not_allowed`, `is_superseded`, `note_required`, `note_too_long`, `invalid_note`, `not_permitted` (403; with `action: "change_owner"` for an owner change), `text_locked`, `duplicate`, `not_superseded`, `use_status_route`.
+
+`status_rules` holds: `status`, `can_change_status`, `allowed_statuses`, `cannot_change_status_reason`, `note_required`, `note_max_length`, `text_locked`, `text_locked_reason`, `superseded_by` (the decisions whose active supersedes link points here), `superseded_without_link`, `can_undo_supersede`, `can_change_owner`, `cannot_change_owner_reason` and `settings`.
+
+## For developers
+
 `decision_lifecycle.py` is the one module that creates a decision, changes its status, edits it and records its deletion and restoration. Every channel calls it: the web routes and the Teams tab (`app.py`), and in the Enterprise Edition Slack, the Teams bot, the MCP server and the AI REST API. `sync_decision_relationships` in `models.py` calls it when a supersedes link is added or removed. `tests/test_decision_lifecycle_static.py` fails when any other application file constructs `ArchitectureDecision(`, assigns `.status` on a decision, constructs `DecisionHistory(` or calls `save_history(`. Two seeders are excepted by name: the test-only route `create_test_retention_backlog` in `app.py` and `ee/scripts/seed_screenshot_demo.py`.
 
-## Rules for callers
+Rules for callers:
 
 - The module adds rows and flushes. It never commits or rolls back: the caller owns the transaction.
 - It sends no notifications. Every status change it makes, whatever caused it, is queued on the session; the caller sends one notification per decision after its commit (`take_status_changes`, `notifications.notify_status_changes`). A rollback empties the queue.
-- It sanitises the title and texts of a new decision as the web app does, so no channel stores markup. Sanitising is idempotent: text a caller already sanitised is stored unchanged.
-- It stores what it is given. Input is sanitised by the caller.
-- A refused change raises `LifecycleError` (with `code` and `message`) before anything is written.
+- It sanitises the title and texts of a new decision as the web app does. Sanitising is idempotent. On edits it stores what it is given: the caller sanitises (the web route does).
+- A refused change raises `LifecycleError` (with `code`, `message` and `details`) before anything is written.
 
 | Function | Event written |
 |---|---|
@@ -17,59 +137,17 @@
 | `edit_decision` | `status_changed` when the status moves, `relationship_changed` when only links change, `edited` otherwise (nothing when nothing changed) |
 | `record_relationship_change` | `relationship_changed` on the decision a link starts from |
 | `mark_superseded`, `undo_supersede` | `superseded`, `supersede_undone` on the older decision (called by `sync_decision_relationships`) |
+| `remove_relationship` | removes one link (MCP `unlink_decisions`, the web Undo) |
 | `delete_decision`, `restore_decision` | `deleted`, `restored` |
 
-Restoring a single decision is not offered in the app; `restored` entries are written when a super admin restores a deleted organisation, with channel `system`. The super admin's deletion of an organisation writes `deleted` entries with channel `system` and no user.
+`status_rules_for(decision, user, channel)` and `creation_rules_for(user, tenant_id, channel)` say what a user may do, with the same checks the writing functions use; clients show them and never work the rules out themselves.
 
-## History entry fields
+Each channel has a policy (`policy_for_channel`): `STRICT_POLICY` for people (web, Slack, Teams) and `STRICT_AI_CLIENT_POLICY` for AI clients (the MCP server, the AI REST API and apps connected by OAuth), which also requires a note and honours `idempotency_key`. `CURRENT_POLICY` and `AI_CLIENT_POLICY` are the rules before these were switched on and are kept only for tests. The settings live on `TenantSettings`; an organisation without a row gets the defaults.
 
-`decision_history` keeps its snapshot columns (title, context, decision, consequences, type, status), which hold the state before the event; for `created` they hold the decision as created. From migration `2.10.0` each entry also has:
+Locks: every create locks the organisation's row (`FOR NO KEY UPDATE` on PostgreSQL) while it checks the duplicate guard and the idempotency key and takes the next number. Where that lock does nothing (SQLite), a second create with the same key is stopped by the unique index and returns the first decision. A status change, adding a supersedes link and removing one lock the decision whose status they move (`FOR UPDATE`). Locks are always taken in one order: the organisation row first, then decision rows by ascending id. The daily retention run clears idempotency keys older than 24 hours without moving `updated_at`.
 
-| Column | Meaning |
-|---|---|
-| `event_type` | one of the events above |
-| `previous_status`, `new_status` | set when the status moved |
-| `changed_fields` | JSON list of field names: `title`, `context`, `decision`, `consequences`, `decision_type`, `owner`, `spaces`, `relationships` |
-| `channel` | `web`, `slack`, `teams`, `mcp`, `api` or `system` |
-| `client_ref_kind`, `client_ref_id` | for `mcp` and `api`: the API key (`api_key`) or OAuth connection (`oauth_grant`) that acted, by id |
-| `related_decision_id` | the other decision of a supersede or link (no foreign key: it may be erased while this entry remains) |
-
-The name of an AI client is looked up when the history is read, because key names are personal data that account erasure clears and history entries are never changed. An OAuth app is named only when it is a known app; otherwise the entry says "an AI client".
-
-Readers (`describe_history`) return, for each entry: `event_type`, `previous_status`, `new_status`, `changed_fields`, `channel`, `client` (kind, id, name), `related_decision`, `derived` and `details_recorded`. Entries written before `2.10.0` have no stored event fields. Their values are derived when read, with history ordered by time and then id: each such entry is compared with the next entry, and the newest with the current record. A status move whose reason starts with "Superseded by" or "Restored after removing superseding relationship from" is read as `superseded` or `supersede_undone`; an entry whose compared fields are all equal reads as a relationship change when its reason starts with "Updated relationship", and otherwise as `edited` with `details_recorded` false. Derived values are never written back.
-
-## Append-only
-
-`before_update` and `before_delete` mapper listeners on `DecisionHistory` raise `HistoryIsAppendOnly`, so no application code can change or delete an entry through the ORM. The history relationship of a decision uses `passive_deletes='all'`, so deleting a decision through the ORM does not try to clear its entries' `decision_id`. Bulk deletes do not pass through mapper events: the retention run's permanent removal of a decision 30 days after it was deleted, and the erasure of an organisation, remove history as before. The retention record of a removed decision (`retention_erasures`) keeps its identifier, the counts, its status at deletion and the id of the user who deleted it, and no title or text.
-
-The trail is protected against the application, not against someone with direct database access.
-
-## The rules
-
-Every channel uses them (`policy_for_channel`): `STRICT_POLICY` for people (web, Slack, Teams), `STRICT_AI_CLIENT_POLICY` for AI clients (the MCP server, the AI REST API and apps connected by OAuth). `CURRENT_POLICY` and `AI_CLIENT_POLICY` are the rules before step 1b and are kept only for tests.
-
-| Switch | Rule |
-|---|---|
-| `settable_statuses` | `superseded` is never set directly: a decision becomes superseded when a supersedes link points at it |
-| `creatable_statuses` | a new decision is `proposed` or `accepted` |
-| `enforce_transitions` | only the moves in `TRANSITIONS`; a superseded decision with an active supersedes link cannot move |
-| `require_note` | AI clients give a note for every status change, supersede and removal of a supersedes link |
-| `use_tenant_settings` | the organisation's `status_change_authority`, `status_change_note_required` and `accepted_text_policy` |
-| `duplicate_guard_seconds` | refuse a create whose title (trimmed, case-insensitive) matches one created in the organisation in the last 60 seconds, unless `allow_duplicate` |
-| `idempotency` | AI clients: a repeat of `idempotency_key` within 24 hours returns the existing decision with `created` false |
-
-Moves allowed (`TRANSITIONS`): proposed to accepted or archived; accepted to archived or proposed; archived to proposed or accepted. A record that is `superseded` with no active link (the web app allowed it before) moves to proposed, accepted or archived, and its entry's reason starts with "Was superseded without a supersedes link." (`superseded_without_link` in the readers). Asking for the current status changes nothing and writes nothing. A refusal (`LifecycleError`) names the current status, the one asked for and the allowed ones (`details`).
-
-Who may change a status (`status_change_authority`): `members` (default), `owner_and_stewards` (the decision's `owner_id`, admins, stewards) or `stewards` (admins and stewards); a provisional admin counts as an admin while the organisation is in its bootstrap state, the same check as deleting a decision. It covers every status change, creating as `accepted`, adding a supersedes link (authority over the decision being superseded), removing one, and changing a decision's owner (`owner_id` or `owner_email`). Under the two stricter settings, changing the owner needs authority over the decision as it is before the change, so a member cannot make themselves owner and then change the status. Creating as `accepted` is judged with no owner: under the stricter settings only admins and stewards (and a provisional admin of an organisation in its bootstrap state) may; anyone may create a proposed decision and name any owner. An API key or connected app has exactly its user's authority. `status_change_note_required` makes the note required for people. `accepted_text_policy` `locked` refuses edits of the title, context, decision and consequences of an accepted, superseded or archived decision; owner, spaces, type, relationships and comments stay editable. `status_rules_for(decision, user, channel)` says all of this for a client to show. Admins change the settings with `GET/PUT /api/tenant/governance`; each change is in the audit log.
-
-Every create locks the organisation's row (`FOR NO KEY UPDATE` on PostgreSQL) while it checks the duplicate guard and the idempotency key and takes the next number. Where that lock does nothing (SQLite), a second create with the same key is stopped by the unique index and returns the first decision. A status change, adding a supersedes link and removing one lock the decision whose status they move (`FOR UPDATE`), so two simultaneous supersedes cannot both pass the already-superseded check. Locks are always taken in one order: the organisation row first, then decision rows by ascending id. The daily retention run clears idempotency keys older than 24 hours without moving `updated_at`, whatever the volume limits hold back. An idempotency key older than 24 hours that is still stored is forgotten when the same key is used again.
-
-`remove_relationship` removes one link (MCP `unlink_decisions`, the web "Undo" on a superseded decision); removing the last supersedes link restores the status the link recorded as the one before it. A record that was already marked superseded without a link when the link was added stays superseded, and the entry says so; a link from before that status was recorded gives `accepted`, and the entry says the earlier status was not recorded.
-
-A supersedes link from a deleted decision counts nowhere: not in the status rules, `superseded_by`, the already-superseded check, restore counting or undo, and it is not listed among a decision's incoming links. (Before this version, deleting a decision left its links in place.) Its target reads as a record marked superseded without a link. When a super admin restores an organisation, a restored decision's supersedes link stays only while its target is still superseded and no newer link supersedes it; otherwise it is removed with a `relationship_changed` entry (channel `system`) and the target keeps its status. Deleting a decision that supersedes others restores each of them, with a `supersede_undone` entry ending "The superseding decision was deleted."; the deletion of a whole organisation does not.
-
-Notifications, one rule for every channel: after the commit, creation and every status change email subscribers and post to Slack (`notifications.notify_decision_event`, `notifications.notify_status_changes`), except that Slack does not post to Slack about its own action. A status change is notified once whatever caused it: a direct change, a supersedes link added or removed in any channel, the web undo, or the deletion of the superseding decision. The HTML part of every email escapes the text people supplied.
+Append-only: `before_update` and `before_delete` mapper listeners on `DecisionHistory` raise `HistoryIsAppendOnly`. The history relationship of a decision uses `passive_deletes='all'`. Bulk deletes do not pass through mapper events: the retention run's permanent removal of a decision and the erasure of an organisation remove history that way.
 
 `history_page(decision, offset, limit)` reads one page of history and the one entry after it, and `describe_history` looks up related decisions and client names once per read, in the decision's organisation only.
 
-The web routes for these rules are `POST /api/decisions/<id>/status`, `POST /api/decisions/<id>/undo-supersede`, `GET /api/decisions/<id>/status-rules` and `GET/PUT /api/tenant/governance`.
+Restoring a single decision is not offered; `restored` entries are written when a super admin restores a deleted organisation, with channel `system`. The super admin's deletion of an organisation writes `deleted` entries with channel `system` and no user.

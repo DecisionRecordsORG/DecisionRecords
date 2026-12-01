@@ -568,6 +568,9 @@ def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
     else:
         reason = None
     lock = text_lock_reason(decision) if policy.use_tenant_settings else None
+    # The owner counts for authority under the stricter settings (check_owner_change)
+    may_change_owner = (not policy.use_tenant_settings
+                        or settings['status_change_authority'] == AUTHORITY_MEMBERS or may)
     return {
         'status': decision.status,
         'can_change_status': bool(may and allowed),
@@ -584,6 +587,8 @@ def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
         ],
         'superseded_without_link': decision.status == 'superseded' and not links,
         'can_undo_supersede': bool(links) and may,
+        'can_change_owner': may_change_owner,
+        'cannot_change_owner_reason': None if may_change_owner else owner_change_refusal(decision),
         'settings': settings,
     }
 
@@ -700,6 +705,44 @@ def _find_recent_duplicate(tenant_id, domain, title, seconds, now):
     return query.order_by(ArchitectureDecision.id.desc()).first()
 
 
+def may_create_with_status(status, *, actor, tenant_id, policy: Policy) -> bool:
+    """Whether `actor` may create a decision with `status` (already a creatable status).
+
+    'proposed' is open to every member. Any other status, under the stricter
+    authority settings, is judged with no owner: naming yourself owner gives no
+    authority to accept, so only admins and stewards (and a provisional admin of a
+    bootstrap organisation) may.
+    """
+    if not policy.use_tenant_settings or status == 'proposed':
+        return True
+    if settings_for_tenant(tenant_id)['status_change_authority'] == AUTHORITY_MEMBERS:
+        return True
+    return _is_steward(actor, tenant_id)
+
+
+def create_status_refusal(status) -> str:
+    """Why someone cannot create a decision with `status`, in words."""
+    return (f"You cannot create a decision as {status} in this organisation. "
+            "Create it as proposed and ask an admin or a steward to accept it.")
+
+
+def creation_rules_for(actor, *, tenant_id, channel=CHANNEL_WEB) -> dict:
+    """The statuses `actor` may create a decision with in the organisation `tenant_id`, for a
+    create form to offer. The same checks as create_decision. A note is never required at
+    creation."""
+    policy = policy_for_channel(channel)
+    creatable = list(policy.creatable_statuses or STATUSES)
+    allowed = [status for status in creatable
+               if may_create_with_status(status, actor=actor, tenant_id=tenant_id, policy=policy)]
+    refused = [status for status in creatable if status not in allowed]
+    return {
+        'allowed_statuses': allowed,
+        'default_status': 'proposed',
+        'cannot_create_reasons': {status: create_status_refusal(status) for status in refused},
+        'settings': settings_for_tenant(tenant_id),
+    }
+
+
 def create_decision(*, domain, title, actor, channel, tenant_id=None, context='', decision='',
                     consequences='', status='proposed', decision_type=None, owner_id=None,
                     owner_email=None, client_ref=None, note=None, created_at=None,
@@ -757,15 +800,8 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
                 existing_id=duplicate.id, existing_display_id=display_id(duplicate),
             )
 
-    if policy.use_tenant_settings and status != 'proposed':
-        # Judged with no owner: naming yourself owner gives no authority to accept
-        probe = ArchitectureDecision(tenant_id=tenant_id, domain=domain, owner_id=None)
-        if not may_change_status(probe, actor):
-            raise LifecycleError(
-                LifecycleError.NOT_PERMITTED,
-                f"You cannot create a decision as {status} in this organisation. "
-                "Create it as proposed and ask an admin or a steward to accept it.",
-            )
+    if not may_create_with_status(status, actor=actor, tenant_id=tenant_id, policy=policy):
+        raise LifecycleError(LifecycleError.NOT_PERMITTED, create_status_refusal(status))
 
     actor_id = actor.id if actor is not None else None
     record = ArchitectureDecision(

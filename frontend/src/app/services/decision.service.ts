@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, Subject } from 'rxjs';
 import {
+  CreationRules,
   Decision,
   DecisionHistory,
   DecisionReference,
@@ -108,6 +109,11 @@ export class DecisionService {
 
   deleteDecision(id: number): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/${id}`);
+  }
+
+  /** The statuses the signed-in user may create a decision with in their organisation. */
+  getCreationRules(): Observable<CreationRules> {
+    return this.http.get<CreationRules>(`${this.apiUrl}/creation-rules`);
   }
 
   /** What the signed-in user may do with the decision's status and text now. */

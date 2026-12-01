@@ -1,5 +1,16 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 import { loginAsUser, dismissOverlays } from '../fixtures/auth';
+
+/** Open the full page of the first decision (cards on the list open the modal instead). */
+async function openFirstDecisionPage(page: Page): Promise<void> {
+  const response = await page.request.get('/api/decisions');
+  const decisions: Array<{ id: number }> = response.ok() ? await response.json() : [];
+  expect(decisions.length, 'decisions to open').toBeGreaterThan(0);
+  await page.goto(`/test-org.com/decision/${decisions[0].id}`);
+  await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
+  await page.waitForSelector('input[formcontrolname="title"]', { timeout: 10000 });
+  await page.waitForLoadState('networkidle');
+}
 
 test.describe('Deletion Controls', () => {
   test('regular-user-cannot-delete-decision: Regular user should NOT see delete button', async ({ page }) => {
@@ -24,14 +35,8 @@ test.describe('Deletion Controls', () => {
       return;
     }
 
-    // Dismiss any overlays before clicking
-    await dismissOverlays(page);
-
-    await decisionCard.click();
-
-    // Wait for decision detail page
-    await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
-    await page.waitForTimeout(1000);
+    // Cards on the list open the decision modal; the delete control under test is on the full page
+    await openFirstDecisionPage(page);
 
     // Look for delete button - it should NOT be visible for regular users
     const deleteButton = page.locator('button:has-text("Delete")');
@@ -63,14 +68,8 @@ test.describe('Deletion Controls', () => {
       return;
     }
 
-    // Dismiss any overlays before clicking
-    await dismissOverlays(page);
-
-    await decisionCard.click();
-
-    // Wait for decision detail page
-    await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
-    await page.waitForTimeout(1000);
+    // Cards on the list open the decision modal; the delete control under test is on the full page
+    await openFirstDecisionPage(page);
 
     // Look for delete button - it SHOULD be visible for admins
     const deleteButton = page.locator('button:has-text("Delete")');
@@ -99,14 +98,8 @@ test.describe('Deletion Controls', () => {
       return;
     }
 
-    // Dismiss any overlays before clicking
-    await dismissOverlays(page);
-
-    await decisionCard.click();
-
-    // Wait for decision detail page
-    await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
-    await page.waitForTimeout(1000);
+    // Cards on the list open the decision modal; the delete control under test is on the full page
+    await openFirstDecisionPage(page);
 
     // Look for delete button - it SHOULD be visible for stewards
     const deleteButton = page.locator('button:has-text("Delete")');

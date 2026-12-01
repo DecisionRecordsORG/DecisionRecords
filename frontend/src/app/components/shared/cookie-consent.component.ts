@@ -1,6 +1,6 @@
-import { Component, OnInit, OnDestroy, Output, EventEmitter } from '@angular/core';
+import { Component, ElementRef, Inject, OnInit, OnDestroy, Output, EventEmitter, PLATFORM_ID } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { CommonModule } from '@angular/common';
+import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { AnalyticsConsentService, ANALYTICS_CHOICE_KEY } from '../../services/analytics-consent.service';
@@ -39,6 +39,8 @@ export type CookieConsentStatus = 'accepted' | 'rejected' | null;
           <button mat-raised-button color="primary" (click)="accept()" data-testid="analytics-notice-accept">Accept</button>
         </div>
       </div>
+      <!-- In the page flow, as high as the banner: the end of the page can be scrolled above it -->
+      <div class="cookie-consent-spacer" aria-hidden="true"></div>
     }
   `,
   styles: [`
@@ -56,6 +58,10 @@ export type CookieConsentStatus = 'accepted' | 'rejected' | null;
       justify-content: space-between;
       gap: 24px;
       z-index: 1000;
+    }
+
+    .cookie-consent-spacer {
+      flex-shrink: 0;
     }
 
     .cookie-content {
@@ -112,14 +118,21 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
   showBanner = false;
   readonly privacyPolicyUrl = PRIVACY_POLICY_URL;
   private choiceSubscription?: Subscription;
+  private resizeObserver?: ResizeObserver;
 
-  constructor(private analyticsConsent: AnalyticsConsentService) {}
+  constructor(
+    private analyticsConsent: AnalyticsConsentService,
+    private host: ElementRef<HTMLElement>,
+    @Inject(PLATFORM_ID) private platformId: object
+  ) {}
 
   ngOnInit(): void {
     // Follows the stored answer, so the notice also goes away when the
     // person answers through the "Analytics" switch on their profile
     this.choiceSubscription = this.analyticsConsent.choice$.subscribe(choice => {
       this.showBanner = choice === null;
+      // After the view has drawn (or removed) the banner
+      setTimeout(() => this.reserveSpace());
     });
     const stored = this.analyticsConsent.choice;
     if (stored !== null) {
@@ -129,6 +142,32 @@ export class CookieConsentComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.choiceSubscription?.unsubscribe();
+    this.resizeObserver?.disconnect();
+  }
+
+  /**
+   * The banner is fixed to the bottom of the window. While it is shown, a
+   * spacer at the end of the page is as high as the banner, so the last
+   * buttons of a page (Create Decision, Delete) can be scrolled above it and
+   * clicked without answering first.
+   */
+  private reserveSpace(): void {
+    if (!isPlatformBrowser(this.platformId)) {
+      return;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+    const banner = this.host.nativeElement.querySelector<HTMLElement>('.cookie-consent-banner');
+    const spacer = this.host.nativeElement.querySelector<HTMLElement>('.cookie-consent-spacer');
+    if (!this.showBanner || !banner || !spacer) {
+      return;
+    }
+    const fit = () => { spacer.style.height = `${banner.offsetHeight}px`; };
+    fit();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(fit);
+      this.resizeObserver.observe(banner);
+    }
   }
 
   accept(): void {

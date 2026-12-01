@@ -93,4 +93,31 @@ describe('CookieConsentComponent', () => {
 
     expect(element('analytics-notice-title')).toBeNull();
   });
+  describe('room below the page', () => {
+    function spacer(): HTMLElement | null {
+      return fixture.nativeElement.querySelector('.cookie-consent-spacer');
+    }
+
+    it('keeps a spacer as high as the banner at the end of the page while the notice is shown', async () => {
+      await open(null);
+      await new Promise((resolve) => setTimeout(resolve));
+      const banner = fixture.nativeElement.querySelector('.cookie-consent-banner') as HTMLElement;
+      expect(banner.offsetHeight).toBeGreaterThan(0);
+      expect(spacer()?.style.height).toBe(`${banner.offsetHeight}px`);
+      expect(spacer()?.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('removes the spacer once the notice is answered', async () => {
+      await open(null);
+      await new Promise((resolve) => setTimeout(resolve));
+      (element('analytics-notice-reject') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(spacer()).toBeNull();
+    });
+
+    it('has no spacer when the notice was answered before', async () => {
+      await open('rejected');
+      expect(spacer()).toBeNull();
+    });
+  });
 });

@@ -14,14 +14,13 @@ import { Router } from '@angular/router';
 import { CreateDecisionRequest, DecisionRelationshipInput, DecisionService, UpdateDecisionRequest } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { SpaceService } from '../../services/space.service';
-import { Decision, DecisionReference, DecisionRefusal, DecisionRelationship, DecisionRelationshipCatalog, GovernanceSettings, Space, TenantMember, User } from '../../models/decision.model';
+import { CreationRules, Decision, DecisionReference, DecisionRefusal, DecisionRelationship, DecisionRelationshipCatalog, Space, TenantMember } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { DecisionStatusPanelComponent } from '../shared/decision-status-panel.component';
 import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.component';
 import { DecisionHistoryListComponent } from '../shared/decision-history-list.component';
 import { openStatusDialog } from '../shared/status-change-dialog.component';
 import { duplicateRefusal, openDuplicateDialog } from '../shared/duplicate-decision-dialog.component';
-import { createAcceptedRefusal, mayCreateAccepted } from '../shared/decision-status';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-copy';
 import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCopyFor } from '../../services/decision-template.service';
@@ -293,7 +292,7 @@ export interface DecisionModalResult {
                   <mat-form-field appearance="outline" class="full-width compact-field">
                     <mat-label>Team member</mat-label>
                     <mat-select [(ngModel)]="selectedOwnerId" [ngModelOptions]="{standalone: true}"
-                                [disabled]="authService.isMasterAccount">
+                                [disabled]="authService.isMasterAccount || ownerLocked" data-testid="owner-select">
                       <mat-option [value]="null">-- None --</mat-option>
                       @for (member of tenantMembers; track member.id) {
                         <mat-option [value]="member.id">
@@ -311,9 +310,13 @@ export interface DecisionModalResult {
                     <mat-label>External email</mat-label>
                     <input matInput [(ngModel)]="ownerEmail" [ngModelOptions]="{standalone: true}"
                            placeholder="someone@external.com" type="email"
-                           [disabled]="authService.isMasterAccount">
+                           [disabled]="authService.isMasterAccount || ownerLocked" data-testid="owner-email-input">
                   </mat-form-field>
-                  <p class="field-hint">The person who made this decision (may differ from who logged it)</p>
+                  @if (ownerLocked) {
+                    <p class="field-hint owner-locked" data-testid="owner-locked-reason">{{ ownerLockedReason }}</p>
+                  } @else {
+                    <p class="field-hint">The person who made this decision (may differ from who logged it)</p>
+                  }
                 }
               </div>
             </div>
@@ -1020,8 +1023,8 @@ export class DecisionModalComponent implements OnInit {
   // The status changed in this modal (Change status, Undo, Reopen): the list must reload on close
   private statusChanged = false;
 
-  // Creating: whether "Accepted" may be chosen, from the organisation's rules (unknown: the default)
-  private organisationRules: GovernanceSettings | null = null;
+  // Creating: the statuses this person may create with, from the server (unknown until loaded)
+  private creationRules: CreationRules | null = null;
   private acceptedRefusedByServer: string | null = null;
 
   // Computed properties
@@ -1068,32 +1071,39 @@ export class DecisionModalComponent implements OnInit {
     return !this.isCreate && !!this.decision?.status_rules?.text_locked;
   }
 
-  /** Whether "Accepted" may be chosen when creating. */
+  /** Whether "Accepted" may be chosen when creating (until the server has said, it may: its refusal is shown). */
   get canCreateAccepted(): boolean {
     if (this.acceptedRefusedByServer) {
       return false;
     }
-    return mayCreateAccepted(this.authService.currentUser?.user as User | undefined,
-                             this.organisationRules, this.selectedOwnerId);
+    return !this.creationRules || this.creationRules.allowed_statuses.includes('accepted');
   }
 
   get acceptedRefusal(): string {
-    return this.acceptedRefusedByServer || createAcceptedRefusal(this.organisationRules);
+    return this.acceptedRefusedByServer
+      || this.creationRules?.cannot_create_reasons?.accepted
+      || 'You cannot create a decision as accepted in this organisation.';
   }
 
-  /**
-   * Creating: the organisation's decision rules decide whether this person may
-   * create a decision as accepted. Only admins may read them directly; every
-   * member gets them with any decision's status rules, so one is asked for.
-   */
-  private loadOrganisationRules(): void {
-    if (!this.isCreate || this.authService.isMasterAccount || this.decisionReferences.length === 0) {
+  /** The owner cannot be changed by this person (the organisation's "who may change the status" setting). */
+  get ownerLocked(): boolean {
+    return !this.isCreate && this.decision?.status_rules?.can_change_owner === false;
+  }
+
+  get ownerLockedReason(): string {
+    return this.decision?.status_rules?.cannot_change_owner_reason
+      || 'In this organisation only some people may change the owner.';
+  }
+
+  /** Creating: the server says which statuses this person may create a decision with. */
+  private loadCreationRules(): void {
+    if (!this.isCreate || this.authService.isMasterAccount) {
       return;
     }
-    this.decisionService.getStatusRules(this.decisionReferences[0].id).pipe(
+    this.decisionService.getCreationRules().pipe(
       catchError(() => of(null))
     ).subscribe((rules) => {
-      this.organisationRules = rules?.settings || null;
+      this.creationRules = rules;
       if (this.form.get('status')?.value === 'accepted' && !this.canCreateAccepted) {
         this.form.get('status')?.setValue('proposed');
       }
@@ -1193,6 +1203,7 @@ export class DecisionModalComponent implements OnInit {
       // A new decision starts from the empty form
       this.markSaved();
       this.loadSpacesAndMembers();
+      this.loadCreationRules();
     }
 
     // Disable form for master account
@@ -1216,7 +1227,6 @@ export class DecisionModalComponent implements OnInit {
         this.tenantMembers = members;
         this.relationshipCatalog = relationshipCatalog;
         this.decisionReferences = decisionReferences;
-        this.loadOrganisationRules();
 
         // For new decisions, pre-select the default space
         if (this.isCreate) {
@@ -1409,11 +1419,14 @@ export class DecisionModalComponent implements OnInit {
     // The status is not edited here (Change status does that); locked text is not sent
     const payload: UpdateDecisionRequest = {
       space_ids: this.selectedSpaceIds,
-      owner_id: this.selectedOwnerId,
-      owner_email: this.ownerEmail || undefined,
       decision_type: this.selectedDecisionType || null,
       relationships: this.buildRelationshipPayload() as DecisionRelationshipInput[]
     };
+    // The owner is left out when this person may not change it (absent means unchanged)
+    if (!this.ownerLocked) {
+      payload.owner_id = this.selectedOwnerId;
+      payload.owner_email = this.ownerEmail || undefined;
+    }
     if (!this.textLocked) {
       payload.title = formValue.title;
       payload.context = formValue.context;
@@ -1433,8 +1446,20 @@ export class DecisionModalComponent implements OnInit {
         this.isSaving = false;
         const refusal = (err?.error || {}) as DecisionRefusal;
         this.snackBar.open(refusal.error || 'Failed to save decision', 'Close', { duration: 6000 });
-        if (refusal.code === 'text_locked' && this.decision) {
-          // The organisation locked the text meanwhile: show the lock
+        if (refusal.code === 'not_permitted' && refusal.action === 'change_owner' && this.decision) {
+          // Not allowed to change the owner: put the stored owner back and lock the field,
+          // keeping every other edit so the next Save goes through
+          this.selectedOwnerId = this.decision.owner_id || null;
+          this.ownerEmail = this.decision.owner_email || '';
+          if (this.decision.status_rules) {
+            this.decision = {
+              ...this.decision,
+              status_rules: { ...this.decision.status_rules, can_change_owner: false, cannot_change_owner_reason: refusal.error }
+            };
+          }
+        }
+        if ((refusal.code === 'text_locked' || refusal.code === 'not_permitted') && this.decision) {
+          // The organisation's rules changed meanwhile: show them
           this.decisionService.getStatusRules(this.decision.id).subscribe({
             next: (rules) => {
               this.decision = { ...this.decision!, status_rules: rules };

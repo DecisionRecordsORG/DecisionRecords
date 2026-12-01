@@ -1,4 +1,4 @@
-import { DecisionHistory, DecisionStatus, GovernanceSettings, User } from '../../models/decision.model';
+import { DecisionHistory, DecisionStatus } from '../../models/decision.model';
 import { DecisionFormCopy } from './decision-form-copy';
 
 /** How each status is named and drawn, the same everywhere in the app. */
@@ -145,42 +145,4 @@ export function historyNote(entry: DecisionHistory): { label: string | null; not
     }
   }
   return { label, note: reason || null };
-}
-
-/**
- * Whether this person may create a decision directly as accepted, under the
- * organisation's "Who may change a decision's status" setting. The same rule as
- * the server's: admins and stewards always (a provisional admin while the
- * organisation is new); the decision's owner too under owner_and_stewards; every
- * member under members. Unknown settings count as the default (members): the
- * server has the last word and its refusal is shown.
- */
-export function mayCreateAccepted(
-  user: User | null | undefined,
-  settings: GovernanceSettings | null | undefined,
-  ownerId: number | null | undefined
-): boolean {
-  const authority = settings?.status_change_authority || 'members';
-  if (authority === 'members') {
-    return true;
-  }
-  if (!user) {
-    return false;
-  }
-  const role = user.global_role || user.membership?.global_role;
-  if (role === 'admin' || role === 'steward') {
-    return true;
-  }
-  if (role === 'provisional_admin' && user.tenant_info?.maturity_state === 'bootstrap') {
-    return true;
-  }
-  return authority === 'owner_and_stewards' && ownerId != null && ownerId === user.id;
-}
-
-/** Why "Accepted" cannot be chosen when creating, in words. */
-export function createAcceptedRefusal(settings: GovernanceSettings | null | undefined): string {
-  const who = settings?.status_change_authority === 'owner_and_stewards'
-    ? "the decision's owner, an admin or a steward"
-    : 'an admin or a steward';
-  return `In your organisation only ${who} may record a decision as accepted. Create it as proposed and ask them to accept it.`;
 }
