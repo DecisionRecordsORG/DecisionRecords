@@ -29,6 +29,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { getRoleBadge, RoleBadge } from '../../services/role.helper';
 import { DecisionTemplateSettingsComponent } from '../decision-template-settings/decision-template-settings.component';
 import { OrganisationExportComponent } from '../organisation-export/organisation-export.component';
+import { GovernanceSettingsComponent } from '../governance-settings/governance-settings.component';
 import { ConnectedAppsComponent } from '@ee/components/oauth/connected-apps/connected-apps.component';
 
 @Component({
@@ -59,6 +60,7 @@ import { ConnectedAppsComponent } from '@ee/components/oauth/connected-apps/conn
     SetupLinkDialogComponent,
     DecisionTemplateSettingsComponent,
     OrganisationExportComponent,
+    GovernanceSettingsComponent,
     ConnectedAppsComponent
   ],
   template: `
@@ -1723,6 +1725,16 @@ import { ConnectedAppsComponent } from '@ee/components/oauth/connected-apps/conn
         </mat-tab>
         }
 
+        @if (!authService.isMasterAccount && canManageGovernance) {
+        <mat-tab label="Governance">
+          <div class="tab-content">
+            <ng-template matTabContent>
+              <app-governance-settings></app-governance-settings>
+            </ng-template>
+          </div>
+        </mat-tab>
+        }
+
         @if (!authService.isMasterAccount) {
         <mat-tab label="Data export">
           <div class="tab-content">
@@ -3126,6 +3138,7 @@ export class SettingsComponent implements OnInit {
   @ViewChild(MatTabGroup) tabGroup?: MatTabGroup;
   private static readonly DECISION_TEMPLATE_TAB = 'Decision template';
   private static readonly DATA_EXPORT_TAB = 'Data export';
+  private static readonly GOVERNANCE_TAB = 'Governance';
   selectedTabIndex = 0;
   // Tab map matches actual tab order in template:
   // 0: SSO, 1: Email, 2: Users, 3: Auth, 4: Spaces*, 5: Access Requests*, 6: Role Requests*, 7: Slack*, 8: Teams*, 9: AI*, 10: Decision Relationships*
@@ -3156,6 +3169,15 @@ export class SettingsComponent implements OnInit {
     } else if (attempts > 0) {
       setTimeout(() => this.selectTabByLabel(label, attempts - 1), 100);
     }
+  }
+
+  /**
+   * The decision rules (Governance) are for admins: a provisional admin too, while
+   * the organisation is new. Stewards see Organisation settings but not this.
+   */
+  get canManageGovernance(): boolean {
+    const user = this.authService.currentUser?.user as User | undefined;
+    return user?.global_role === 'admin' || user?.global_role === 'provisional_admin';
   }
 
   /**
@@ -3296,6 +3318,8 @@ export class SettingsComponent implements OnInit {
         this.selectTabByLabel(SettingsComponent.DECISION_TEMPLATE_TAB);
       } else if (tab === 'data-export') {
         this.selectTabByLabel(SettingsComponent.DATA_EXPORT_TAB);
+      } else if (tab === 'governance') {
+        this.selectTabByLabel(SettingsComponent.GOVERNANCE_TAB);
       }
 
       if (params['slack_success'] === 'true') {

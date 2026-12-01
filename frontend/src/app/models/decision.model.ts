@@ -192,7 +192,88 @@ export interface Decision {
   owner?: User;
   outgoing_relationships?: DecisionRelationship[];
   incoming_relationships?: DecisionRelationship[];
+  // What the signed-in user may do with the status and the text (GET /api/decisions/<id> and the write routes)
+  status_rules?: StatusRules;
 }
+
+/** A decision whose supersedes link points at this one. */
+export interface SupersedingDecisionRef {
+  id: number;
+  display_id: string;
+  title: string;
+  relationship_id: number;
+}
+
+export type StatusChangeAuthority = 'members' | 'owner_and_stewards' | 'stewards';
+export type AcceptedTextPolicy = 'editable' | 'locked';
+
+/** The organisation's decision rules (Organisation settings > Governance). */
+export interface GovernanceSettings {
+  status_change_authority: StatusChangeAuthority;
+  status_change_note_required: boolean;
+  accepted_text_policy: AcceptedTextPolicy;
+}
+
+export interface GovernanceResponse {
+  settings: GovernanceSettings;
+  defaults: GovernanceSettings;
+  options: {
+    status_change_authority: StatusChangeAuthority[];
+    status_change_note_required: boolean[];
+    accepted_text_policy: AcceptedTextPolicy[];
+  };
+  changed?: string[];
+  message?: string;
+}
+
+/** What the signed-in user may do with a decision's status and text. */
+export interface StatusRules {
+  status: DecisionStatus;
+  can_change_status: boolean;
+  allowed_statuses: DecisionStatus[];
+  cannot_change_status_reason: string | null;
+  note_required: boolean;
+  note_max_length: number;
+  text_locked: boolean;
+  text_locked_reason: string | null;
+  superseded_by: SupersedingDecisionRef[];
+  superseded_without_link: boolean;
+  can_undo_supersede: boolean;
+  settings: GovernanceSettings;
+}
+
+/** Response of POST /api/decisions/<id>/status. */
+export interface StatusChangeResponse {
+  message: string;
+  changed: boolean;
+  previous_status: DecisionStatus;
+  decision: Decision;
+}
+
+/** Response of POST /api/decisions/<id>/undo-supersede. */
+export interface UndoSupersedeResponse {
+  message: string;
+  previous_status: DecisionStatus;
+  restored_status: DecisionStatus;
+  removed_links: { id: number; display_id: string }[];
+  decision: Decision;
+}
+
+/** A refusal by the decision rules: {error, code, ...details}. Older errors have no code. */
+export interface DecisionRefusal {
+  error: string;
+  code?: string;
+  existing_id?: number;
+  existing_display_id?: string;
+  allowed?: DecisionStatus[];
+  fields?: string[];
+}
+
+export type HistoryEventType =
+  | 'created' | 'edited' | 'status_changed' | 'superseded' | 'supersede_undone'
+  | 'relationship_changed' | 'deleted' | 'restored';
+
+export type HistoryChannel = 'web' | 'slack' | 'teams' | 'mcp' | 'api' | 'system';
 
 export interface DecisionHistory {
   id: number;
@@ -204,8 +285,19 @@ export interface DecisionHistory {
   consequences: string;
   decision_type?: string | null;
   changed_at: string;
-  changed_by?: User;
-  change_reason?: string;
+  changed_by?: User | null;
+  change_reason?: string | null;
+  // The event (stored since 2.10.0; worked out from the next entry for older ones)
+  event_type?: HistoryEventType | null;
+  previous_status?: DecisionStatus | null;
+  new_status?: DecisionStatus | null;
+  changed_fields?: string[] | null;
+  channel?: HistoryChannel | null;
+  client?: { kind: string; id: number | string; name: string | null } | null;
+  related_decision?: { id: number; display_id: string | null } | null;
+  derived?: boolean;
+  details_recorded?: boolean;
+  superseded_without_link?: boolean;
 }
 
 export type DecisionStatus = 'proposed' | 'accepted' | 'archived' | 'superseded';

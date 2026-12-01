@@ -3,6 +3,7 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { MAT_DIALOG_DATA, MatDialogRef, MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { HttpErrorResponse } from '@angular/common/http';
+import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 
 import { DecisionModalComponent, DecisionModalData } from './decision-modal.component';
@@ -12,7 +13,8 @@ import { SpaceService } from '../../services/space.service';
 import { AuthService } from '../../services/auth.service';
 import { DecisionTemplateService } from '../../services/decision-template.service';
 import { GOVERNANCE_TEMPLATE, governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
-import { Decision, DecisionRelationshipCatalog, Space, TenantMember } from '../../models/decision.model';
+import { Decision, DecisionRelationshipCatalog, Space, StatusRules, TenantMember } from '../../models/decision.model';
+import { DuplicateDecisionDialogComponent } from '../shared/duplicate-decision-dialog.component';
 
 describe('DecisionModalComponent', () => {
   let component: DecisionModalComponent;
@@ -55,6 +57,25 @@ describe('DecisionModalComponent', () => {
     packs: [],
     types: []
   };
+
+  /** The status rules of a decision for a member with the default settings. */
+  function statusRules(overrides: Partial<StatusRules> = {}): StatusRules {
+    return {
+      status: 'accepted',
+      can_change_status: true,
+      allowed_statuses: ['archived', 'proposed'],
+      cannot_change_status_reason: null,
+      note_required: false,
+      note_max_length: 500,
+      text_locked: false,
+      text_locked_reason: null,
+      superseded_by: [],
+      superseded_without_link: false,
+      can_undo_supersede: false,
+      settings: { status_change_authority: 'members', status_change_note_required: false, accepted_text_policy: 'editable' },
+      ...overrides
+    };
+  }
 
   const viewData: DecisionModalData = { mode: 'view', decisionId: 42, tenant: 'example.com' };
   const editData: DecisionModalData = { mode: 'edit', decisionId: 42, tenant: 'example.com' };
@@ -104,8 +125,10 @@ describe('DecisionModalComponent', () => {
       'getTenantMembers',
       'createDecision',
       'updateDecision',
-      'deleteDecision'
+      'deleteDecision',
+      'getStatusRules'
     ]);
+    decisionService.getStatusRules.and.returnValue(of(statusRules()));
     spaceService = jasmine.createSpyObj<SpaceService>('SpaceService', ['getSpaces']);
     templateService = jasmine.createSpyObj<DecisionTemplateService>('DecisionTemplateService', ['getTenantTemplate']);
     templateService.getTenantTemplate.and.returnValue(of(tenantTemplate()));
@@ -121,6 +144,7 @@ describe('DecisionModalComponent', () => {
     await TestBed.configureTestingModule({
       imports: [DecisionModalComponent, NoopAnimationsModule],
       providers: [
+        provideRouter([]),
         { provide: DecisionService, useValue: decisionService },
         { provide: SpaceService, useValue: spaceService },
         { provide: DecisionTemplateService, useValue: templateService },
@@ -260,7 +284,8 @@ describe('DecisionModalComponent', () => {
       createModal(viewData);
       fixture.detectChanges();
       tick();
-      component.toggleHistoryEntry(0);
+      fixture.detectChanges();
+      fixture.nativeElement.querySelector('.history-entry').click();
       fixture.detectChanges();
 
       const snapshot = fixture.nativeElement.querySelector('.history-snapshot').textContent.replace(/\s+/g, ' ');
@@ -599,6 +624,168 @@ describe('DecisionModalComponent', () => {
       const dirty = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
       component.onBeforeUnload(dirty);
       expect(dirty.defaultPrevented).toBeTrue();
+    }));
+  });
+
+  describe('status and decision rules', () => {
+    function openWithRules(data: DecisionModalData, rules: Partial<StatusRules>): void {
+      stubSuccessfulLoads();
+      decisionService.getDecision.and.returnValue(of({ ...mockDecision, display_id: 'DR-42', status_rules: statusRules(rules) }));
+      createModal(data);
+      spyOn((component as any).snackBar, 'open');
+      fixture.detectChanges();
+      tick();
+      fixture.detectChanges();
+    }
+
+    it('shows the status with Change status instead of a status field on an existing decision', fakeAsync(() => {
+      openWithRules(editData, {});
+      const element: HTMLElement = fixture.nativeElement;
+
+      expect(element.querySelector('[data-testid="decision-status"]')?.textContent).toContain('Accepted');
+      expect(element.querySelector('[data-testid="change-status-button"]')).not.toBeNull();
+      expect(element.querySelector('[data-testid="create-status-select"]')).toBeNull();
+      flush();
+    }));
+
+    it('never sends the status with an edit', fakeAsync(() => {
+      openWithRules(editData, {});
+      decisionService.updateDecision.and.returnValue(of(mockDecision));
+      component.form.patchValue({ title: 'Use event sourcing for orders' });
+
+      component.onSubmit();
+
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect('status' in sent).toBeFalse();
+      expect(sent.title).toBe('Use event sourcing for orders');
+    }));
+
+    it('disables Change status and says why when the person may not change it', fakeAsync(() => {
+      const reason = 'You cannot change the status of DR-42: in this organisation only admins and stewards may. Ask one of them.';
+      openWithRules(viewData, { can_change_status: false, allowed_statuses: [], cannot_change_status_reason: reason });
+      const button: HTMLButtonElement = fixture.nativeElement.querySelector('[data-testid="change-status-button"]');
+
+      expect(button.disabled).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="change-status-reason"]').textContent).toContain(reason);
+      expect(button.getAttribute('aria-describedby')).toBeTruthy();
+      flush();
+    }));
+
+    it('locks the text fields of a locked decision and leaves them out of the edit', fakeAsync(() => {
+      openWithRules(editData, {
+        text_locked: true,
+        text_locked_reason: 'DR-42 is accepted and locked. Reopen it to change it, or record a new decision that supersedes it.'
+      });
+      decisionService.updateDecision.and.returnValue(of(mockDecision));
+
+      expect(fixture.nativeElement.querySelector('[data-testid="text-lock-reason"]').textContent).toContain('locked');
+      // Read-only, not disabled: the text keeps its full contrast
+      expect(fixture.nativeElement.querySelector('input[formcontrolname="title"]').readOnly).toBeTrue();
+      expect(fixture.nativeElement.querySelector('textarea[formcontrolname="context"]').readOnly).toBeTrue();
+      expect(fixture.nativeElement.querySelector('textarea[formcontrolname="context"]').disabled).toBeFalse();
+
+      component.ownerEmail = 'someone@external.com';
+      component.onSubmit();
+
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect('title' in sent).toBeFalse();
+      expect('context' in sent).toBeFalse();
+      expect(sent.owner_email).toBe('someone@external.com');
+    }));
+
+    it('keeps the text locked after switching from viewing to editing', fakeAsync(() => {
+      openWithRules(viewData, { text_locked: true, text_locked_reason: 'DR-42 is accepted and locked.' });
+
+      component.switchToEdit();
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector('input[formcontrolname="title"]').readOnly).toBeTrue();
+      expect(fixture.nativeElement.querySelector('input[formcontrolname="change_reason"]').readOnly).toBeFalse();
+      flush();
+    }));
+
+    it('tells the list to reload when the status was changed in the modal', fakeAsync(() => {
+      openWithRules(viewData, {});
+      component.onDecisionChanged({ ...mockDecision, status: 'archived', status_rules: statusRules({ status: 'archived' }) });
+
+      component.close();
+
+      expect(dialogRef.close).toHaveBeenCalledOnceWith(jasmine.objectContaining({ action: 'saved' }));
+    }));
+
+    it('opens the full-page form for a superseding decision from Supersede', fakeAsync(() => {
+      openWithRules(viewData, { text_locked: true, text_locked_reason: 'DR-42 is accepted and locked.' });
+      const router = TestBed.inject(Router);
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+
+      component.startSupersede();
+
+      expect(dialogRef.close).toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 'new'], { queryParams: { supersedes: 42 } });
+    }));
+  });
+
+  describe('creating', () => {
+    it('offers only Proposed and Accepted, and sends the chosen one', fakeAsync(() => {
+      openLoaded(createData);
+      decisionService.createDecision.and.returnValue(of({ ...mockDecision, id: 99 }));
+      component.form.patchValue({ title: 'Agreed already', status: 'accepted' });
+
+      component.onSubmit();
+
+      expect(decisionService.createDecision.calls.mostRecent().args[0].status).toBe('accepted');
+    }));
+
+    it('asks what to do with a duplicate, and creates anyway on request', fakeAsync(() => {
+      openLoaded(createData);
+      const duplicate = new HttpErrorResponse({
+        status: 409,
+        error: { error: 'DR-41 with this title was created a moment ago.', code: 'duplicate', existing_id: 41, existing_display_id: 'DR-41' }
+      });
+      decisionService.createDecision.and.returnValues(throwError(() => duplicate), of({ ...mockDecision, id: 99 }));
+      const dialogOpen: jasmine.Spy = spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of('create') });
+      component.form.patchValue({ title: 'Twice' });
+
+      component.onSubmit();
+
+      expect(dialogOpen.calls.mostRecent().args[0]).toBe(DuplicateDecisionDialogComponent);
+      expect(dialogOpen.calls.mostRecent().args[1].data).toEqual({ existingId: 41, existingDisplayId: 'DR-41' });
+      expect(decisionService.createDecision).toHaveBeenCalledTimes(2);
+      expect(decisionService.createDecision.calls.mostRecent().args[0].allow_duplicate).toBeTrue();
+      expect(dialogRef.close).toHaveBeenCalledWith(jasmine.objectContaining({ action: 'saved' }));
+    }));
+
+    it('opens the existing decision from the duplicate dialog', fakeAsync(() => {
+      openLoaded(createData);
+      const duplicate = new HttpErrorResponse({
+        status: 409,
+        error: { error: 'DR-41 with this title was created a moment ago.', code: 'duplicate', existing_id: 41, existing_display_id: 'DR-41' }
+      });
+      decisionService.createDecision.and.returnValue(throwError(() => duplicate));
+      spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of('open') });
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      component.form.patchValue({ title: 'Twice' });
+
+      component.onSubmit();
+
+      expect(decisionService.createDecision).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 41]);
+    }));
+
+    it('does not offer Accepted when only admins and stewards may accept', fakeAsync(() => {
+      decisionService.getStatusRules.and.returnValue(of(statusRules({
+        settings: { status_change_authority: 'stewards', status_change_note_required: false, accepted_text_policy: 'editable' }
+      })));
+      stubSuccessfulLoads();
+      decisionService.getDecisionReferences.and.returnValue(of([{ id: 5, title: 'Earlier', status: 'accepted' }] as any));
+      createModal(createData);
+      (component as any).authService.currentUser = { user: { id: 3, global_role: 'user' } };
+      spyOn((component as any).snackBar, 'open');
+      fixture.detectChanges();
+      tick();
+
+      expect(component.canCreateAccepted).toBeFalse();
+      expect(component.acceptedRefusal).toContain('admin or a steward');
     }));
   });
 });
