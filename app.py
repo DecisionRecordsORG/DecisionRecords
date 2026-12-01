@@ -13,7 +13,8 @@ from flask import Flask, Response, render_template, request, jsonify, session, r
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, save_history, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships
+import decision_lifecycle
 
 # EE:START - EE Model Imports
 # Enterprise Edition models (Slack, Teams, AI integration)
@@ -3423,12 +3424,6 @@ def api_create_decision():
         auth_config.tenant_prefix = AuthConfig.generate_unique_prefix()
         db.session.flush()
 
-    # Get next decision number for this domain
-    max_number = db.session.query(db.func.max(ArchitectureDecision.decision_number)).filter(
-        ArchitectureDecision.domain == domain
-    ).scalar() or 0
-    next_number = max_number + 1
-
     # Validate owner_id if provided (must be a user in the same tenant)
     validated_owner_id = None
     if owner_id:
@@ -3437,42 +3432,40 @@ def api_create_decision():
             validated_owner_id = owner_id
         # If owner_id is invalid, we silently ignore it (don't fail the request)
 
-    decision = ArchitectureDecision(
-        title=sanitized['title'],
-        context=sanitized.get('context', ''),
-        decision=sanitized.get('decision', ''),
-        status=status,
-        consequences=sanitized.get('consequences', ''),
-        decision_number=next_number,
-        domain=domain,  # SECURITY: Always use authenticated user's domain
-        tenant_id=tenant.id,
-        created_by_id=g.current_user.id,
-        updated_by_id=g.current_user.id,
-        owner_id=validated_owner_id,
-        owner_email=owner_email,
-        decision_type=decision_type
-    )
-
-    # Handle infrastructure associations
-    infrastructure_ids = data.get('infrastructure_ids', [])
-    if infrastructure_ids:
-        infrastructure_items = ITInfrastructure.query.filter(
-            ITInfrastructure.id.in_(infrastructure_ids),
-            ITInfrastructure.domain == domain
-        ).all()
-        decision.infrastructure = infrastructure_items
-
-    db.session.add(decision)
     try:
-        db.session.flush()
+        decision = decision_lifecycle.create_decision(
+            domain=domain,  # SECURITY: Always use authenticated user's domain
+            tenant_id=tenant.id,
+            title=sanitized['title'],
+            context=sanitized.get('context', ''),
+            decision=sanitized.get('decision', ''),
+            consequences=sanitized.get('consequences', ''),
+            status=status,
+            decision_type=decision_type,
+            owner_id=validated_owner_id,
+            owner_email=owner_email,
+            actor=g.current_user,
+            channel=decision_lifecycle.CHANNEL_WEB,
+        ).decision
+
+        # Handle infrastructure associations
+        infrastructure_ids = data.get('infrastructure_ids', [])
+        if infrastructure_ids:
+            infrastructure_items = ITInfrastructure.query.filter(
+                ITInfrastructure.id.in_(infrastructure_ids),
+                ITInfrastructure.domain == domain
+            ).all()
+            decision.infrastructure = infrastructure_items
+
         if 'space_ids' in data:
             apply_decision_space_links(decision, data.get('space_ids'), tenant.id, g.current_user.id)
         if normalized_relationships:
-            sync_decision_relationships(decision, normalized_relationships, actor=g.current_user)
+            sync_decision_relationships(decision, normalized_relationships, actor=g.current_user,
+                                        channel=decision_lifecycle.CHANNEL_WEB)
         db.session.commit()
-    except ValueError as exc:
+    except (ValueError, decision_lifecycle.LifecycleError) as exc:
         db.session.rollback()
-        return jsonify({'error': str(exc)}), 400
+        return jsonify({'error': getattr(exc, 'message', None) or str(exc)}), 400
 
     # Send notifications - try domain-specific config first, fall back to system config
     email_config = EmailConfig.query.filter_by(domain=g.current_user.sso_domain, enabled=True).first()
@@ -3592,17 +3585,12 @@ def api_update_decision(decision_id):
             return jsonify({'error': str(exc)}), 400
         decision_type_changed = new_decision_type != decision.decision_type
 
-    # Check if there are actual changes
+    # Check if there are actual changes. Every field is compared: an edit that
+    # changes the text and the status is a status change too.
     has_changes = decision_type_changed
-    status_changed = False
-    old_status = decision.status
-
     for field in ['title', 'context', 'decision', 'status', 'consequences']:
         if field in sanitized and sanitized[field] != getattr(decision, field):
             has_changes = True
-            if field == 'status':
-                status_changed = True
-            break
 
     # Check for owner changes and track if owner is being assigned/changed
     owner_changed = False
@@ -3615,29 +3603,48 @@ def api_update_decision(decision_id):
         has_changes = True
         owner_changed = True
 
-    if relationship_changes_requested and decision_relationships_changed(decision, normalized_relationships):
+    relationships_changed = (
+        relationship_changes_requested and decision_relationships_changed(decision, normalized_relationships)
+    )
+    if relationships_changed:
         has_changes = True
 
     if not has_changes:
         return jsonify(decision.to_dict_with_history())
 
-    # Save current state to history before updating
+    # One history entry for the edit (the state before it), then the new values
     change_reason = sanitized.get('change_reason', None)
-    save_history(decision, change_reason, g.current_user)
-
-    # Update fields with sanitized data
-    if 'title' in sanitized:
-        decision.title = sanitized['title']
-    if 'context' in sanitized:
-        decision.context = sanitized['context']
-    if 'decision' in sanitized:
-        decision.decision = sanitized['decision']
-    if 'status' in sanitized:
-        decision.status = sanitized['status']
-    if 'consequences' in sanitized:
-        decision.consequences = sanitized['consequences']
+    also_changed = []
+    if owner_changed:
+        also_changed.append('owner')
+    if relationships_changed:
+        also_changed.append('relationships')
+    if isinstance(data.get('space_ids'), list):
+        current_space_ids = {link.space_id for link in decision.space_links}
+        try:
+            if set(data['space_ids']) != current_space_ids:
+                also_changed.append('spaces')
+        except TypeError:
+            pass  # not a list of ids: apply_decision_space_links refuses it below
+    field_changes = {
+        field: sanitized[field]
+        for field in ('title', 'context', 'decision', 'consequences', 'status')
+        if field in sanitized
+    }
     if decision_type_changed:
-        decision.decision_type = new_decision_type
+        field_changes['decision_type'] = new_decision_type
+    try:
+        edit = decision_lifecycle.edit_decision(
+            decision, field_changes,
+            also_changed=also_changed,
+            actor=g.current_user,
+            channel=decision_lifecycle.CHANNEL_WEB,
+            note=change_reason,
+        )
+    except decision_lifecycle.LifecycleError as exc:
+        db.session.rollback()
+        return jsonify({'error': exc.message}), 400
+    status_changed = edit.status_changed
 
     # Handle owner updates
     if 'owner_id' in data:
@@ -3675,7 +3682,8 @@ def api_update_decision(decision_id):
 
     try:
         if relationship_changes_requested:
-            sync_decision_relationships(decision, normalized_relationships, actor=g.current_user)
+            sync_decision_relationships(decision, normalized_relationships, actor=g.current_user,
+                                        channel=decision_lifecycle.CHANNEL_WEB)
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -3824,10 +3832,11 @@ def api_delete_decision(decision_id):
 
     # Soft delete with retention window
     deletion_time = datetime.now(timezone.utc)
-    retention_days = 30
-    decision.deleted_at = deletion_time
-    decision.deleted_by_id = user.id
-    decision.deletion_expires_at = deletion_time + timedelta(days=retention_days)
+    retention_days = decision_lifecycle.DELETION_RETENTION_DAYS
+    decision_lifecycle.delete_decision(
+        decision, actor=user, channel=decision_lifecycle.CHANNEL_WEB,
+        now=deletion_time, retention_days=retention_days,
+    )
 
     # Update deletion count for rate limiting
     membership.deletion_count = (membership.deletion_count or 0) + 1
@@ -3873,7 +3882,8 @@ def api_get_decision_history(decision_id):
     ).first_or_404()
 
     history = DecisionHistory.query.filter_by(decision_id=decision_id).order_by(DecisionHistory.changed_at.desc()).all()
-    return jsonify([h.to_dict() for h in history])
+    events = decision_lifecycle.describe_history(decision, history)
+    return jsonify([h.to_dict(events.get(h.id)) for h in history])
 
 
 @app.route('/api/decisions/<int:decision_id>/comments', methods=['GET'])
@@ -9861,9 +9871,11 @@ def api_delete_tenant(domain):
         decisions = ArchitectureDecision.query.filter_by(tenant_id=tenant_id).all()
         for decision in decisions:
             if not decision.deleted_at:
-                decision.deleted_at = deletion_time
-                decision.deleted_by_id = None  # Super admin deletion
-                decision.deletion_expires_at = deletion_expires_at
+                # Super admin deletion: no user, channel 'system'
+                decision_lifecycle.delete_decision(
+                    decision, actor=None, channel=decision_lifecycle.CHANNEL_SYSTEM,
+                    now=deletion_time, retention_days=retention_days,
+                )
 
         # Soft-delete the tenant (keep the record but mark as deleted)
         tenant.deleted_at = deletion_time
@@ -9940,9 +9952,7 @@ def api_restore_tenant(domain):
         restored_count = 0
         for decision in decisions:
             if decision.deleted_at:
-                decision.deleted_at = None
-                decision.deleted_by_id = None
-                decision.deletion_expires_at = None
+                decision_lifecycle.restore_decision(decision, channel=decision_lifecycle.CHANNEL_SYSTEM)
                 restored_count += 1
 
         # A tenant audit log entry needs a tenant user as its actor and a super
@@ -13438,29 +13448,21 @@ def teams_tab_create_decision():
 
     from models import Space, DecisionSpace
 
-    # Get next decision number for tenant
-    max_decision = ArchitectureDecision.query.filter_by(
-        tenant_id=tenant.id
-    ).order_by(ArchitectureDecision.decision_number.desc()).first()
-    next_number = (max_decision.decision_number + 1) if max_decision else 1
-
-    # Create the decision
-    decision = ArchitectureDecision(
+    # Create the decision (the tab has always left updated_by empty)
+    decision = decision_lifecycle.create_decision(
         tenant_id=tenant.id,
         domain=tenant.domain,
-        decision_number=next_number,
         title=title,
         status=status,
         context=text_field('context'),
         decision=text_field('decision'),
         consequences=text_field('consequences'),
-        created_by_id=user.id,
         owner_id=user.id,
-        created_at=datetime.now(timezone.utc)
-    )
-
-    db.session.add(decision)
-    db.session.flush()
+        created_at=datetime.now(timezone.utc),
+        actor=user,
+        channel=decision_lifecycle.CHANNEL_TEAMS,
+        record_updated_by=False,
+    ).decision
 
     # Link to the chosen space (one of this tenant's), or to the default one
     # when none was chosen

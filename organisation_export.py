@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 import sqlalchemy as sa
 import sqlalchemy.orm  # noqa: F401  (sa.orm.selectinload)
 
+import decision_lifecycle
 from decision_templates import build_tenant_template_payload, get_template, SECTION_KEYS
 from models import (
     db, AuditLog, AuthConfig, ArchitectureDecision, DecisionComment, DecisionHistory,
@@ -275,11 +276,33 @@ def _collect(tenant):
             'updated_at': _iso(comment.updated_at),
         })
 
+    # The event fields: stored ones, or derived for entries written before 2.10.0
+    history_by_decision = {}
     for change in history:
+        history_by_decision.setdefault(change.decision_id, []).append(change)
+    events = {}
+    for decision_id, changes in history_by_decision.items():
+        events.update(decision_lifecycle.describe_history(by_id[decision_id], changes))
+
+    for change in history:
+        event = events[change.id]
+        related = event['related_decision']
+        if related is not None:
+            other = by_id.get(related['id'])
+            related = {'id': related['id'], 'display_id': _display_id(prefix, other) if other else None}
         entries[change.decision_id]['history'].append({
             'changed_at': _iso(change.changed_at),
             'changed_by': _person(people.get(change.changed_by_id)),
             'change_reason': change.change_reason,
+            'event_type': event['event_type'],
+            'previous_status': event['previous_status'],
+            'new_status': event['new_status'],
+            'changed_fields': event['changed_fields'],
+            'channel': event['channel'],
+            'client': event['client'],
+            'related_decision': related,
+            'derived': event['derived'],
+            'details_recorded': event['details_recorded'],
             'title': change.title,
             'status': change.status,
             'decision_type': change.decision_type,

@@ -631,9 +631,13 @@ def _account_text_rules():
         'user_consents': 'consent_type',
         # organisation, area of interest and the team answers describe an organisation; handled_by is a super admin
         'inquiries': 'source organisation area_of_interest team_focus team_size tenant_domain handled_by',
-        # decision_type is one of a fixed list from the decision template, never free text
-        'architecture_decisions': 'status domain decision_type',
-        'decision_history': 'status decision_type',
+        # decision_type is one of a fixed list from the decision template, never free text.
+        # idempotency_key is an opaque value an AI client sends to make a create safe to repeat.
+        'architecture_decisions': 'status domain decision_type idempotency_key',
+        # The event fields hold fixed vocabularies (event, status, field and channel names);
+        # the AI client is stored by kind and id, its name is looked up when read
+        'decision_history': 'status decision_type event_type previous_status new_status changed_fields '
+                            'channel client_ref_kind',
         'decision_relationships': 'relationship_type target_previous_status',
         'it_infrastructure': 'type domain',
         'audit_logs': 'action_type target_entity',
@@ -642,7 +646,7 @@ def _account_text_rules():
         'tenants': 'domain name status deleted_by_admin team_focus team_size industry',
         'tenant_settings': 'auth_method rp_name tenant_prefix decision_relationship_pack_ids '
                            'decision_relationship_enabled_types decision_relationship_custom_types '
-                           'decision_template_id',
+                           'decision_template_id status_change_authority accepted_text_policy',
         'auth_configs': 'domain auth_method rp_name tenant_prefix',
         'sso_configs': 'domain provider_name client_id client_secret discovery_url',
         'email_configs': 'domain smtp_server smtp_username smtp_password from_email from_name',
@@ -654,7 +658,7 @@ def _account_text_rules():
         'system_config': 'key value description',
         'blog_posts': 'slug title excerpt author category read_time image meta_description meta_keywords content',
         'retention_runs': 'claim_key trigger started_by status categories results error',
-        'retention_erasures': 'category entity_type identifier counts',
+        'retention_erasures': 'category entity_type identifier counts status_at_deletion',
         # Connected applications (OAuth). Nothing here is typed by the person: client_name and
         # client_uri describe the application, state is the application's own opaque value, and
         # the rows that point at the person are deleted with the account.
@@ -1023,6 +1027,7 @@ def _run_decisions(now, run_id, cap):
             record = RetentionErasure(
                 run_id=run_id, category=DECISIONS, entity_type='decision', entity_id=decision_id,
                 identifier=_decision_identifier(still_due),
+                status_at_deletion=still_due.status, deleted_by_id=still_due.deleted_by_id,
             )
             db.session.add(record)
             db.session.flush()

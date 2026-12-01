@@ -4,6 +4,7 @@ import json
 import logging
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime, timedelta, timezone
+from sqlalchemy import event as sa_event
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
 from decision_relationships import (
@@ -647,6 +648,13 @@ class TenantSettings(db.Model):
     # Set once an admin has chosen a template or closed the notice about them
     decision_template_notice_dismissed_at = db.Column(db.DateTime, nullable=True)
 
+    # Decision governance (see decision_lifecycle.py). NULL, as on rows that
+    # existed before 2.10.0, reads as the default; an organisation without a
+    # settings row gets the defaults too. Nothing enforces them yet.
+    status_change_authority = db.Column(db.String(30), nullable=True, default='members')
+    status_change_note_required = db.Column(db.Boolean, nullable=True, default=False)
+    accepted_text_policy = db.Column(db.String(20), nullable=True, default='editable')
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -1065,6 +1073,11 @@ class RetentionErasure(db.Model):
     entity_id = db.Column(db.Integer, nullable=True)
     identifier = db.Column(db.String(255), nullable=True)
     counts = db.Column(db.JSON, nullable=True)
+    # For a permanently removed decision: its status when it was deleted and
+    # the id of the user who deleted it (NULL when the organisation was
+    # deleted by a super admin). No title or text: they may hold personal data.
+    status_at_deletion = db.Column(db.String(50), nullable=True)
+    deleted_by_id = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=_retention_utcnow, index=True)
 
     def to_dict(self):
@@ -1076,6 +1089,8 @@ class RetentionErasure(db.Model):
             'entity_id': self.entity_id,
             'identifier': self.identifier,
             'counts': self.counts or {},
+            'status_at_deletion': self.status_at_deletion,
+            'deleted_by_id': self.deleted_by_id,
             'created_at': _retention_iso(self.created_at),
         }
 
@@ -1634,11 +1649,30 @@ class ArchitectureDecision(db.Model):
     # Stored as the text shown; kept as it is when the tenant changes template.
     decision_type = db.Column(db.String(100), nullable=True)
 
+    # A key an AI client may send with a create so that a repeat returns this
+    # decision instead of creating another (decision_lifecycle.py), and when it
+    # was given. Unique per organisation while set.
+    idempotency_key = db.Column(db.String(200), nullable=True)
+    idempotency_key_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.Index(
+            'uq_architecture_decisions_tenant_idempotency_key', 'tenant_id', 'idempotency_key',
+            unique=True,
+            sqlite_where=db.text('idempotency_key IS NOT NULL'),
+            postgresql_where=db.text('idempotency_key IS NOT NULL'),
+        ),
+    )
+
     # Relationships
     updated_by = db.relationship('User', foreign_keys=[updated_by_id])
     deleted_by = db.relationship('User', foreign_keys=[deleted_by_id])
     owner = db.relationship('User', foreign_keys=[owner_id])
-    history = db.relationship('DecisionHistory', backref='decision_record', lazy=True, order_by='DecisionHistory.changed_at.desc()')
+    # History is append-only (see the guard after DecisionHistory). 'all' keeps
+    # session.delete(decision) from setting decision_id to NULL on history rows,
+    # which would be an update; removing history is done with bulk deletes.
+    history = db.relationship('DecisionHistory', backref='decision_record', lazy=True,
+                              order_by='DecisionHistory.changed_at.desc()', passive_deletes='all')
     comments = db.relationship('DecisionComment', backref='decision_record', lazy='dynamic', cascade='all, delete-orphan')
     infrastructure = db.relationship('ITInfrastructure', secondary=decision_infrastructure, backref=db.backref('decisions', lazy='dynamic'))
     # v1.5 relationships
@@ -1755,8 +1789,10 @@ class ArchitectureDecision(db.Model):
         return result
 
     def to_dict_with_history(self):
+        import decision_lifecycle
         data = self.to_dict(include_spaces=True, include_relationships=True)
-        data['history'] = [h.to_dict() for h in self.history]
+        events = decision_lifecycle.describe_history(self)
+        data['history'] = [h.to_dict(events.get(h.id)) for h in self.history]
         data['comments'] = [
             c.to_dict() for c in self.comments.filter(
                 DecisionComment.deleted_at == None
@@ -1977,7 +2013,7 @@ def _build_supersedes_reason(source_decision):
     return f"Superseded by {display_id}"
 
 
-def _restore_superseded_target_status(relationship, actor=None):
+def _restore_superseded_target_status(relationship, actor=None, channel=None, client_ref=None):
     target_decision = relationship.target_decision
     if not target_decision or target_decision.deleted_at is not None:
         return
@@ -2000,17 +2036,26 @@ def _restore_superseded_target_status(relationship, actor=None):
     if restored_status not in ArchitectureDecision.VALID_STATUSES or restored_status == 'superseded':
         restored_status = 'accepted'
 
-    save_history(
+    import decision_lifecycle
+    decision_lifecycle.undo_supersede(
         target_decision,
-        f"Restored after removing superseding relationship from {relationship.source_decision.get_display_id() or f'ADR-{relationship.source_decision_id}'}",
-        actor
+        restored_status=restored_status,
+        superseding_decision=relationship.source_decision,
+        superseding_decision_id=relationship.source_decision_id,
+        actor=actor,
+        channel=channel,
+        client_ref=client_ref,
     )
-    target_decision.status = restored_status
-    if actor:
-        target_decision.updated_by_id = actor.id
 
 
-def sync_decision_relationships(decision, requested_relationships, actor=None):
+def sync_decision_relationships(decision, requested_relationships, actor=None, channel=None, client_ref=None):
+    """Make the decision's outgoing relationships the requested ones.
+
+    Adding a supersedes link marks the target superseded and removing the last
+    one restores its earlier status; both go through decision_lifecycle, which
+    writes the target's history entry. `channel` and `client_ref` are recorded
+    on those entries. Flushes nothing itself and never commits.
+    """
     normalized_requested = normalize_decision_relationships(
         requested_relationships,
         tenant_id=decision.tenant_id,
@@ -2035,7 +2080,7 @@ def sync_decision_relationships(decision, requested_relationships, actor=None):
             continue
 
         if existing_relationship.relationship_type == 'supersedes':
-            _restore_superseded_target_status(existing_relationship, actor)
+            _restore_superseded_target_status(existing_relationship, actor, channel, client_ref)
 
         existing_relationship.deleted_at = now
         existing_relationship.deleted_by_id = actor.id if actor else None
@@ -2066,10 +2111,15 @@ def sync_decision_relationships(decision, requested_relationships, actor=None):
 
             target_previous_status = target_decision.status
             if target_decision.status != 'superseded':
-                save_history(target_decision, _build_supersedes_reason(decision), actor)
-                target_decision.status = 'superseded'
-                if actor:
-                    target_decision.updated_by_id = actor.id
+                import decision_lifecycle
+                decision_lifecycle.mark_superseded(
+                    target_decision,
+                    superseding_decision=decision,
+                    reason=_build_supersedes_reason(decision),
+                    actor=actor,
+                    channel=channel,
+                    client_ref=client_ref,
+                )
 
         new_relationship = DecisionRelationship(
             tenant_id=decision.tenant_id,
@@ -2105,11 +2155,32 @@ class DecisionHistory(db.Model):
     change_reason = db.Column(db.String(500), nullable=True)
     changed_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
 
+    # The event (from 2.10.0; NULL on older rows, whose values are derived when
+    # read: see decision_lifecycle.describe_history). Written once, never updated.
+    event_type = db.Column(db.String(30), nullable=True)
+    previous_status = db.Column(db.String(50), nullable=True)
+    new_status = db.Column(db.String(50), nullable=True)
+    changed_fields = db.Column(db.Text, nullable=True)  # JSON list of field names
+    channel = db.Column(db.String(20), nullable=True)
+    # For AI clients: which credential acted, as kind ('api_key' or
+    # 'oauth_grant') and id. The name is looked up when read, because key
+    # names are personal data that erasure clears and this row never changes.
+    client_ref_kind = db.Column(db.String(20), nullable=True)
+    client_ref_id = db.Column(db.Integer, nullable=True)
+    # The other decision of a supersede or relationship change. No foreign
+    # key: the other decision may be erased while this history remains.
+    related_decision_id = db.Column(db.Integer, nullable=True)
+
     # Relationships
     changed_by = db.relationship('User', foreign_keys=[changed_by_id])
 
-    def to_dict(self):
-        return {
+    def to_dict(self, event=None):
+        """The entry, with its event fields (`event` from decision_lifecycle.describe_history;
+        without it, only what the row stores is given)."""
+        if event is None:
+            import decision_lifecycle
+            event = decision_lifecycle.stored_event_fields(self)
+        result = {
             'id': self.id,
             'decision_id': self.decision_id,
             'title': self.title,
@@ -2122,6 +2193,27 @@ class DecisionHistory(db.Model):
             'change_reason': self.change_reason,
             'changed_by': self.changed_by.to_dict() if self.changed_by else None,
         }
+        result.update(event)
+        return result
+
+
+class HistoryIsAppendOnly(RuntimeError):
+    """Raised when code tries to change or remove a decision history row through the ORM."""
+
+
+@sa_event.listens_for(DecisionHistory, 'before_update')
+def _refuse_history_update(mapper, connection, target):
+    raise HistoryIsAppendOnly(
+        f'Decision history is append-only: entry {target.id} cannot be changed')
+
+
+@sa_event.listens_for(DecisionHistory, 'before_delete')
+def _refuse_history_delete(mapper, connection, target):
+    # Bulk deletes (retention's permanent removal of a decision 30 days after
+    # it was deleted, and the erasure of an organisation) do not pass through
+    # mapper events and keep working.
+    raise HistoryIsAppendOnly(
+        f'Decision history is append-only: entry {target.id} cannot be deleted')
 
 
 class DecisionComment(db.Model):
@@ -2464,7 +2556,12 @@ class EmailVerification(db.Model):
 
 
 def save_history(decision, change_reason=None, changed_by=None):
-    """Save the current state of a decision to history before updating."""
+    """Save the current state of a decision to history, without event fields.
+
+    Kept for older callers and tests. Application code records history through
+    decision_lifecycle, which writes the event fields as well; a test fails if
+    any other file calls this.
+    """
     history_entry = DecisionHistory(
         decision_id=decision.id,
         title=decision.title,

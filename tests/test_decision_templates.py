@@ -628,9 +628,12 @@ class TestDecisionType:
         updated = member_client.put(f"/api/decisions/{created['id']}", json={'decision_type': 'Spending'})
 
         assert updated.status_code == 200 and updated.get_json()['decision_type'] == 'Spending'
-        # The earlier state is kept in the history, type included
+        # The earlier state is kept in the history, type included. Since 2.10.0
+        # the history also starts with the decision's `created` entry.
         history = updated.get_json()['history']
-        assert len(history) == 1 and history[0]['decision_type'] == 'Policy'
+        assert [item['event_type'] for item in history] == ['edited', 'created']
+        assert history[0]['decision_type'] == 'Policy'
+        assert history[0]['changed_fields'] == ['decision_type']
 
     @pytest.mark.parametrize('bad', ['Architecture', 'policy', 5, ['Policy'], 'x' * 300])
     def test_type_outside_the_tenant_template_is_rejected(self, member_client, acme, bad):

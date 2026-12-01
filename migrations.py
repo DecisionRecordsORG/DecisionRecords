@@ -221,6 +221,11 @@ MIGRATIONS = [
         "description": "Encrypt SSO client secrets at rest; add users.name_edited_at",
         "migrate": lambda db: migrate_2_9_0(db)
     },
+    {
+        "version": "2.10.0",
+        "description": "Decision history event fields, idempotency keys and decision governance settings",
+        "migrate": lambda db: migrate_2_10_0(db)
+    },
 ]
 
 
@@ -826,6 +831,78 @@ def migrate_2_9_0(db):
         changes += 1
 
     return changes
+
+
+DECISION_INTEGRITY_COLUMNS = (
+    ('decision_history', 'event_type', 'VARCHAR(30)'),
+    ('decision_history', 'previous_status', 'VARCHAR(50)'),
+    ('decision_history', 'new_status', 'VARCHAR(50)'),
+    ('decision_history', 'changed_fields', 'TEXT'),
+    ('decision_history', 'channel', 'VARCHAR(20)'),
+    ('decision_history', 'client_ref_kind', 'VARCHAR(20)'),
+    ('decision_history', 'client_ref_id', 'INTEGER'),
+    ('decision_history', 'related_decision_id', 'INTEGER'),
+    ('architecture_decisions', 'idempotency_key', 'VARCHAR(200)'),
+    ('architecture_decisions', 'idempotency_key_at', 'TIMESTAMP'),
+    ('tenant_settings', 'status_change_authority', 'VARCHAR(30)'),
+    ('tenant_settings', 'status_change_note_required', 'BOOLEAN'),
+    ('tenant_settings', 'accepted_text_policy', 'VARCHAR(20)'),
+    ('retention_erasures', 'status_at_deletion', 'VARCHAR(50)'),
+    ('retention_erasures', 'deleted_by_id', 'INTEGER'),
+)
+
+IDEMPOTENCY_KEY_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_architecture_decisions_tenant_idempotency_key "
+    "ON architecture_decisions (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
+)
+
+
+def migrate_2_10_0(db):
+    """Migration for v2.10.0 - decision integrity (decision_lifecycle.py).
+
+    1. Nullable columns, added without a database default so that no existing
+       row is written: the event fields of decision_history, the idempotency key
+       of architecture_decisions and when it was given, the three governance
+       settings of tenant_settings (NULL reads as the default: 'members', off,
+       'editable'), and the status at deletion and who deleted it on
+       retention_erasures.
+    2. A partial unique index on (tenant_id, idempotency_key) where a key is
+       set, created with CREATE INDEX IF NOT EXISTS. The same statement runs on
+       SQLite and PostgreSQL.
+
+    History rows written before this version keep NULL event fields; readers
+    derive them. A second run finds every column and the index in place.
+    """
+    changes = 0
+    for table_name, column_name, column_type in DECISION_INTEGRITY_COLUMNS:
+        if not table_exists(db, table_name):
+            continue
+        if add_column(db, table_name, column_name, column_type):
+            changes += 1
+
+    if table_exists(db, 'architecture_decisions'):
+        index_existed = index_exists(db, 'uq_architecture_decisions_tenant_idempotency_key')
+        with db.engine.connect() as conn:
+            conn.execute(db.text(IDEMPOTENCY_KEY_INDEX_SQL))
+            conn.commit()
+        if not index_existed:
+            changes += 1
+
+    return changes
+
+
+def index_exists(db, index_name):
+    """Whether an index of this name exists (SQLite and PostgreSQL)."""
+    with db.engine.connect() as conn:
+        if get_db_type(db) == 'sqlite':
+            result = conn.execute(db.text(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name=:name"
+            ), {"name": index_name})
+        else:  # PostgreSQL
+            result = conn.execute(db.text(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = :name"
+            ), {"name": index_name})
+        return result.fetchone() is not None
 
 
 # =============================================================================
