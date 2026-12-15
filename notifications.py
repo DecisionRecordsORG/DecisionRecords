@@ -874,22 +874,22 @@ def build_welcome_email(*, first_name, organisation_name, organisation_url, new_
     if is_first_member:
         steps = [
             ("Record your first decision", new_decision_url,
-             "Describe the situation, what was decided and what follows from it. "
+             "Say what the situation was, what was decided and what follows from it. "
              "Save it as proposed until it is agreed."),
             ("Invite colleagues", login_url,
-             f"Send them this sign-in page. People with an address at your organisation's domain "
-             f"can join from there, and Settings shows anyone waiting for your approval."),
+             "Send them your sign-in page. Anyone with an address at your organisation's domain "
+             "can join from there. People waiting for your approval are listed in Settings."),
         ]
         if integrations:
             names = list(integrations)
             joined = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' or ' + names[-1]
             steps.append((f"Connect {joined}", settings_url,
-                          "so people can record and find decisions where they already work. "
-                          "You will find this in Settings."))
+                          "People can then record and find decisions where they already work. "
+                          "This is in Settings."))
         count = {2: 'Two', 3: 'Three'}.get(len(steps), str(len(steps)))
-        intro = (f"{app_name} keeps your team's decisions in one place: what was decided, "
-                 f"why, and what follows from it.")
-        setup_line = f"Your organisation, {organisation_name}, is ready. {count} things to do next:"
+        intro = (f"{organisation_name} is set up in {app_name}. From now on, this is where it "
+                 f"keeps its decisions and the reasons behind them.")
+        setup_line = f"{count} things to do next:"
 
         html_steps = ''.join(
             f'<li style="margin-bottom: 12px;"><strong>{_link(url, title) if url else _h(title)}</strong><br>'
@@ -921,16 +921,16 @@ def build_welcome_email(*, first_name, organisation_name, organisation_url, new_
 """
         return subject, html_content, text_content
 
-    intro = (f"You are now a member of {organisation_name} in {app_name}, where your team keeps "
-             f"its decisions: what was decided, why, and what follows from it.")
-    how_to = ("To record a decision, choose New Decision on your organisation's page, describe the "
-              "situation, what was decided and what follows from it, and save it as proposed until it is agreed.")
+    intro = (f"You are now a member of {organisation_name} in {app_name}. This is where "
+             f"{organisation_name} keeps its decisions and the reasons behind them.")
+    how_to = ("To record one, choose New Decision. Say what the situation was, what was decided "
+              "and what follows from it, and save it as proposed until it is agreed.")
 
     html_content = f"""{_BODY_OPEN}
             <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}</h2>
             <p>{_h(greeting)}</p>
             <p>{_h(intro)}</p>
-            <p>Your organisation's decisions: {_link(organisation_url)}</p>
+            <p>{_link(organisation_url, "See your organisation's decisions")}</p>
             <p>{_h(how_to)} You can also start one here: {_link(new_decision_url)}</p>
             {f'<p style="color: #666; font-size: 14px;">{_h(help_text)}</p>' if help_text else ''}{_BODY_CLOSE}"""
 

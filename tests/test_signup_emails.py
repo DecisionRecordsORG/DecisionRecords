@@ -184,8 +184,8 @@ class TestWelcomeEmailContent:
         subject, html, text = self.welcome()
 
         assert subject == 'Welcome to Decision Records'
-        assert 'keeps your team\'s decisions in one place' in text
-        assert 'Your organisation, Acme, is ready. Three things to do next:' in text
+        assert 'Acme is set up in Decision Records. From now on, this is where it keeps its decisions' in text
+        assert 'Three things to do next:' in text
         assert f'1. Record your first decision: {BASE}/acme.test/decision/new' in text
         assert f'2. Invite colleagues: {BASE}/acme.test/login' in text
         assert ('3. Connect Slack, Microsoft Teams or an AI assistant through MCP: '
@@ -210,7 +210,7 @@ class TestWelcomeEmailContent:
         assert subject == 'Welcome to Decision Records'
         assert 'You are now a member of Acme in Decision Records' in text
         assert f"Your organisation's decisions: {BASE}/acme.test" in text
-        assert 'To record a decision, choose New Decision' in text
+        assert 'To record one, choose New Decision' in text
         assert 'Invite colleagues' not in text and 'things to do next' not in text
         assert 'help@decisions.example' in text
         assert f'href="{BASE}/acme.test"' in html
@@ -247,7 +247,7 @@ class TestWelcomeIsSentOnce:
         mail = outbox.sent[0]
         assert mail['to'] == 'founder@acme.test'
         assert 'Hello Pat,' in mail['text']
-        assert 'Your organisation, Acme Ltd, is ready.' in mail['text']
+        assert 'Acme Ltd is set up in Decision Records.' in mail['text']
         assert f'{BASE}/acme.test/decision/new' in mail['text']
         assert stamp_of(user.id) is not None
 
