@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-15-duplicate-window-test"
+title = "Duplicate-window test margin; ee pointer for the hero screenshot scripts"
+summary = "A test of the 60-second duplicate guard created a decision 59 seconds in the past and failed the deploy pre-flight twice on a slow runner, because the test itself took more than a second. It now uses 30 and 90 seconds. The ee pointer advances to the scripts that build and capture the website's hero screenshots and to the current website commit. No application behaviour changes."
+change_type = "bugfix"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
