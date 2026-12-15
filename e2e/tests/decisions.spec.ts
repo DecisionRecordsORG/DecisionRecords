@@ -263,7 +263,8 @@ test.describe('Decision List - Space Filter', () => {
     await page.waitForTimeout(3000);
 
     // The space filter should be visible if we have >1 spaces
-    const spaceFilter = page.locator('.space-filter, mat-form-field:has(mat-label:has-text("Filter by Space"))');
+    // A menu button in the list's toolbar ("Space: All")
+    const spaceFilter = page.locator('[data-testid="space-filter"]');
 
     if (await spaceFilter.isVisible({ timeout: 5000 }).catch(() => false)) {
       await expect(spaceFilter).toBeVisible();
@@ -286,7 +287,7 @@ test.describe('Decision List - Space Filter', () => {
     // Wait for spaces to load
     await page.waitForTimeout(2000);
 
-    const spaceFilter = page.locator('.space-filter mat-select, mat-form-field:has(mat-label:has-text("Filter by Space")) mat-select').first();
+    const spaceFilter = page.locator('[data-testid="space-filter"]');
 
     if (!(await spaceFilter.isVisible({ timeout: 5000 }).catch(() => false))) {
       test.skip(true, 'Space filter not visible');
@@ -297,11 +298,9 @@ test.describe('Decision List - Space Filter', () => {
     await dismissOverlays(page);
     await page.waitForTimeout(500);
 
-    // Use force: true to bypass mat-label overlay interception
-    await spaceFilter.click({ force: true });
-    await page.waitForTimeout(1000);
+    await spaceFilter.click();
 
-    const allSpacesOption = page.locator('mat-option:has-text("All Spaces")');
+    const allSpacesOption = page.getByRole('menuitemradio', { name: 'All Spaces' });
     await expect(allSpacesOption).toBeVisible({ timeout: 5000 });
 
     await page.keyboard.press('Escape');

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Decision list: the organisation's name and one toolbar
+
+- The decision list's title is the organisation's name (its domain when it has none), on one line with "New Decision"; the "Decision Records / Track and manage your decision records" heading is gone
+- Search and filters are one toolbar directly above the list instead of a three-row card: the search, the statuses as one segmented control (All, Proposed, Accepted, Archived, Superseded), "My decisions", the type as a menu button showing the chosen type, the number of decisions shown and "Clear filters" whenever anything narrows the list. At 1440x900 the first decisions start about 260 px higher. Below 1200 px wide the toolbar takes two rows; on a phone, the search and a "Filters" button with the number of active filters, which opens the filters below it. Controls are 44 px high on touch screens. "/" moves to the search and Escape clears it
+- When no decision matches, the page says so for every filter (before, "My decisions" or a type with no match showed "No decisions yet" and offered to create the first decision), and repeats the search
+- The space filter is now a menu button too. It still matches nothing, as before: the decision list's API does not return spaces yet (see `docs/TODO.md`)
+
 ### Sign-up emails
 
 - A welcome email, sent once to each person at their first sign-in to the web app (with a password, a passkey, a set-up link, organisation single sign-on, or Google, Microsoft, Slack or Microsoft Teams sign-in on the web; the Teams tab and the bots start no web session). It goes only to an address someone has proven: a verified address, one that came through a set-up link, or one an identity provider vouches for. With email verification switched off, an account made from a typed address gets none. Accounts created before the upgrade, or more than 30 days before their first sign-in, get none. The first member of a new organisation reads what the product is and its next steps: record the first decision, invite colleagues and, in the Enterprise Edition, connect Slack, Microsoft Teams or (when the installation's MCP server is on) an AI assistant. Anyone joining an existing organisation reads its name, a link to it and how to record a decision. Accounts created by the Teams bot get it at their first web sign-in, not before. It goes out through the system email settings, is not covered by the profile's "Email notifications" switch, names the Contact Form Email address for questions, and is sent after the sign-in response, so it never delays or breaks a sign-in. Without system email nothing is sent and it stays due until the account is 30 days old

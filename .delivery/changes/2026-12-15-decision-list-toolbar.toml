@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-15-decision-list-toolbar"
+title = "Decision list: the organisation's name as the title and one toolbar for search and filters"
+summary = "Shared core, frontend only (decision-list.component.ts). The heading 'Decision Records / Track and manage your decision records' becomes the organisation's name (tenant_info.name from /api/user/me, the domain when there is none) on one line with New Decision. The filter card (search on one row, status chips and My Decisions on a second, a divider and the type select on a third: about 250 px at 1440x900) becomes one 36 px toolbar directly above the list: search, the statuses as a Material button-toggle segmented control (radiogroup, arrow keys) with a status-coloured dot, My decisions as a toggle, the type (and, with more than one space, the space) as menu buttons that show the chosen value and are tinted while active, the count as quiet text and Clear filters while anything narrows the list. Below 1200 px it is two rows; below 600 px search and a Filters button with the number of active filters, which opens the filters below it (statuses scroll sideways, nothing is cropped at 360 px). 44 px controls on touch pointers. '/' focuses the search, Escape clears it. Behaviour changes: the no-results state now follows any active filter (before, My Decisions or a type with no match showed 'No decisions yet' and 'Create Your First Decision'), and echoes the search. The space menu keeps its old behaviour: GET /api/decisions returns no spaces, so a chosen space still matches nothing (docs/TODO.md). At 1440x900 the first card starts at 200 px instead of 463 px: all eight demo cards (three rows) are visible instead of one row. Unit specs in decision-list.component.spec.ts; browser test e2e/tests/decision-list-toolbar.spec.ts; decisions.spec.ts and decision-templates.spec.ts follow the new selectors. The website's hero screenshots are retaken in a held website pull request."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "candidate"
