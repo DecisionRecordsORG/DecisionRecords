@@ -158,6 +158,12 @@ def start_user_session(user, is_admin=False):
     session['user_id'] = user.id
     set_session_expiry(is_admin=bool(is_admin))
 
+    # Being the one place a web session starts, this is where the welcome
+    # email is sent from, once per person, after their first sign-in. It is
+    # sent after the response and never raises.
+    from signup_emails import welcome_on_sign_in
+    welcome_on_sign_in(user)
+
 
 def complete_setup_and_login(user):
     """
@@ -402,6 +408,8 @@ def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, la
         elif name and user.name != name:
             user.set_name(full_name=name)
         db.session.commit()
+        # The same object may be returned again in one session: not new now
+        user.created_by_sign_in = False
     else:
         # Create new user
         # First user for a domain becomes admin
@@ -422,6 +430,9 @@ def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, la
             user.set_name(full_name=name)
         db.session.add(user)
         db.session.commit()
+        # Read by callers that tell the operator about new accounts
+        # (signup_emails.account_created) once the organisation is settled
+        user.created_by_sign_in = True
 
     return user
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Sign-up emails
+
+- A welcome email, sent once to each person after their first sign-in to the web app, whichever way they sign in (password, passkey, a set-up link, organisation single sign-on, Google, Microsoft, Slack or Microsoft Teams). The first member of a new organisation reads what the product is and its next steps: record the first decision, invite colleagues and, in the Enterprise Edition, connect Slack, Microsoft Teams or (when the installation's MCP server is on) an AI assistant. Anyone joining an existing organisation reads its name, a link to it and how to record a decision. Accounts created by the Teams bot get it at their first web sign-in, not before. It goes out through the system email settings, is not covered by the profile's "Email notifications" switch, names the Contact Form Email address for questions, and is sent after the sign-in response, so it never delays or breaks a sign-in. Without system email nothing is sent and it stays due
+- An email to the super admin notification address for each new account, in every channel that creates one (sign-up with or without email verification, an access request approved by an administrator or automatically, organisation single sign-on, Google, Microsoft, Slack and Microsoft Teams sign-in, a passkey registration, the Teams bot and the Community set-up wizard). The subject says whether it is a new organisation; the body gives the name, email address, organisation, how they arrived, the number of members and the time. On by default; the super admin switches it off with "Email me when someone signs up" under Email Configuration, or through `GET/PUT /api/system/signup-notifications`
+- Startup migration `2.11.0`: adds `users.welcome_email_sent_at` and stamps every account that exists when it runs, so nobody who already has an account is sent a welcome. Safe to run twice
+
 ### Decision integrity
 
 One change across every channel (the web app, the Teams tab and bot, Slack, the MCP server and the AI REST API): one set of rules for creating decisions and changing their status, a complete history trail, three organisation settings, and the web pages that show them. `docs/decision-lifecycle.md` describes the rules; the organisation settings keep today's behaviour until an admin changes them.

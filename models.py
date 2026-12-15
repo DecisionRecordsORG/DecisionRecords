@@ -123,6 +123,9 @@ class SystemConfig(db.Model):
     # Default configuration keys
     KEY_EMAIL_VERIFICATION_REQUIRED = 'email_verification_required'
     KEY_SUPER_ADMIN_EMAIL = 'super_admin_notification_email'
+    # Email the super admin notification address when an account is created
+    KEY_SIGNUP_NOTIFICATIONS_ENABLED = 'signup_notifications_enabled'
+    DEFAULT_SIGNUP_NOTIFICATIONS_ENABLED = True
     KEY_SUPPORT_EMAIL = 'support_email'  # Email address for contact form submissions
     KEY_SUPPORT_URL = 'support_url'  # Address of the help link's support page, or "none" to hide the link
     KEY_ADMIN_SESSION_TIMEOUT_HOURS = 'admin_session_timeout_hours'
@@ -1118,6 +1121,10 @@ class User(db.Model):
     has_seen_admin_onboarding = db.Column(db.Boolean, default=False)  # Track if admin has seen the onboarding modal
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     last_login = db.Column(db.DateTime, nullable=True)
+    # When the welcome email went out (or, for accounts that existed before
+    # version 2.11.0, when the migration marked them as not needing one).
+    # NULL means it is still due on the next web sign-in: see signup_emails.py.
+    welcome_email_sent_at = db.Column(db.DateTime, nullable=True)
 
     # GDPR deletion fields
     deletion_requested_at = db.Column(db.DateTime, nullable=True)  # When user requested deletion

@@ -21,6 +21,7 @@ import decision_lifecycle
 from models import SlackWorkspace, SlackUserMapping, TeamsWorkspace, TeamsUserMapping, TeamsConversationReference, AIApiKey, AIInteractionLog, LLMProvider, AIChannel, AIAction
 # EE:END - EE Model Imports
 from datetime import datetime, timedelta, timezone
+import signup_emails
 from auth import login_required, admin_required, get_current_user, set_session_expiry, start_user_session, complete_setup_and_login, mark_social_sign_in, get_or_create_user, get_oidc_config, extract_domain_from_email, is_master_account, authenticate_master, master_required, steward_or_admin_required, get_current_tenant, get_current_membership
 from governance import log_admin_action
 from data_export import build_personal_data_export
@@ -1727,6 +1728,8 @@ def sso_callback():
 
         # Get or create user
         user = get_or_create_user(email, name, subject, sso_config.domain)
+        if getattr(user, 'created_by_sign_in', False):
+            signup_emails.account_created(user, 'sso')
 
         # Log successful SSO login
         log_login_attempt(
@@ -2095,6 +2098,8 @@ def slack_oidc_callback():
             logger.info(f"Created TenantMembership for Slack OIDC user {email} in tenant {domain} with role {role.value}")
 
         db.session.commit()
+        if getattr(user, 'created_by_sign_in', False):
+            signup_emails.account_created(user, 'slack')
 
         # Accounts with no local credential rely on Slack OIDC; others keep their auth_type
         if mark_social_sign_in(user):
@@ -2437,6 +2442,8 @@ def google_oauth_callback():
             logger.info(f"Created TenantMembership for Google OAuth user {email} in tenant {domain} with role {role.value}")
 
         db.session.commit()
+        if getattr(user, 'created_by_sign_in', False):
+            signup_emails.account_created(user, 'google')
 
         # Accounts with no local credential rely on Google OAuth; others keep their auth_type
         if mark_social_sign_in(user):
@@ -2689,7 +2696,8 @@ def microsoft_oauth_callback():
         # first person of a new organisation administers it
         try:
             user, tenant, _ = microsoft_identity.sign_in(
-                identity, user_limit_refusal=user_limit_refusal, new_account_auth_type=None)
+                identity, user_limit_refusal=user_limit_refusal, new_account_auth_type=None,
+                channel='microsoft')
         except microsoft_identity.SignInRefused as refusal:
             logger.warning(f"Microsoft OAuth sign-in refused: {refusal.code}")
             if refusal.code == 'user_limit':
@@ -7220,6 +7228,7 @@ def api_direct_signup():
         db.session.add(auth_config)
 
     db.session.commit()
+    signup_emails.account_created(user, 'direct_signup')
 
     # Determine redirect and auth handling based on auth preference
     if auth_preference == 'passkey':
@@ -7376,6 +7385,8 @@ def api_verify_email(token):
                 user.name = verification.name
 
         db.session.commit()
+        if is_new_user:
+            signup_emails.account_created(user, 'email_signup')
 
         # Generate SetupToken for user to set up credentials
         setup_token = SetupToken.create_for_user(user)
@@ -7588,6 +7599,7 @@ def api_submit_access_request():
 
         if email_sent:
             app.logger.info(f"Auto-approved user {email} for tenant {domain}, setup email sent")
+            signup_emails.account_created(new_user, 'access_request_auto')
             return jsonify({
                 'auto_approved': True,
                 'email': email,
@@ -8097,6 +8109,7 @@ def api_approve_access_request(request_id):
     setup_url = f"{request.host_url.rstrip('/')}/{access_request.domain}/setup?token={setup_token_str}"
 
     db.session.commit()
+    signup_emails.account_created(new_user, 'access_request')
 
     # Tell the requester: the sign-in page said they would hear by email. The
     # approval stands whether or not the email goes out; the administrator is
@@ -9449,6 +9462,7 @@ def api_setup_initialize():
         db.session.add(membership)
 
         db.session.commit()
+        signup_emails.account_created(user, 'setup_wizard')
 
         app.logger.info(f"Setup wizard completed. Tenant: {domain}, Admin: {admin_email}")
 
@@ -9497,6 +9511,34 @@ def api_set_super_admin_email():
     return jsonify({
         'email': email,
         'message': 'Super admin notification email updated'
+    })
+
+
+@app.route('/api/system/signup-notifications', methods=['GET'])
+@master_required
+def api_get_signup_notifications():
+    """Whether the super admin notification address is emailed when an account is created."""
+    return jsonify({'enabled': signup_emails.signup_notifications_enabled()})
+
+
+@app.route('/api/system/signup-notifications', methods=['PUT'])
+@master_required
+def api_set_signup_notifications():
+    """Switch the sign-up notification emails on or off."""
+    data = request.get_json(silent=True) or {}
+    enabled = data.get('enabled')
+    if not isinstance(enabled, bool):
+        return jsonify({'error': 'enabled must be true or false'}), 400
+
+    SystemConfig.set(
+        SystemConfig.KEY_SIGNUP_NOTIFICATIONS_ENABLED,
+        'true' if enabled else 'false',
+        'Email the super admin notification address when someone signs up'
+    )
+
+    return jsonify({
+        'enabled': enabled,
+        'message': 'Sign-up notifications switched on' if enabled else 'Sign-up notifications switched off'
     })
 
 

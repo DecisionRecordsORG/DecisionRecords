@@ -79,6 +79,17 @@ Email can be configured via environment variables or through the Admin UI.
 
 Additional email settings (server, port, from address) are configured in the Admin UI under Settings > Email.
 
+#### Emails around sign-up
+
+Two emails go out through the system email settings (the super admin's Email Configuration page). Neither is sent while no enabled system email configuration exists.
+
+| Email | Sent to | When | Turned off by |
+|-------|---------|------|---------------|
+| Welcome | The person | Once, after their first sign-in to the web app (any sign-in method). An account created by the Teams bot gets it at its first web sign-in. The first member of a new organisation reads the next steps; anyone joining an existing organisation reads how to find it and record a decision. Questions go to the Contact Form Email address | Nothing: it is a one-off account email, like verification mail, and the profile's "Email notifications" switch does not cover it |
+| New account | The super admin notification address | Each time an account is created, in any channel: name, email address, organisation, how they arrived, whether the organisation is new, the number of members and the time | "Email me when someone signs up" on the Email Configuration page (on by default), or `PUT /api/system/signup-notifications` with `{"enabled": false}` |
+
+Whether the welcome is still due is kept in `users.welcome_email_sent_at`. Startup migration `2.11.0` stamps every account that exists when it runs, so upgrading sends no welcome to anyone. While system email is not configured, accounts stay unstamped and receive the welcome at their next sign-in once it is. A send that fails is tried again at the next sign-in. Both emails are sent after the response, so a slow or failing mail server never delays or breaks a sign-in or sign-up.
+
 ### Security Settings
 
 | Variable | Default | Description |

@@ -235,6 +235,7 @@ def verify_registration(credential_json, device_name=None, proven_user_ids=()):
             expected_origin=get_rp_origin(),
         )
 
+        created = user is None
         if not user:
             # New account (allowed by new_account_registration_refusal above).
             # Check if this is the first user for the domain (make them admin)
@@ -263,6 +264,9 @@ def verify_registration(credential_json, device_name=None, proven_user_ids=()):
 
         user.last_login = datetime.now(timezone.utc)
         db.session.commit()
+        if created:
+            from signup_emails import account_created
+            account_created(user, 'passkey')
 
         return user, None
 

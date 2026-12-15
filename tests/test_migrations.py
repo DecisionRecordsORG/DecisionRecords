@@ -4,6 +4,7 @@ Regression tests for startup schema migrations.
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from models import AuthConfig, TenantSettings, db
@@ -1040,4 +1041,109 @@ def test_withdrawn_column_migration_does_nothing_without_the_table() -> None:
 
     with patch("migrations.table_exists", return_value=False), patch("migrations.add_column") as add_column:
         assert migrate_2_8_0(MagicMock()) == 0
+    add_column.assert_not_called()
+
+
+# ==================== users.welcome_email_sent_at (2.11.0) ====================
+
+def _insert_raw_user(email: str) -> None:
+    """An account as an older version wrote it: no welcome_email_sent_at column."""
+    with db.engine.connect() as conn:
+        conn.execute(db.text(
+            "INSERT INTO users (email, sso_domain, auth_type, is_admin, email_verified, created_at) "
+            "VALUES (:email, :domain, 'local', :false, :true, :now)"
+        ), {"email": email, "domain": email.split("@")[1], "false": False, "true": True,
+            "now": datetime(2026, 11, 1, 9, 0, 0)})
+        conn.commit()
+
+
+def _drop_welcome_column() -> None:
+    db.session.remove()
+    with db.engine.connect() as conn:
+        conn.execute(db.text("ALTER TABLE users DROP COLUMN welcome_email_sent_at"))
+        conn.commit()
+
+
+def test_startup_adds_the_welcome_column_and_marks_existing_accounts(tmp_path: Path) -> None:
+    from migrations import column_exists, run_migrations
+    from models import User
+
+    db_path = tmp_path / "welcome.db"
+    app_module, test_app = load_test_app(
+        secret_key="migration-welcome-column", database_url=f"sqlite:///{db_path}"
+    )
+
+    with test_app.app_context():
+        app_module._db_initialized = False
+        app_module.init_database()
+        assert column_exists(db, "users", "welcome_email_sent_at")
+
+        # As 2.10.0 left it: accounts, no column, and 2.11.0 not recorded
+        _drop_welcome_column()
+        with db.engine.connect() as conn:
+            conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.11.0'"))
+            conn.commit()
+        _insert_raw_user("old-one@legacy.test")
+        _insert_raw_user("old-two@legacy.test")
+
+        app_module._db_initialized = False
+        app_module.init_database()
+
+        assert column_exists(db, "users", "welcome_email_sent_at")
+        db.session.expire_all()
+        assert all(user.welcome_email_sent_at is not None for user in User.query.all())
+        versions = {row[0] for row in db.session.execute(db.text("SELECT version FROM schema_migrations"))}
+        assert "2.11.0" in versions
+        assert run_migrations(db) == 0
+
+        # An account created afterwards is due its welcome
+        newcomer = User(email="new@legacy.test", sso_domain="legacy.test", auth_type="local")
+        db.session.add(newcomer)
+        db.session.commit()
+        assert newcomer.welcome_email_sent_at is None
+        # A later start does not run the migration again
+        app_module._db_initialized = False
+        app_module.init_database()
+        db.session.expire_all()
+        assert db.session.get(User, newcomer.id).welcome_email_sent_at is None
+
+        db.session.remove()
+        db.drop_all()
+        app_module._db_initialized = False
+
+
+def test_welcome_column_migration_on_the_fixture_database(app) -> None:
+    """On the fixture database (PostgreSQL in CI): add the column, stamp, and nobody is welcomed."""
+    from unittest.mock import patch
+    from migrations import column_exists, migrate_2_11_0
+    from models import EmailConfig, User
+    import signup_emails
+
+    assert column_exists(db, "users", "welcome_email_sent_at")
+    _drop_welcome_column()
+    assert not column_exists(db, "users", "welcome_email_sent_at")
+    _insert_raw_user("existing@fixture.test")
+
+    assert migrate_2_11_0(db) == 2  # the column, and one account stamped
+    assert column_exists(db, "users", "welcome_email_sent_at")
+    assert migrate_2_11_0(db) == 0
+
+    existing = User.query.filter_by(email="existing@fixture.test").one()
+    assert existing.welcome_email_sent_at is not None
+
+    db.session.add(EmailConfig(domain="system", smtp_server="smtp.example.test", smtp_port=587,
+                               smtp_username="mailer", smtp_password="secret",
+                               from_email="noreply@example.test", enabled=True))
+    db.session.commit()
+    with patch("notifications.send_email", return_value=True) as send:
+        assert signup_emails.send_welcome_if_due(existing.id, "https://app.example.test") is False
+    send.assert_not_called()
+
+
+def test_welcome_column_migration_does_nothing_without_the_users_table() -> None:
+    from unittest.mock import MagicMock, patch
+    from migrations import migrate_2_11_0
+
+    with patch("migrations.table_exists", return_value=False), patch("migrations.add_column") as add_column:
+        assert migrate_2_11_0(MagicMock()) == 0
     add_column.assert_not_called()

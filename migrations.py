@@ -226,6 +226,11 @@ MIGRATIONS = [
         "description": "Decision history event fields, idempotency keys and decision governance settings",
         "migrate": lambda db: migrate_2_10_0(db)
     },
+    {
+        "version": "2.11.0",
+        "description": "Add users.welcome_email_sent_at and mark existing accounts as welcomed",
+        "migrate": lambda db: migrate_2_11_0(db)
+    },
 ]
 
 
@@ -887,6 +892,40 @@ def migrate_2_10_0(db):
             conn.commit()
         if not index_existed:
             changes += 1
+
+    return changes
+
+
+def migrate_2_11_0(db):
+    """Migration for v2.11.0 - the welcome email (signup_emails.py).
+
+    1. users.welcome_email_sent_at, a nullable timestamp, is added without a
+       database default.
+    2. Every account that exists when the migration runs is stamped with the
+       time of the migration, so nobody who already has an account is sent a
+       welcome. Accounts created afterwards keep NULL until their first web
+       sign-in sends it.
+
+    The stamp only touches rows that are still NULL, so a second run changes
+    nothing that the first run stamped. The migration is recorded after its
+    first run and is not run again.
+    """
+    if not table_exists(db, 'users'):
+        return 0
+
+    changes = 0
+    if add_column(db, 'users', 'welcome_email_sent_at', 'TIMESTAMP'):
+        changes += 1
+
+    with db.engine.connect() as conn:
+        result = conn.execute(
+            db.text("UPDATE users SET welcome_email_sent_at = :now WHERE welcome_email_sent_at IS NULL"),
+            {"now": datetime.now(timezone.utc).replace(tzinfo=None)}
+        )
+        conn.commit()
+        if result.rowcount:
+            logger.info(f"Marked {result.rowcount} existing account(s) as not needing a welcome email")
+            changes += result.rowcount
 
     return changes
 
