@@ -7,6 +7,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# Seconds an SMTP connection may wait on the server for any one operation
+SMTP_TIMEOUT_SECONDS = 15
+
 # Tag-shaped text only: an element tag (`<a href=...>`, `</p>`, `<br/>`), a
 # comment, a declaration (`<!DOCTYPE ...>`) or a processing instruction. A '<'
 # that does not start one, as in 'x < 5 and y > 3', is ordinary text and stays.
@@ -85,16 +88,23 @@ def send_email(email_config, to_email, subject, html_content, text_content=None)
         # Add HTML version
         msg.attach(MIMEText(html_content, 'html'))
 
-        # Connect and send
+        # Connect and send. The timeout bounds every socket operation, so a
+        # stalled mail server cannot hold a worker thread indefinitely.
         if email_config.use_tls:
-            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port)
+            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
             server.starttls()
         else:
-            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port)
+            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
 
         server.login(smtp_username, smtp_password)
         server.sendmail(email_config.from_email, to_email, msg.as_string())
-        server.quit()
+
+        # The server accepted the message. Closing the connection can still
+        # fail; that does not unsend it, so it is reported as sent.
+        try:
+            server.quit()
+        except Exception as e:
+            logger.warning(f"Email to {to_email} was sent, but closing the SMTP connection failed: {type(e).__name__}")
 
         logger.info(f"Email sent successfully to {to_email}")
         return True

@@ -7205,7 +7205,9 @@ def api_direct_signup():
         sso_domain=domain,
         auth_type='webauthn' if auth_preference == 'passkey' else 'local',
         is_admin=True,  # First user becomes admin
-        email_verified=True  # Mark as verified since verification is disabled
+        email_verified=True,  # Mark as verified since verification is disabled
+        # Nobody proved the typed address: never send it a welcome email
+        welcome_email_sent_at=datetime.now(timezone.utc)
     )
     # Set name using helper method for first_name/last_name handling
     user.set_name(first_name=first_name, last_name=last_name)

@@ -15,7 +15,7 @@ routes close them.
 import ast
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -105,11 +105,13 @@ def make_tenant(domain='acme.test', name=None):
 
 
 def make_user(email, *, role=GlobalRole.USER, first_name='Pat', last_name='Example',
-              welcomed=False, membership=True, tenant_name=None):
+              welcomed=False, membership=True, tenant_name=None, email_verified=True, created_at=None):
     domain = email.split('@')[1]
     tenant = make_tenant(domain, tenant_name)
-    user = User(email=email, sso_domain=domain, auth_type='local', email_verified=True,
+    user = User(email=email, sso_domain=domain, auth_type='local', email_verified=email_verified,
                 is_admin=role != GlobalRole.USER)
+    if created_at is not None:
+        user.created_at = created_at
     user.set_name(first_name=first_name, last_name=last_name)
     user.set_password(PASSWORD)
     if welcomed:
@@ -120,6 +122,28 @@ def make_user(email, *, role=GlobalRole.USER, first_name='Pat', last_name='Examp
         db.session.add(TenantMembership(user_id=user.id, tenant_id=tenant.id, global_role=role))
     db.session.commit()
     return user
+
+
+def record_welcome_migration(applied_at=None):
+    """What startup leaves on the fixture database: migration 2.11.0 recorded."""
+    from migrations import ensure_migrations_table
+    ensure_migrations_table(db)
+    db.session.remove()
+    with db.engine.connect() as conn:
+        conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.11.0'"))
+        if applied_at is None:
+            conn.execute(db.text("INSERT INTO schema_migrations (version, description) VALUES ('2.11.0', 'test')"))
+        else:
+            conn.execute(db.text("INSERT INTO schema_migrations (version, description, applied_at) "
+                                 "VALUES ('2.11.0', 'test', :at)"), {'at': applied_at})
+        conn.commit()
+
+
+@pytest.fixture
+def migrated(app):
+    """The conftest app (tables only) with migration 2.11.0 recorded a minute ago."""
+    record_welcome_migration(datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1))
+    return app
 
 
 def stamp_of(user_id):
@@ -212,7 +236,7 @@ class TestWelcomeEmailContent:
 
 class TestWelcomeIsSentOnce:
 
-    def test_first_member_gets_the_administrator_variant_once(self, app, outbox):
+    def test_first_member_gets_the_administrator_variant_once(self, migrated, outbox):
         configure_email()
         user = make_user('founder@acme.test', role=GlobalRole.PROVISIONAL_ADMIN, tenant_name='Acme Ltd')
 
@@ -227,7 +251,7 @@ class TestWelcomeIsSentOnce:
         assert f'{BASE}/acme.test/decision/new' in mail['text']
         assert stamp_of(user.id) is not None
 
-    def test_a_later_member_gets_the_member_variant(self, app, outbox):
+    def test_a_later_member_gets_the_member_variant(self, migrated, outbox):
         configure_email()
         make_user('founder@acme.test', role=GlobalRole.ADMIN, welcomed=True, tenant_name='Acme Ltd')
         newcomer = make_user('newcomer@acme.test', first_name='Sam')
@@ -239,7 +263,7 @@ class TestWelcomeIsSentOnce:
         assert 'You are now a member of Acme Ltd in Decision Records' in text
         assert f"Your organisation's decisions: {BASE}/acme.test" in text
 
-    def test_first_account_without_a_membership_yet_counts_as_the_first_member(self, app, outbox):
+    def test_first_account_without_a_membership_yet_counts_as_the_first_member(self, migrated, outbox):
         configure_email()
         user = make_user('solo@direct.test', membership=False)
         Tenant.query.filter_by(domain='direct.test').delete()
@@ -248,14 +272,14 @@ class TestWelcomeIsSentOnce:
         assert signup_emails.send_welcome_if_due(user.id, BASE) is True
         assert 'things to do next' in outbox.sent[0]['text']
 
-    def test_the_claim_is_a_conditional_update_only_one_caller_wins(self, app):
+    def test_the_claim_is_a_conditional_update_only_one_caller_wins(self, migrated):
         user = make_user('pat@acme.test')
 
         assert signup_emails.claim_welcome(user.id) is True
         assert signup_emails.claim_welcome(user.id) is False
         assert stamp_of(user.id) is not None
 
-    def test_a_worker_that_loses_the_race_sends_nothing(self, app, outbox, monkeypatch):
+    def test_a_worker_that_loses_the_race_sends_nothing(self, migrated, outbox, monkeypatch):
         """Another worker stamps the row between our due-check and our claim."""
         configure_email()
         user = make_user('pat@acme.test')
@@ -274,14 +298,14 @@ class TestWelcomeIsSentOnce:
         assert signup_emails.send_welcome_if_due(user.id, BASE) is False
         assert outbox.sent == []
 
-    def test_already_welcomed_account_is_not_mailed(self, app, outbox):
+    def test_already_welcomed_account_is_not_mailed(self, migrated, outbox):
         configure_email()
         user = make_user('pat@acme.test', welcomed=True)
         assert signup_emails.send_welcome_if_due(user.id, BASE) is False
         assert outbox.sent == []
 
     @pytest.mark.parametrize('configured', ['none', 'disabled'])
-    def test_without_system_email_nothing_is_sent_and_nothing_is_stamped(self, app, outbox, configured):
+    def test_without_system_email_nothing_is_sent_and_nothing_is_stamped(self, migrated, outbox, configured):
         if configured == 'disabled':
             configure_email(enabled=False)
         user = make_user('pat@acme.test')
@@ -290,7 +314,7 @@ class TestWelcomeIsSentOnce:
         assert outbox.sent == []
         assert stamp_of(user.id) is None  # so it can go out once email is configured
 
-    def test_placeholder_address_from_teams_is_not_mailed_or_stamped(self, app, outbox):
+    def test_placeholder_address_from_teams_is_not_mailed_or_stamped(self, migrated, outbox):
         configure_email()
         user = make_user('teams_abcd1234@placeholder.local')
         assert signup_emails.send_welcome_if_due(user.id, BASE) is False
@@ -298,7 +322,7 @@ class TestWelcomeIsSentOnce:
         assert stamp_of(user.id) is None
 
     @pytest.mark.parametrize('failure', ['returns_false', 'raises'])
-    def test_failed_send_releases_the_claim_for_the_next_sign_in(self, app, monkeypatch, failure):
+    def test_failed_send_releases_the_claim_for_the_next_sign_in(self, migrated, monkeypatch, failure):
         configure_email()
         user = make_user('pat@acme.test')
         box = Outbox(result=False) if failure == 'returns_false' else Outbox(error=OSError('SMTP down'))
@@ -307,7 +331,7 @@ class TestWelcomeIsSentOnce:
         assert signup_emails.send_welcome_if_due(user.id, BASE) is False
         assert stamp_of(user.id) is None
 
-    def test_enterprise_names_the_integrations_the_installation_offers(self, app, outbox, monkeypatch):
+    def test_enterprise_names_the_integrations_the_installation_offers(self, migrated, outbox, monkeypatch):
         import feature_flags
         configure_email()
         user = make_user('founder@acme.test', role=GlobalRole.PROVISIONAL_ADMIN)
@@ -327,7 +351,7 @@ class TestWelcomeIsSentOnce:
         signup_emails.send_welcome_if_due(user.id, BASE)
         assert '3. Connect Slack, Microsoft Teams or an AI assistant through MCP' in outbox.sent[1]['text']
 
-    def test_community_edition_offers_no_integration(self, app, outbox, monkeypatch):
+    def test_community_edition_offers_no_integration(self, migrated, outbox, monkeypatch):
         import feature_flags
         configure_email()
         user = make_user('founder@acme.test', role=GlobalRole.PROVISIONAL_ADMIN)
@@ -339,14 +363,14 @@ class TestWelcomeIsSentOnce:
         assert 'Two things to do next' in text
         assert 'Connect' not in text
 
-    def test_support_address_is_the_configured_one(self, app, outbox):
+    def test_support_address_is_the_configured_one(self, migrated, outbox):
         configure_email()
         SystemConfig.set(SystemConfig.KEY_SUPPORT_EMAIL, 'support@acme-host.example')
         user = make_user('pat@acme.test')
         signup_emails.send_welcome_if_due(user.id, BASE)
         assert 'If you have a question, write to support@acme-host.example.' in outbox.sent[0]['text']
 
-    def test_switching_email_notifications_off_does_not_stop_the_welcome(self, app, outbox):
+    def test_switching_email_notifications_off_does_not_stop_the_welcome(self, migrated, outbox):
         from models import UserConsent
         configure_email()
         user = make_user('pat@acme.test')
@@ -417,7 +441,7 @@ class TestWelcomeThroughSignIn:
         """An account approved by an administrator: the set-up mail first, the welcome after sign-in."""
         _, test_app = real_app
         configure_email()
-        user = make_user('newhire@acme.test')
+        user = make_user('newhire@acme.test', email_verified=False)  # as an approved access request leaves it
         token = SetupToken.create_for_user(user)._token_string
 
         response = test_app.test_client().post('/api/auth/setup-password',
@@ -426,6 +450,8 @@ class TestWelcomeThroughSignIn:
         response.close()
 
         assert [mail['to'] for mail in outbox.welcomes()] == ['newhire@acme.test']
+        db.session.expire_all()
+        assert db.session.get(User, user.id).email_verified is True
 
     def test_bot_created_account_is_welcomed_at_its_first_web_sign_in_not_before(self, real_app, outbox):
         _, test_app = real_app
@@ -699,8 +725,9 @@ class TestEachCreationChannelNotifiesOnce:
         assert len(mails) == 1
         assert mails[0]['subject'] == 'New organisation: newco.test (first user Fran Founder)'
         assert 'Direct sign-up' in mails[0]['text']
-        # Direct sign-up with a password is also the first sign-in
-        assert [mail['to'] for mail in outbox.welcomes()] == ['founder@newco.test']
+        # Nobody proved the typed address: no welcome, and never one later
+        assert outbox.welcomes() == []
+        assert User.query.filter_by(email='founder@newco.test').one().welcome_email_sent_at is not None
 
     def test_sign_up_with_email_verification(self, notifying, outbox):
         from datetime import timedelta
@@ -826,6 +853,8 @@ class TestEachCreationChannelNotifiesOnce:
             assert error is None, error
 
         assert calls == [('key@passkey.test', 'passkey')]
+        # A typed address nobody proved: never welcomed
+        assert stamp_of(user.id) is not None
 
     @pytest.mark.parametrize('provider_name,channel,label', [
         ('google', 'google', 'Google sign-in'),
@@ -886,3 +915,174 @@ class TestTeamsBotProvisioningNotifies:
         assert 'Added by the Microsoft Teams bot' in mails[0]['text']
         assert outbox.welcomes() == []
         assert stamp_of(user.id) is None  # welcomed at the first web sign-in
+
+
+# ==================== Review fixes ====================
+
+class TestWelcomeOnlyForNewAccountsWithAProvenAddress:
+
+    def test_account_created_before_the_migration_is_stamped_not_mailed(self, app, outbox):
+        record_welcome_migration(datetime(2026, 6, 1, 9, 0, 0))
+        configure_email()
+        user = make_user('old@acme.test', created_at=datetime(2026, 1, 1, 9, 0, 0))
+
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is False
+        assert outbox.sent == []
+        assert stamp_of(user.id) is not None  # never considered again
+
+    def test_account_thirty_days_old_is_stamped_not_mailed(self, migrated, outbox):
+        configure_email()
+        record_welcome_migration(datetime(2026, 1, 1, 9, 0, 0))
+        user = make_user('late@acme.test', created_at=datetime.now(timezone.utc) - timedelta(days=30, minutes=1))
+
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is False
+        assert outbox.sent == []
+        assert stamp_of(user.id) is not None
+
+    def test_account_twenty_nine_days_old_is_still_mailed(self, migrated, outbox):
+        configure_email()
+        record_welcome_migration(datetime(2026, 1, 1, 9, 0, 0))
+        user = make_user('slow@acme.test', created_at=datetime.now(timezone.utc) - timedelta(days=29))
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is True
+
+    def test_without_a_recorded_migration_nothing_is_sent(self, app, outbox):
+        """If when 2.11.0 was applied cannot be read, nobody is welcomed."""
+        configure_email()
+        from migrations import ensure_migrations_table
+        ensure_migrations_table(db)
+        with db.engine.connect() as conn:
+            conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.11.0'"))
+            conn.commit()
+        user = make_user('pat@acme.test')
+
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is False
+        assert outbox.sent == []
+        assert stamp_of(user.id) is not None
+
+    def test_without_system_email_an_account_stays_due_only_until_thirty_days(self, migrated, outbox):
+        record_welcome_migration(datetime(2026, 1, 1, 9, 0, 0))
+        young = make_user('young@acme.test', created_at=datetime.now(timezone.utc) - timedelta(days=2))
+        old = make_user('old@acme.test', created_at=datetime.now(timezone.utc) - timedelta(days=31))
+
+        assert signup_emails.send_welcome_if_due(young.id, BASE) is False
+        assert signup_emails.send_welcome_if_due(old.id, BASE) is False
+        assert stamp_of(young.id) is None
+        assert stamp_of(old.id) is not None
+
+    def test_unproven_address_is_stamped_not_mailed(self, migrated, outbox):
+        configure_email()
+        user = make_user('typed@acme.test', email_verified=False)
+
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is False
+        assert outbox.sent == []
+        assert stamp_of(user.id) is not None
+
+    @pytest.mark.parametrize('field,value', [
+        ('sso_subject', 'google-sub-1'), ('aad_object_id', 'oid-1'), ('auth_type', 'sso'), ('auth_type', 'teams'),
+    ])
+    def test_an_identity_provider_proves_the_address(self, migrated, outbox, field, value):
+        configure_email()
+        user = make_user('idp@acme.test', email_verified=False)
+        setattr(user, field, value)
+        db.session.commit()
+
+        assert signup_emails.send_welcome_if_due(user.id, BASE) is True
+
+    def test_direct_sign_up_with_verification_off_never_gets_a_welcome(self, real_app, outbox):
+        _, test_app = real_app
+        configure_email()
+        SystemConfig.set(SystemConfig.KEY_EMAIL_VERIFICATION_REQUIRED, 'false')
+        response = test_app.test_client().post('/api/auth/direct-signup', json={
+            'email': 'someone@victim.test', 'first_name': '<b>Visit</b> evil.example', 'last_name': 'X',
+            'password': PASSWORD, 'auth_preference': 'password'})
+        assert response.status_code == 200, response.get_json()
+        response.close()
+        password_sign_in(test_app, 'someone@victim.test')
+
+        assert outbox.welcomes() == []
+
+
+class TestSmtpConnection:
+
+    def config(self, use_tls):
+        return EmailConfig(domain='system', smtp_server='smtp.example.test', smtp_port=587,
+                           smtp_username='mailer', smtp_password='encrypted', from_email='noreply@example.test',
+                           from_name='Decision Records', use_tls=use_tls, enabled=True)
+
+    @pytest.mark.parametrize('use_tls,constructor', [(True, 'SMTP'), (False, 'SMTP_SSL')])
+    def test_every_connection_has_a_timeout(self, use_tls, constructor):
+        from notifications import send_email, SMTP_TIMEOUT_SECONDS
+        assert SMTP_TIMEOUT_SECONDS == 15
+        with patch('crypto.decrypt_password', return_value='pw'), \
+                patch(f'smtplib.{constructor}') as smtp:
+            assert send_email(self.config(use_tls), 'to@example.test', 'Subject', '<p>x</p>', 'x') is True
+        assert smtp.call_args.kwargs.get('timeout') == 15
+
+    def test_a_failure_closing_the_connection_after_sending_counts_as_sent(self):
+        from notifications import send_email
+        with patch('crypto.decrypt_password', return_value='pw'), patch('smtplib.SMTP') as smtp:
+            smtp.return_value.quit.side_effect = OSError('connection reset')
+            assert send_email(self.config(True), 'to@example.test', 'Subject', '<p>x</p>', 'x') is True
+        smtp.return_value.sendmail.assert_called_once()
+
+    def test_a_failure_while_sending_is_still_a_failure(self):
+        from notifications import send_email
+        with patch('crypto.decrypt_password', return_value='pw'), patch('smtplib.SMTP') as smtp:
+            smtp.return_value.sendmail.side_effect = OSError('refused')
+            assert send_email(self.config(True), 'to@example.test', 'Subject', '<p>x</p>', 'x') is False
+
+    def test_quit_failure_does_not_release_the_welcome_claim(self, migrated):
+        configure_email()
+        user = make_user('pat@acme.test')
+        with patch('crypto.decrypt_password', return_value='pw'), patch('smtplib.SMTP') as smtp:
+            smtp.return_value.quit.side_effect = OSError('connection reset')
+            assert signup_emails.send_welcome_if_due(user.id, BASE) is True
+        assert stamp_of(user.id) is not None  # no second welcome at the next sign-in
+
+
+class TestOperatorNoticeFlood:
+
+    def make_recent(self, count):
+        tenant = make_tenant('flood.test')
+        for index in range(count):
+            db.session.add(User(email=f'p{index}@flood.test', sso_domain=tenant.domain, auth_type='local'))
+        db.session.commit()
+        return User.query.filter_by(email=f'p{count - 1}@flood.test').one()
+
+    def test_thirty_accounts_in_an_hour_are_all_reported(self, app, outbox):
+        configure_email()
+        configure_operator()
+        last = self.make_recent(30)
+        assert signup_emails.send_signup_notification(last.id, 'direct_signup', BASE) is True
+
+    def test_above_thirty_in_an_hour_no_further_notice_is_sent(self, app, outbox, caplog):
+        configure_email()
+        configure_operator()
+        last = self.make_recent(31)
+
+        with caplog.at_level('WARNING', logger='signup_emails'):
+            assert signup_emails.send_signup_notification(last.id, 'direct_signup', BASE) is False
+        assert outbox.sent == []
+        warnings = [r for r in caplog.records if 'not sent' in r.getMessage()]
+        assert len(warnings) == 1
+
+    def test_older_accounts_do_not_count(self, app, outbox):
+        configure_email()
+        configure_operator()
+        self.make_recent(40)
+        User.query.update({User.created_at: datetime.now(timezone.utc) - timedelta(hours=2)})
+        db.session.commit()
+        fresh = make_user('fresh@acme.test')
+        assert signup_emails.send_signup_notification(fresh.id, 'google', BASE) is True
+
+
+class TestSignInSurvivesABrokenHook:
+
+    def test_import_failure_of_the_welcome_module_does_not_break_sign_in(self, real_app, monkeypatch):
+        _, test_app = real_app
+        make_user('pat@acme.test')
+        monkeypatch.setitem(sys.modules, 'signup_emails', None)  # import raises ImportError
+
+        client, status = password_sign_in(test_app, 'pat@acme.test')
+        assert status == 200
+        assert client.get('/api/user/me').status_code == 200

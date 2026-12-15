@@ -1147,3 +1147,44 @@ def test_welcome_column_migration_does_nothing_without_the_users_table() -> None
     with patch("migrations.table_exists", return_value=False), patch("migrations.add_column") as add_column:
         assert migrate_2_11_0(MagicMock()) == 0
     add_column.assert_not_called()
+
+
+def test_welcome_column_and_stamps_are_committed_together_on_postgresql() -> None:
+    """The ALTER and the stamping UPDATE share one connection and one commit (one transaction on PostgreSQL)."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from migrations import migrate_2_11_0
+
+    connections = []
+
+    class Connection:
+        def __init__(self):
+            self.events = []
+            connections.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement, params=None):
+            self.events.append(str(statement))
+            return SimpleNamespace(rowcount=3)
+
+        def commit(self):
+            self.events.append("COMMIT")
+
+    fake_db = SimpleNamespace(
+        engine=SimpleNamespace(dialect=SimpleNamespace(name="postgresql"), connect=Connection),
+        text=lambda sql: sql,
+    )
+    with patch("migrations.table_exists", return_value=True), \
+            patch("migrations.column_exists", return_value=False):
+        assert migrate_2_11_0(fake_db) == 4
+
+    assert len(connections) == 1
+    events = connections[0].events
+    assert events[0] == "ALTER TABLE users ADD COLUMN welcome_email_sent_at TIMESTAMP"
+    assert events[1].startswith("UPDATE users SET welcome_email_sent_at")
+    assert events[2:] == ["COMMIT"]

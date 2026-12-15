@@ -160,9 +160,12 @@ def start_user_session(user, is_admin=False):
 
     # Being the one place a web session starts, this is where the welcome
     # email is sent from, once per person, after their first sign-in. It is
-    # sent after the response and never raises.
-    from signup_emails import welcome_on_sign_in
-    welcome_on_sign_in(user)
+    # sent after the response, and nothing here may break the sign-in.
+    try:
+        from signup_emails import welcome_on_sign_in
+        welcome_on_sign_in(user)
+    except Exception as e:
+        logger.error(f"Welcome email hook failed: {type(e).__name__}")
 
 
 def complete_setup_and_login(user):
@@ -178,6 +181,10 @@ def complete_setup_and_login(user):
     session.pop('setup_user_id', None)
     session.pop('setup_expires', None)
     session.pop('setup_purpose', None)
+
+    # The set-up or recovery link reached the person (from their mailbox, or
+    # from an administrator who approved them): their address counts as proven
+    user.email_verified = True
 
     # Create full session
     start_user_session(user)

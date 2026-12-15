@@ -24,7 +24,7 @@ Nothing here raises into the caller: a failure is logged and dropped.
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,16 @@ CHANNEL_LABELS = {
 }
 
 PLACEHOLDER_EMAIL_SUFFIX = '@placeholder.local'
+
+# The migration that introduced the welcome email. Only accounts created after
+# it was applied are ever welcomed.
+WELCOME_MIGRATION_VERSION = '2.11.0'
+# An account older than this is no longer welcomed (it is stamped instead)
+WELCOME_MAX_ACCOUNT_AGE = timedelta(days=30)
+
+# Operator notices: above this many accounts created in the last hour, no
+# further individual notices are sent in that hour
+SIGNUP_NOTICE_HOURLY_LIMIT = 30
 
 
 # ==================== Shared helpers ====================
@@ -82,6 +92,7 @@ def _after_response(job, *args):
     from flask import after_this_request, current_app, has_request_context
 
     if not has_request_context():
+        # Runs now, on the caller's database session (it commits that session)
         _run_safely(job, *args)
         return
 
@@ -176,6 +187,65 @@ def _integrations_available():
     return names
 
 
+def _naive_utc(value):
+    """A stored or computed time as naive UTC, the way the database columns hold it."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def welcomes_since():
+    """When migration 2.11.0 was applied (naive UTC), or None if that cannot be read.
+
+    Read from schema_migrations.applied_at, which the database fills with its
+    CURRENT_TIMESTAMP (UTC on SQLite; the session time zone on PostgreSQL,
+    UTC on the production server).
+    """
+    from models import db
+    try:
+        value = db.session.execute(
+            db.text("SELECT applied_at FROM schema_migrations WHERE version = :version"),
+            {'version': WELCOME_MIGRATION_VERSION}
+        ).scalar()
+        return _naive_utc(value)
+    except Exception as e:
+        db.session.rollback()
+        logger.warning(f"Could not read when migration {WELCOME_MIGRATION_VERSION} was applied: {type(e).__name__}")
+        return None
+
+
+def welcome_window_open(user, now=None):
+    """Whether the account may still be welcomed: created after migration 2.11.0
+    was applied and less than 30 days ago. False when either cannot be read."""
+    since = welcomes_since()
+    created = _naive_utc(getattr(user, 'created_at', None))
+    if since is None or created is None:
+        return False
+    now = _naive_utc(now or datetime.now(timezone.utc))
+    return created > since and now - created < WELCOME_MAX_ACCOUNT_AGE
+
+
+def address_proven(user):
+    """Whether someone has shown they control the account's address.
+
+    Proven: the address was verified (the verification link, a set-up or
+    recovery link, or an administrator's approval followed by its link), or
+    an identity provider vouches for it (organisation SSO, Google, Microsoft,
+    Slack or Teams sign-in). Accounts made from a typed address while email
+    verification is off are stamped at creation and never reach this check.
+    """
+    return bool(
+        user.email_verified
+        or user.sso_subject
+        or user.aad_object_id
+        or user.auth_type in ('sso', 'teams')
+    )
+
+
 def _usable_address(user):
     return bool(user and user.email) and not user.is_anonymized and user.deleted_at is None \
         and not user.email.endswith(PLACEHOLDER_EMAIL_SUFFIX)
@@ -233,15 +303,29 @@ def release_welcome(user_id):
 def send_welcome_if_due(user_id, base_url=''):
     """Send the welcome email if it is still due. Returns True if it was sent.
 
-    Not stamped (so it can go out on a later sign-in) when no system email
-    is configured or the account has no real address. Claimed before
+    Stamped without sending, so it is never considered again, when the
+    account was not created after migration 2.11.0 was applied, is 30 days
+    old or more, or its address is not proven. Not stamped (so it can go out
+    on a later sign-in, until the account is 30 days old) when no system
+    email is configured or the account has no real address. Claimed before
     sending; released again if the send fails.
     """
     from models import db, User
     from notifications import build_welcome_email, send_email
 
     user = db.session.get(User, user_id)
-    if user is None or user.welcome_email_sent_at is not None or not _usable_address(user):
+    if user is None or user.welcome_email_sent_at is not None:
+        return False
+
+    if not welcome_window_open(user):
+        claim_welcome(user_id)
+        logger.info(f"Welcome email for user {user_id} not sent: account predates the welcome or is 30 days old")
+        return False
+    if not address_proven(user):
+        claim_welcome(user_id)
+        logger.info(f"Welcome email for user {user_id} not sent: the address is not proven")
+        return False
+    if not _usable_address(user):
         return False
 
     email_config = _system_email_config()
@@ -320,6 +404,13 @@ def send_signup_notification(user_id, channel, base_url='', created_at_iso=None)
 
     user = db.session.get(User, user_id)
     if user is None:
+        return False
+
+    hour_ago = _naive_utc(datetime.now(timezone.utc) - timedelta(hours=1))
+    recent = User.query.filter(User.created_at >= hour_ago).count()
+    if recent > SIGNUP_NOTICE_HOURLY_LIMIT:
+        logger.warning(f"Sign-up notification for user {user_id} not sent: {recent} accounts were created "
+                       f"in the last hour (more than {SIGNUP_NOTICE_HOURLY_LIMIT})")
         return False
 
     tenant = _organisation_of(user)
