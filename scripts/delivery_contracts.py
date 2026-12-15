@@ -49,6 +49,7 @@ SHARED_CORE_PATTERNS = (
     "retention.py",
     "run_local.py",
     "security.py",
+    "signup_emails.py",
     "version.py",
     "webauthn_auth.py",
     "Dockerfile.community",

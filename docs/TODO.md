@@ -96,6 +96,16 @@ Update rules:
 
 - [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
+- [ ] The decision page and the "View Decision" pop-up read as edit forms: an "Edit Decision" heading, "Title*" labels, and resizable text boxes that cut long text. Show a read view first.
+- [ ] The decision list's filter area takes about half of a 900 px high screen. Make it compact or collapsible.
+- [ ] The decision list never shows the organisation's name.
+- [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).
+
+## Sign-up emails (deferred from the 2026-12-15 change; see `signup_emails.py`)
+
+- [ ] An account that is committed but whose later step fails is not reported to the operator: `microsoft_identity.sign_in` commits the account inside `get_or_create_user` and is refused at the membership step; the Teams bot's mapping commit fails after `_auto_provision_user`. Report at the account commit, or reconcile from the users table.
+- [ ] The operator notice's link to the tenants page uses the request host when `APP_BASE_URL` is unset (the Teams bot's webhook host, for example). Use a configured app address.
+- [ ] The AST coverage tests in `tests/test_signup_emails.py` match by name (`User(`, `get_or_create_user`, `account_created`, `session['user_id']`): an alias or a helper with another name escapes them.
 
 ## Infrastructure
 

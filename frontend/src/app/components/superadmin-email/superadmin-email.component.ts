@@ -31,6 +31,11 @@ interface SuperAdminEmail {
   email: string;
 }
 
+interface SignupNotifications {
+  enabled: boolean;
+  message?: string;
+}
+
 @Component({
   selector: 'app-superadmin-email',
   standalone: true,
@@ -197,6 +202,20 @@ interface SuperAdminEmail {
               <mat-icon *ngIf="!isSavingNotification">save</mat-icon>
               <span *ngIf="!isSavingNotification">Save Notification Email</span>
             </button>
+
+            <div class="signup-notifications-row">
+              <mat-slide-toggle
+                data-testid="signup-notifications-toggle"
+                [checked]="signupNotificationsEnabled"
+                [disabled]="isSavingSignupNotifications || !signupNotificationsLoaded"
+                (change)="saveSignupNotifications($event.checked)">
+                Email me when someone signs up
+              </mat-slide-toggle>
+              <p class="toggle-hint">
+                One email to the address above for each new account, saying who it is,
+                which organisation they joined and how they arrived.
+              </p>
+            </div>
           </div>
         </mat-card-content>
       </mat-card>
@@ -343,6 +362,16 @@ interface SuperAdminEmail {
       margin-bottom: 16px;
     }
 
+    .signup-notifications-row {
+      margin-top: 24px;
+    }
+
+    .signup-notifications-row .toggle-hint {
+      margin: 4px 0 0;
+      color: #666;
+      font-size: 13px;
+    }
+
     .notification-form button {
       display: flex;
       align-items: center;
@@ -406,6 +435,9 @@ export class SuperadminEmailComponent implements OnInit {
   isSavingNotification = false;
   notificationSuccessMessage = '';
   notificationErrorMessage = '';
+  signupNotificationsEnabled = true;
+  signupNotificationsLoaded = false;
+  isSavingSignupNotifications = false;
 
   constructor(
     private fb: FormBuilder,
@@ -427,6 +459,7 @@ export class SuperadminEmailComponent implements OnInit {
   ngOnInit(): void {
     this.loadEmailConfig();
     this.loadSuperAdminEmail();
+    this.loadSignupNotifications();
   }
 
   loadEmailConfig(): void {
@@ -513,6 +546,40 @@ export class SuperadminEmailComponent implements OnInit {
       },
       error: () => {
         // No email set yet
+      }
+    });
+  }
+
+  loadSignupNotifications(): void {
+    this.http.get<SignupNotifications>('/api/system/signup-notifications').subscribe({
+      next: (response) => {
+        this.signupNotificationsEnabled = !!response.enabled;
+        this.signupNotificationsLoaded = true;
+      },
+      error: () => {
+        this.notificationErrorMessage = 'Could not load the sign-up notification setting';
+      }
+    });
+  }
+
+  saveSignupNotifications(enabled: boolean): void {
+    const previous = this.signupNotificationsEnabled;
+    this.signupNotificationsEnabled = enabled;
+    this.isSavingSignupNotifications = true;
+    this.notificationSuccessMessage = '';
+    this.notificationErrorMessage = '';
+
+    this.http.put<SignupNotifications>('/api/system/signup-notifications', { enabled }).subscribe({
+      next: (response) => {
+        this.isSavingSignupNotifications = false;
+        this.signupNotificationsEnabled = !!response.enabled;
+        this.notificationSuccessMessage = response.message || 'Saved';
+        setTimeout(() => this.notificationSuccessMessage = '', 5000);
+      },
+      error: (err) => {
+        this.isSavingSignupNotifications = false;
+        this.signupNotificationsEnabled = previous;
+        this.notificationErrorMessage = err.error?.error || 'Failed to save the sign-up notification setting';
       }
     });
   }

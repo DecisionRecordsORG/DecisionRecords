@@ -79,6 +79,23 @@ Email can be configured via environment variables or through the Admin UI.
 
 Additional email settings (server, port, from address) are configured in the Admin UI under Settings > Email.
 
+#### Emails around sign-up
+
+Two emails go out through the system email settings (the super admin's Email Configuration page). Neither is sent while no enabled system email configuration exists.
+
+| Email | Sent to | When | Turned off by |
+|-------|---------|------|---------------|
+| Welcome | The person | Once, at their first sign-in to the web app, whatever the sign-in method. The first member of a new organisation reads the next steps; anyone joining an existing organisation reads how to find it and record a decision. Questions go to the Contact Form Email address | Nothing: it is a one-off account email, like verification mail, and the profile's "Email notifications" switch does not cover it |
+| New account | The super admin notification address | Each time an account is created, in any channel: name, email address, organisation, how they arrived, whether the organisation is new, the number of members and the time. Above 30 new accounts in one hour, no further notices are sent in that hour (a warning is logged for each one held back) | "Email me when someone signs up" on the Email Configuration page (on by default), or `PUT /api/system/signup-notifications` with `{"enabled": false}` |
+
+Who gets the welcome:
+
+- Only an address someone has proven: verified by the verification link, reached through a set-up or recovery link (which includes an account an administrator approved), or vouched for by an identity provider (organisation single sign-on, Google, Microsoft or Slack sign-in, Microsoft Teams). **With email verification switched off, no welcome is sent** to an account made by sign-up or passkey registration from a typed address. Without that rule, anyone could make the installation email a name they typed to someone else's address.
+- Only accounts created after migration `2.11.0` was applied, and less than 30 days old. The migration stamps every account that exists when it runs, so upgrading sends no welcome to anyone. An account that fails either rule, or whose address is not proven, is marked as done without an email and is never considered again.
+- Enterprise Edition: an account created by the Microsoft Teams bot gets it at its first sign-in to the web app. The Teams tab and the bots do not start a web session.
+
+Whether the welcome is still due is kept in `users.welcome_email_sent_at`. While system email is not configured, an account stays due until it is 30 days old. A send that fails is tried again at the next sign-in. Both emails are sent after the response, so a slow or failing mail server never delays or breaks a sign-in or sign-up. Every email the app sends gives up on an unresponsive mail server after 15 seconds.
+
 ### Security Settings
 
 | Variable | Default | Description |

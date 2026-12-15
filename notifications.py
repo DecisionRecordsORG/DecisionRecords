@@ -7,6 +7,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# Seconds an SMTP connection may wait on the server for any one operation
+SMTP_TIMEOUT_SECONDS = 15
+
 # Tag-shaped text only: an element tag (`<a href=...>`, `</p>`, `<br/>`), a
 # comment, a declaration (`<!DOCTYPE ...>`) or a processing instruction. A '<'
 # that does not start one, as in 'x < 5 and y > 3', is ordinary text and stays.
@@ -85,16 +88,23 @@ def send_email(email_config, to_email, subject, html_content, text_content=None)
         # Add HTML version
         msg.attach(MIMEText(html_content, 'html'))
 
-        # Connect and send
+        # Connect and send. The timeout bounds every socket operation, so a
+        # stalled mail server cannot hold a worker thread indefinitely.
         if email_config.use_tls:
-            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port)
+            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
             server.starttls()
         else:
-            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port)
+            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
 
         server.login(smtp_username, smtp_password)
         server.sendmail(email_config.from_email, to_email, msg.as_string())
-        server.quit()
+
+        # The server accepted the message. Closing the connection can still
+        # fail; that does not unsend it, so it is reported as sent.
+        try:
+            server.quit()
+        except Exception as e:
+            logger.warning(f"Email to {to_email} was sent, but closing the SMTP connection failed: {type(e).__name__}")
 
         logger.info(f"Email sent successfully to {to_email}")
         return True
@@ -821,3 +831,178 @@ This sponsorship inquiry was submitted through the {app_name} website.
     # The Contact Form Email setting, passed in by the caller, or its default
     target_email = recipient_email or default_contact_recipient()
     return send_email(email_config, target_email, subject, html_content, text_content)
+
+
+# ==================== Sign-up emails (see signup_emails.py) ====================
+
+_BODY_OPEN = """
+    <html>
+    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">"""
+_BODY_CLOSE = """
+        </div>
+    </body>
+    </html>
+    """
+
+
+def _header_text(value):
+    """Text for a header line such as the subject: on one line, whatever was supplied."""
+    return ' '.join(str(value or '').split())
+
+
+def _link(url, label=None):
+    return f'<a href="{_url(url)}">{_h(label) if label else _url(url)}</a>'
+
+
+def build_welcome_email(*, first_name, organisation_name, organisation_url, new_decision_url,
+                        is_first_member, login_url=None, settings_url=None, integrations=(),
+                        support_email=None, app_name="Decision Records"):
+    """The welcome email, sent once after a person's first web sign-in.
+
+    Two variants. The first member of a new organisation (its administrator)
+    reads what the product is and its next steps: record the first decision,
+    invite colleagues and, where the edition has any, connect an integration
+    (`integrations` names them, e.g. ('Slack', 'Microsoft Teams')). Everyone
+    else reads which organisation they joined, a link to it and how to record
+    a decision. Returns (subject, html, text).
+    """
+    subject = f"Welcome to {app_name}"
+    greeting = f"Hello {first_name}," if first_name else "Hello,"
+    help_text = (f"If you have a question, write to {support_email}." if support_email else None)
+
+    if is_first_member:
+        steps = [
+            ("Record your first decision", new_decision_url,
+             "Say what the situation was, what was decided and what follows from it. "
+             "Save it as proposed until it is agreed."),
+            ("Invite colleagues", login_url,
+             "Send them your sign-in page. Anyone with an address at your organisation's domain "
+             "can join from there. People waiting for your approval are listed in Settings."),
+        ]
+        if integrations:
+            names = list(integrations)
+            joined = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' or ' + names[-1]
+            steps.append((f"Connect {joined}", settings_url,
+                          "People can then record and find decisions where they already work. "
+                          "This is in Settings."))
+        count = {2: 'Two', 3: 'Three'}.get(len(steps), str(len(steps)))
+        intro = (f"{organisation_name} is set up in {app_name}. From now on, this is where it "
+                 f"keeps its decisions and the reasons behind them.")
+        setup_line = f"{count} things to do next:"
+
+        html_steps = ''.join(
+            f'<li style="margin-bottom: 12px;"><strong>{_link(url, title) if url else _h(title)}</strong><br>'
+            f'{_h(detail)}</li>'
+            for title, url, detail in steps
+        )
+        html_content = f"""{_BODY_OPEN}
+            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}</h2>
+            <p>{_h(greeting)}</p>
+            <p>{_h(intro)}</p>
+            <p>{_h(setup_line)}</p>
+            <ol style="padding-left: 20px;">{html_steps}</ol>
+            {f'<p style="color: #666; font-size: 14px;">{_h(help_text)}</p>' if help_text else ''}{_BODY_CLOSE}"""
+
+        text_steps = '\n\n'.join(
+            f"{index}. {title}{': ' + url if url else ''}\n   {detail}"
+            for index, (title, url, detail) in enumerate(steps, start=1)
+        )
+        text_content = f"""Welcome to {app_name}
+
+{greeting}
+
+{intro}
+
+{setup_line}
+
+{text_steps}
+{chr(10) + help_text if help_text else ''}
+"""
+        return subject, html_content, text_content
+
+    intro = (f"You are now a member of {organisation_name} in {app_name}. This is where "
+             f"{organisation_name} keeps its decisions and the reasons behind them.")
+    how_to = ("To record one, choose New Decision. Say what the situation was, what was decided "
+              "and what follows from it, and save it as proposed until it is agreed.")
+
+    html_content = f"""{_BODY_OPEN}
+            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}</h2>
+            <p>{_h(greeting)}</p>
+            <p>{_h(intro)}</p>
+            <p>{_link(organisation_url, "See your organisation's decisions")}</p>
+            <p>{_h(how_to)} You can also start one here: {_link(new_decision_url)}</p>
+            {f'<p style="color: #666; font-size: 14px;">{_h(help_text)}</p>' if help_text else ''}{_BODY_CLOSE}"""
+
+    text_content = f"""Welcome to {app_name}
+
+{greeting}
+
+{intro}
+
+Your organisation's decisions: {organisation_url}
+
+{how_to} You can also start one here: {new_decision_url}
+{chr(10) + help_text if help_text else ''}
+"""
+    return subject, html_content, text_content
+
+
+def build_signup_notification_email(*, name, email, organisation_name, organisation_domain,
+                                    channel_label, is_new_organisation, member_count, created_at_utc,
+                                    tenants_url=None, app_name="Decision Records"):
+    """The operator's notice that someone created an account. Returns (subject, html, text).
+
+    Everything that came from the person who signed up (name, address,
+    organisation name) is escaped in the HTML part and kept to one line in
+    the subject.
+    """
+    who = _header_text(name) or _header_text(email)
+    domain = _header_text(organisation_domain)
+    if is_new_organisation:
+        subject = f"New organisation: {domain} (first user {who})"
+        heading = "New organisation"
+    else:
+        subject = f"New member of {domain}: {who}"
+        heading = "New member of an existing organisation"
+
+    when = created_at_utc.strftime('%Y-%m-%d %H:%M UTC')
+    organisation = (f"{organisation_name} ({organisation_domain})"
+                    if organisation_name and organisation_name != organisation_domain
+                    else organisation_domain)
+    rows = [
+        ("Name", name or "Not given"),
+        ("Email address", email),
+        ("Organisation", organisation),
+        ("New organisation", "Yes" if is_new_organisation else "No"),
+        ("How they arrived", channel_label),
+        ("Members now", str(member_count)),
+        ("Time", when),
+    ]
+    footer = ("You get this email because \"Email me when someone signs up\" is on in the "
+              "super admin email settings.")
+
+    html_rows = ''.join(
+        f'<tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold; width: 170px;">'
+        f'{_h(label)}</td><td style="padding: 8px; border-bottom: 1px solid #eee;">{_h(value)}</td></tr>'
+        for label, value in rows
+    )
+    tenants_html = (f'<p>Organisations: {_link(tenants_url)}</p>' if tenants_url else '')
+    html_content = f"""{_BODY_OPEN}
+            <h2 style="color: #3f51b5;">{_h(heading)}</h2>
+            <p>Someone has created an account in {_h(app_name)}.</p>
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">{html_rows}</table>
+            {tenants_html}
+            <p style="color: #999; font-size: 12px;">{_h(footer)}</p>{_BODY_CLOSE}"""
+
+    text_rows = '\n'.join(f"{label}: {value}" for label, value in rows)
+    text_content = f"""{heading}
+
+Someone has created an account in {app_name}.
+
+{text_rows}
+{chr(10) + 'Organisations: ' + tenants_url + chr(10) if tenants_url else ''}
+---
+{footer}
+"""
+    return subject, html_content, text_content

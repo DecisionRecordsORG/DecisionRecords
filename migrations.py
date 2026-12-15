@@ -226,6 +226,11 @@ MIGRATIONS = [
         "description": "Decision history event fields, idempotency keys and decision governance settings",
         "migrate": lambda db: migrate_2_10_0(db)
     },
+    {
+        "version": "2.11.0",
+        "description": "Add users.welcome_email_sent_at and mark existing accounts as welcomed",
+        "migrate": lambda db: migrate_2_11_0(db)
+    },
 ]
 
 
@@ -888,6 +893,49 @@ def migrate_2_10_0(db):
         if not index_existed:
             changes += 1
 
+    return changes
+
+
+def migrate_2_11_0(db):
+    """Migration for v2.11.0 - the welcome email (signup_emails.py).
+
+    1. users.welcome_email_sent_at, a nullable timestamp, is added without a
+       database default.
+    2. Every account that exists when the migration runs is stamped with the
+       time of the migration, so nobody who already has an account is sent a
+       welcome. Accounts created afterwards keep NULL until their first web
+       sign-in decides about the welcome.
+
+    Both statements run on one connection and are committed together. On
+    PostgreSQL, where DDL is transactional, the column and the stamps arrive
+    together or not at all. (SQLite commits the ALTER by itself; the welcome
+    also refuses any account created before this migration was recorded, so
+    a half-applied run welcomes nobody.) The stamp only touches rows that are
+    still NULL, so a second run changes nothing the first run stamped. The
+    migration is recorded after its first run and is not run again.
+    """
+    if not table_exists(db, 'users'):
+        return 0
+
+    changes = 0
+    add = not column_exists(db, 'users', 'welcome_email_sent_at')
+
+    with db.engine.connect() as conn:
+        if add:
+            conn.execute(db.text("ALTER TABLE users ADD COLUMN welcome_email_sent_at TIMESTAMP"))
+            changes += 1
+        result = conn.execute(
+            db.text("UPDATE users SET welcome_email_sent_at = :now WHERE welcome_email_sent_at IS NULL"),
+            {"now": datetime.now(timezone.utc).replace(tzinfo=None)}
+        )
+        conn.commit()
+        stamped = result.rowcount or 0
+
+    if add:
+        logger.info("Added column users.welcome_email_sent_at")
+    if stamped:
+        logger.info(f"Marked {stamped} existing account(s) as not needing a welcome email")
+        changes += stamped
     return changes
 
 

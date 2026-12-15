@@ -414,14 +414,16 @@ def ensure_membership(user, tenant):
     return membership
 
 
-def sign_in(identity, *, user_limit_refusal, workspace=None, new_account_auth_type='teams'):
+def sign_in(identity, *, user_limit_refusal, workspace=None, new_account_auth_type='teams',
+            channel='teams'):
     """Find or create the account and organisation of a verified Microsoft identity.
 
     `user_limit_refusal(domain, email)` is the application's own user limit
     check. A new account gets `new_account_auth_type` ('teams': Microsoft is
     its identity provider and it needs no local credential); pass None to
     leave the default for the caller to settle. Commits on success; on
-    refusal nothing is kept.
+    refusal nothing is kept. A new account is reported to the operator
+    (signup_emails.account_created) as arriving by `channel`.
 
     Returns (user, tenant, workspace). Raises SignInRefused.
     """
@@ -465,6 +467,9 @@ def sign_in(identity, *, user_limit_refusal, workspace=None, new_account_auth_ty
             mapping.link_method = method
 
         db.session.commit()
+        if getattr(user, 'created_by_sign_in', False):
+            from signup_emails import account_created
+            account_created(user, channel)
         return user, tenant, workspace
     except SignInRefused:
         db.session.rollback()
