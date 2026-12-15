@@ -1,4 +1,4 @@
-import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, flush, tick } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -193,4 +193,203 @@ describe('DecisionListComponent', () => {
 
     expect(component.filteredDecisions.length).toBe(0);
   }));
+
+  describe('toolbar', () => {
+    const typed: Decision[] = [
+      { ...mockDecisions[0], decision_type: 'Security', created_by: { id: 1, email: 'test@example.com', name: 'Test User' } as any },
+      { ...mockDecisions[1], decision_type: 'Architecture', created_by: { id: 2, email: 'other@example.com', name: 'Other' } as any },
+      { ...mockDecisions[2] }
+    ];
+
+    function toolbar(): HTMLElement {
+      fixture.detectChanges();
+      return fixture.nativeElement.querySelector('[data-testid="decision-list-toolbar"]');
+    }
+
+    function cardCount(): number {
+      fixture.detectChanges();
+      return fixture.nativeElement.querySelectorAll('.decision-card').length;
+    }
+
+    it('shows one toolbar with search, the status segments and the count, and no filter card', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      const bar = toolbar();
+
+      expect(bar).toBeTruthy();
+      expect(fixture.nativeElement.querySelector('.filter-card')).toBeNull();
+      expect(bar.querySelector('[data-testid="decision-search"]')?.getAttribute('aria-label')).toBe('Search decisions');
+      const segments = Array.from(bar.querySelectorAll('[data-testid="status-filter"] button')).map(b => (b.textContent || '').trim());
+      expect(segments).toEqual(['All', 'Proposed', 'Accepted', 'Archived', 'Superseded']);
+      expect(bar.querySelector('[data-testid="status-filter"]')?.getAttribute('role')).toBe('radiogroup');
+      expect((bar.querySelector('[data-testid="decision-count"]')?.textContent || '').replace(/\s+/g, ' ').trim()).toBe('3 decisions');
+      expect(bar.querySelector('[data-testid="clear-filters"]')).toBeNull();
+    }));
+
+    it('filters by status from a segment and marks the chosen one', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      const accepted = toolbar().querySelector('[data-testid="status-filter-accepted"] button') as HTMLButtonElement;
+
+      accepted.click();
+
+      expect(component.statusFilter).toBe('accepted');
+      expect(cardCount()).toBe(1);
+      expect(accepted.getAttribute('aria-checked')).toBe('true');
+      expect((toolbar().querySelector('[data-testid="decision-count"]')?.textContent || '').replace(/\s+/g, ' ').trim()).toBe('1 of 3 decisions');
+    }));
+
+    it('filters to my decisions with the toggle and reports it as pressed', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      const mine = toolbar().querySelector('[data-testid="my-decisions-filter"] button') as HTMLButtonElement;
+
+      mine.click();
+
+      expect(component.showMyDecisionsOnly).toBeTrue();
+      expect(cardCount()).toBe(1);
+      expect(mine.getAttribute('aria-pressed')).toBe('true');
+    }));
+
+    it('filters by type, including decisions with no type, and shows the chosen value on the button', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+
+      component.setTypeFilter('Architecture');
+      expect(component.filteredDecisions.map(d => d.id)).toEqual([2]);
+      expect(component.typeFilterLabel).toBe('Architecture');
+      expect(toolbar().querySelector('[data-testid="type-filter"]')?.classList).toContain('active');
+
+      component.setTypeFilter(component.noTypeFilter);
+      expect(component.filteredDecisions.map(d => d.id)).toEqual([3]);
+      expect(component.typeFilterLabel).toBe('No type');
+
+      component.setTypeFilter(null);
+      expect(component.filteredDecisions.length).toBe(3);
+      expect(component.typeFilterLabel).toBe('All');
+    }));
+
+    it('counts active filters for the phone Filters button, leaving the search out', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+
+      component.searchTerm = 'Use';
+      component.filterDecisions();
+      expect(component.activeFilterCount).toBe(0);
+
+      component.filterByStatus('proposed');
+      component.toggleMyDecisions();
+      component.setTypeFilter('Security');
+      expect(component.activeFilterCount).toBe(3);
+      fixture.detectChanges();
+      const toggle = fixture.nativeElement.querySelector('[data-testid="filters-toggle"]') as HTMLButtonElement;
+      expect(toggle.getAttribute('aria-label')).toBe('Filters, 3 active');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      toggle.click();
+      fixture.detectChanges();
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    }));
+
+    it('clears every filter and the search in one action', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      component.searchTerm = 'zzz';
+      component.filterByStatus('accepted');
+      component.toggleMyDecisions();
+      component.setTypeFilter('Security');
+      expect(cardCount()).toBe(0);
+
+      (toolbar().querySelector('[data-testid="clear-filters"]') as HTMLButtonElement).click();
+
+      expect(component.hasActiveFilters()).toBeFalse();
+      expect(cardCount()).toBe(3);
+      expect(toolbar().querySelector('[data-testid="clear-filters"]')).toBeNull();
+    }));
+
+    it('shows the no-results state for any filter, echoing the search, never the first-use state', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+
+      component.toggleMyDecisions();
+      component.filterByStatus('archived');
+      fixture.detectChanges();
+      let empty: HTMLElement = fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]');
+      expect(empty.querySelector('h2')?.textContent).toContain('No matching decisions');
+      expect(empty.textContent).not.toContain('Create Your First Decision');
+
+      component.clearFilters();
+      component.searchTerm = 'zebra';
+      component.filterDecisions();
+      fixture.detectChanges();
+      empty = fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]');
+      expect(empty.textContent).toContain('“zebra”');
+    }));
+
+    it('clears the search with Escape and with the clear button', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      component.searchTerm = 'Angular';
+      component.filterDecisions();
+      fixture.detectChanges();
+      const input = fixture.nativeElement.querySelector('[data-testid="decision-search"]') as HTMLInputElement;
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(component.searchTerm).toBe('');
+      expect(component.filteredDecisions.length).toBe(3);
+
+      component.searchTerm = 'Angular';
+      component.filterDecisions();
+      fixture.detectChanges();
+      (fixture.nativeElement.querySelector('[data-testid="decision-search-clear"]') as HTMLButtonElement).click();
+      expect(component.searchTerm).toBe('');
+      flush();
+    }));
+
+    it('moves to the search with "/" unless the person is typing in a field', fakeAsync(() => {
+      loadPage(typed);
+      tick();
+      fixture.detectChanges();
+      const input = fixture.nativeElement.querySelector('[data-testid="decision-search"]') as HTMLInputElement;
+
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }));
+      expect(document.activeElement).toBe(input);
+
+      input.blur();
+      const other = document.createElement('input');
+      document.body.appendChild(other);
+      other.focus();
+      other.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }));
+      expect(document.activeElement).toBe(other);
+      other.remove();
+      flush();
+    }));
+  });
+
+  describe('page title', () => {
+    function signIn(tenantInfo: any): void {
+      httpMock.expectOne('/api/user/me').flush({ ...mockUser, tenant_info: tenantInfo });
+      fixture.detectChanges();
+      httpMock.expectOne('/api/decisions').flush(mockDecisions);
+      httpMock.expectOne('/api/spaces').flush([]);
+      httpMock.expectOne('/api/tenant/decision-template').flush(tenantTemplate());
+      fixture.detectChanges();
+    }
+
+    it('is the organisation name, not the product name', fakeAsync(() => {
+      signIn({ id: 1, domain: '', name: 'Brindlewood Software', maturity_state: 'mature', admin_count: 1, steward_count: 0 });
+      tick();
+      const title = fixture.nativeElement.querySelector('[data-testid="decision-list-title"]') as HTMLElement;
+      expect(title.tagName).toBe('H1');
+      expect(title.textContent?.trim()).toBe('Brindlewood Software');
+      expect(fixture.nativeElement.textContent).not.toContain('Track and manage your decision records');
+    }));
+
+    it('falls back to the domain when the organisation has no name', fakeAsync(() => {
+      signIn({ id: 1, domain: '', name: null, maturity_state: 'mature', admin_count: 1, steward_count: 0 });
+      tick();
+      component.userDomain = 'example.com';
+      fixture.detectChanges();
+      expect(component.organisationName).toBe('example.com');
+    }));
+  });
 });

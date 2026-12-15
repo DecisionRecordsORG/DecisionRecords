@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, TemplateRef, ViewChild } from '@angular/core';
+import { Component, ElementRef, HostListener, OnInit, OnDestroy, TemplateRef, ViewChild } from '@angular/core';
 import { Subscription, take } from 'rxjs';
 import { CommonModule, TitleCasePipe } from '@angular/common';
 import { RouterModule, ActivatedRoute, Router } from '@angular/router';
@@ -7,7 +7,9 @@ import { MatTableModule } from '@angular/material/table';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatCardModule } from '@angular/material/card';
-import { MatChipsModule } from '@angular/material/chips';
+import { MatButtonToggleModule } from '@angular/material/button-toggle';
+import { MatMenuModule } from '@angular/material/menu';
+import { MatDividerModule } from '@angular/material/divider';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatInputModule } from '@angular/material/input';
@@ -46,7 +48,9 @@ import {
     MatButtonModule,
     MatIconModule,
     MatCardModule,
-    MatChipsModule,
+    MatButtonToggleModule,
+    MatMenuModule,
+    MatDividerModule,
     MatTooltipModule,
     MatProgressSpinnerModule,
     MatInputModule,
@@ -58,10 +62,7 @@ import {
   template: `
     <div class="decision-list-container">
       <div class="header">
-        <div class="header-content">
-          <h1>Decision Records</h1>
-          <p class="subtitle">Track and manage your decision records</p>
-        </div>
+        <h1 class="list-title" data-testid="decision-list-title">{{ organisationName }}</h1>
         @if (!authService.isMasterAccount && userDomain) {
           <button mat-flat-button color="primary" class="new-decision-btn" (click)="openCreateModal()">
             <mat-icon>add</mat-icon>
@@ -90,121 +91,152 @@ import {
         </div>
       }
 
-      <mat-card class="filter-card" appearance="outlined">
-        <mat-card-content>
-          <div class="filter-row">
-            <div class="search-wrapper">
-              <mat-icon class="search-icon">search</mat-icon>
-              <input
-                class="search-input"
-                [(ngModel)]="searchTerm"
-                (input)="filterDecisions()"
-                placeholder="Search decisions..."
-                type="text"
-              >
-              @if (searchTerm) {
-                <button class="clear-btn" (click)="searchTerm = ''; filterDecisions()">
-                  <mat-icon>close</mat-icon>
-                </button>
+      <!-- Finding and filtering: one toolbar directly above the list -->
+      <div class="list-toolbar" data-testid="decision-list-toolbar" role="region" aria-label="Search and filter decisions">
+        <div class="search-field" role="search">
+          <mat-icon class="search-icon" aria-hidden="true">search</mat-icon>
+          <input
+            #searchInput
+            class="search-input"
+            data-testid="decision-search"
+            type="search"
+            [(ngModel)]="searchTerm"
+            (input)="filterDecisions()"
+            (keydown.escape)="clearSearch($event)"
+            placeholder="Search decisions"
+            aria-label="Search decisions"
+            aria-keyshortcuts="/"
+            autocomplete="off"
+          >
+          @if (searchTerm) {
+            <button type="button" class="search-clear" data-testid="decision-search-clear"
+                    aria-label="Clear search" (click)="clearSearch()">
+              <mat-icon>close</mat-icon>
+            </button>
+          }
+        </div>
+
+        <button type="button" class="filters-toggle" data-testid="filters-toggle"
+                [class.active]="activeFilterCount > 0"
+                [attr.aria-expanded]="filtersOpen" aria-controls="decision-list-filters"
+                [attr.aria-label]="activeFilterCount ? 'Filters, ' + activeFilterCount + ' active' : 'Filters'"
+                (click)="filtersOpen = !filtersOpen">
+          <mat-icon aria-hidden="true">tune</mat-icon>
+          <span>Filters</span>
+          @if (activeFilterCount) {
+            <span class="filters-toggle-count" aria-hidden="true">{{ activeFilterCount }}</span>
+          }
+        </button>
+
+        <div id="decision-list-filters" class="filters" [class.open]="filtersOpen">
+          <div class="status-scroll">
+            <mat-button-toggle-group
+              class="segmented status-segments"
+              data-testid="status-filter"
+              name="decision-status-filter"
+              aria-label="Status"
+              hideSingleSelectionIndicator
+              [value]="statusFilter"
+              (change)="filterByStatus($event.value)">
+              <mat-button-toggle value="" data-testid="status-filter-all">All</mat-button-toggle>
+              @for (option of statusOptions; track option.value) {
+                <mat-button-toggle
+                  [value]="option.value"
+                  [attr.data-testid]="'status-filter-' + option.value"
+                  [matTooltip]="option.hint"
+                  matTooltipShowDelay="600">
+                  <span class="status-dot" [ngClass]="'status-dot-' + option.value" aria-hidden="true"></span>{{ option.label }}
+                </mat-button-toggle>
               }
-            </div>
-
-            <div class="results-badge">
-              <span class="count">{{ filteredDecisions.length }}</span>
-              <span class="label">of {{ decisions.length }} records</span>
-            </div>
+            </mat-button-toggle-group>
           </div>
 
-          <div class="status-filters">
-            <span class="filter-label">Filter by status:</span>
-            <mat-chip-set aria-label="Status filter">
-              <mat-chip
-                [highlighted]="statusFilter === ''"
-                (click)="filterByStatus('')"
-                class="filter-chip">
-                All
-              </mat-chip>
-              <mat-chip
-                [highlighted]="statusFilter === 'proposed'"
-                (click)="filterByStatus('proposed')"
-                class="filter-chip status-proposed-chip"
-                matTooltip="Decisions under discussion, awaiting approval">
-                <mat-icon matChipAvatar>schedule</mat-icon>
-                Proposed
-              </mat-chip>
-              <mat-chip
-                [highlighted]="statusFilter === 'accepted'"
-                (click)="filterByStatus('accepted')"
-                class="filter-chip status-accepted-chip"
-                matTooltip="Approved decisions that are currently in effect">
-                <mat-icon matChipAvatar>check_circle</mat-icon>
-                Accepted
-              </mat-chip>
-              <mat-chip
-                [highlighted]="statusFilter === 'archived'"
-                (click)="filterByStatus('archived')"
-                class="filter-chip status-archived-chip"
-                matTooltip="Decisions that are no longer in use but kept for reference">
-                <mat-icon matChipAvatar>archive</mat-icon>
-                Archived
-              </mat-chip>
-              <mat-chip
-                [highlighted]="statusFilter === 'superseded'"
-                (click)="filterByStatus('superseded')"
-                class="filter-chip status-superseded-chip"
-                matTooltip="Decisions replaced by a newer decision">
-                <mat-icon matChipAvatar>swap_horiz</mat-icon>
-                Superseded
-              </mat-chip>
-            </mat-chip-set>
+          <div class="filter-menus">
+            <mat-button-toggle
+              class="segmented mine-toggle"
+              data-testid="my-decisions-filter"
+              [checked]="showMyDecisionsOnly"
+              (change)="toggleMyDecisions()"
+              matTooltip="Show only decisions you created"
+              matTooltipShowDelay="600">
+              <mat-icon aria-hidden="true">person</mat-icon>My decisions
+            </mat-button-toggle>
 
-            <mat-chip
-              [highlighted]="showMyDecisionsOnly"
-              (click)="toggleMyDecisions()"
-              class="filter-chip my-decisions-chip"
-              matTooltip="Show only decisions you created">
-              <mat-icon matChipAvatar>person</mat-icon>
-              My Decisions
-            </mat-chip>
+            @if (typeFilterOptions.length > 0) {
+              <button type="button" class="menu-filter" data-testid="type-filter"
+                      [class.active]="typeFilter !== null"
+                      [matMenuTriggerFor]="typeMenu"
+                      [attr.aria-label]="'Type: ' + typeFilterLabel">
+                <span class="menu-filter-name">Type</span>
+                <span class="menu-filter-value">{{ typeFilterLabel }}</span>
+                <mat-icon aria-hidden="true">expand_more</mat-icon>
+              </button>
+              <mat-menu #typeMenu="matMenu" class="list-filter-menu">
+                <button mat-menu-item role="menuitemradio" [attr.aria-checked]="typeFilter === null"
+                        data-testid="type-filter-all" (click)="setTypeFilter(null)">
+                  <mat-icon [class.unchecked]="typeFilter !== null">check</mat-icon>All types
+                </button>
+                <button mat-menu-item role="menuitemradio" [attr.aria-checked]="typeFilter === noTypeFilter"
+                        data-testid="type-filter-none" (click)="setTypeFilter(noTypeFilter)">
+                  <mat-icon [class.unchecked]="typeFilter !== noTypeFilter">check</mat-icon>No type
+                </button>
+                <mat-divider></mat-divider>
+                @for (type of typeFilterOptions; track type) {
+                  <button mat-menu-item role="menuitemradio" [attr.aria-checked]="typeFilter === type"
+                          (click)="setTypeFilter(type)">
+                    <mat-icon [class.unchecked]="typeFilter !== type">check</mat-icon>{{ type }}
+                  </button>
+                }
+              </mat-menu>
+            }
+
+            <!-- The list API returns no spaces yet, so a chosen space matches nothing (docs/TODO.md) -->
+            @if (spaces.length > 1) {
+              <button type="button" class="menu-filter" data-testid="space-filter"
+                      [class.active]="spaceFilter !== null"
+                      [matMenuTriggerFor]="spaceMenu"
+                      [attr.aria-label]="'Space: ' + spaceFilterLabel">
+                <span class="menu-filter-name">Space</span>
+                <span class="menu-filter-value">{{ spaceFilterLabel }}</span>
+                <mat-icon aria-hidden="true">expand_more</mat-icon>
+              </button>
+              <mat-menu #spaceMenu="matMenu" class="list-filter-menu">
+                <button mat-menu-item role="menuitemradio" [attr.aria-checked]="spaceFilter === null"
+                        (click)="setSpaceFilter(null)">
+                  <mat-icon [class.unchecked]="spaceFilter !== null">check</mat-icon>All Spaces
+                </button>
+                <mat-divider></mat-divider>
+                @for (space of spaces; track space.id) {
+                  <button mat-menu-item role="menuitemradio" [attr.aria-checked]="spaceFilter === space.id"
+                          (click)="setSpaceFilter(space.id)">
+                    <mat-icon [class.unchecked]="spaceFilter !== space.id">check</mat-icon>{{ space.name }}
+                    @if (space.is_default) {
+                      <span class="default-badge">(Default)</span>
+                    }
+                  </button>
+                }
+              </mat-menu>
+            }
           </div>
+        </div>
 
-          @if (spaces.length > 1) {
-            <div class="space-filter">
-              <mat-form-field appearance="outline" class="space-select">
-                <mat-label>Filter by Space</mat-label>
-                <mat-select [(ngModel)]="spaceFilter" (selectionChange)="filterDecisions()">
-                  <mat-option [value]="null">All Spaces</mat-option>
-                  @for (space of spaces; track space.id) {
-                    <mat-option [value]="space.id">
-                      {{ space.name }}
-                      @if (space.is_default) {
-                        <span class="default-badge">(Default)</span>
-                      }
-                    </mat-option>
-                  }
-                </mat-select>
-                <mat-icon matPrefix>folder</mat-icon>
-              </mat-form-field>
-            </div>
+        <div class="result-summary">
+          <span class="result-count" data-testid="decision-count" aria-live="polite">
+            @if (isLoading) {
+              &nbsp;
+            } @else if (hasActiveFilters()) {
+              <strong>{{ filteredDecisions.length }}</strong> of {{ decisions.length }} {{ decisions.length === 1 ? 'decision' : 'decisions' }}
+            } @else {
+              <strong>{{ decisions.length }}</strong> {{ decisions.length === 1 ? 'decision' : 'decisions' }}
+            }
+          </span>
+          @if (hasActiveFilters()) {
+            <button type="button" class="text-action" data-testid="clear-filters" (click)="clearFilters()">
+              Clear filters
+            </button>
           }
-
-          @if (typeFilterOptions.length > 0) {
-            <div class="space-filter">
-              <mat-form-field appearance="outline" class="space-select">
-                <mat-label>Filter by type</mat-label>
-                <mat-select data-testid="type-filter" [(ngModel)]="typeFilter" (selectionChange)="filterDecisions()">
-                  <mat-option [value]="null">All types</mat-option>
-                  <mat-option [value]="noTypeFilter">No type</mat-option>
-                  @for (type of typeFilterOptions; track type) {
-                    <mat-option [value]="type">{{ type }}</mat-option>
-                  }
-                </mat-select>
-                <mat-icon matPrefix>label</mat-icon>
-              </mat-form-field>
-            </div>
-          }
-        </mat-card-content>
-      </mat-card>
+        </div>
+      </div>
 
       @if (isLoading) {
         <div class="loading-container">
@@ -212,23 +244,22 @@ import {
           <p class="loading-text">Loading decisions...</p>
         </div>
       } @else if (filteredDecisions.length === 0) {
-        <mat-card class="empty-state" appearance="outlined">
+        <mat-card class="empty-state" appearance="outlined" data-testid="decision-list-empty">
           <mat-card-content>
             <div class="empty-icon-container">
-              <mat-icon>{{ searchTerm || statusFilter ? 'search_off' : 'description' }}</mat-icon>
+              <mat-icon>{{ hasActiveFilters() ? 'search_off' : 'description' }}</mat-icon>
             </div>
-            <h2>{{ searchTerm || statusFilter ? 'No matching decisions' : 'No decisions yet' }}</h2>
-            <p>{{ searchTerm || statusFilter ? 'Try adjusting your search or filters' : 'Create your first decision record to start documenting choices that matter' }}</p>
-            @if (!searchTerm && !statusFilter && !authService.isMasterAccount && userDomain) {
+            <h2>{{ hasActiveFilters() ? 'No matching decisions' : 'No decisions yet' }}</h2>
+            <p>{{ hasActiveFilters() ? emptyFilteredMessage : 'Create your first decision record to start documenting choices that matter' }}</p>
+            @if (!hasActiveFilters() && !authService.isMasterAccount && userDomain) {
               <button mat-flat-button color="primary" class="create-btn" (click)="openCreateModal()">
                 <mat-icon>add</mat-icon>
                 Create Your First Decision
               </button>
             }
-            @if (searchTerm || statusFilter) {
-              <button mat-stroked-button color="primary" (click)="clearFilters()">
-                <mat-icon>clear_all</mat-icon>
-                Clear Filters
+            @if (hasActiveFilters()) {
+              <button mat-stroked-button color="primary" data-testid="empty-clear-filters" (click)="clearFilters()">
+                Clear filters
               </button>
             }
           </mat-card-content>
@@ -449,8 +480,30 @@ import {
     </div>
   `,
   styles: [`
+    /*
+     * The list page. The decisions are the content: the heading is one line
+     * (the organisation's name and the one primary action) and finding and
+     * filtering is a single toolbar directly above the list.
+     */
+    :host {
+      --list-ink: #1a1a1a;
+      --list-ink-secondary: #5f6368;
+      --list-control-border: #bfc5ce;
+      --list-control-hover: #f3f4f7;
+      --list-selected-bg: #e8eaf6;
+      --list-selected-ink: #283593;
+      --list-focus: #3f51b5;
+      --list-control-height: 36px;
+    }
+
+    @media (pointer: coarse) {
+      :host {
+        --list-control-height: 44px;
+      }
+    }
+
     .decision-list-container {
-      padding: 32px;
+      padding: 24px 32px 32px;
       max-width: 1400px;
       margin: 0 auto;
     }
@@ -458,25 +511,25 @@ import {
     .header {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
-      margin-bottom: 32px;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
     }
 
-    .header-content h1 {
-      margin: 0 0 4px 0;
-      font-size: 32px;
-      font-weight: 400;
-      color: #1a1a1a;
-    }
-
-    .subtitle {
+    .list-title {
       margin: 0;
-      color: #666;
-      font-size: 14px;
+      min-width: 0;
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--list-ink);
+      overflow-wrap: anywhere;
     }
 
     .new-decision-btn {
-      padding: 0 24px;
+      flex: 0 0 auto;
+      padding: 0 20px;
       height: 40px;
       font-weight: 500;
       letter-spacing: 0.25px;
@@ -486,164 +539,409 @@ import {
       margin-right: 8px;
     }
 
-    .filter-card {
-      margin-bottom: 24px;
-      border-radius: 12px;
-    }
-
-    .filter-row {
+    /* Toolbar: one row on a laptop, two on a tablet, search plus a Filters button on a phone */
+    .list-toolbar {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
       flex-wrap: wrap;
-      gap: 16px;
+      align-items: center;
+      gap: 8px 12px;
+      margin-bottom: 20px;
     }
 
-    .search-wrapper {
-      flex: 1;
-      max-width: 400px;
-      min-width: 250px;
+    .search-field {
+      order: 1;
+      flex: 0 1 260px;
+      min-width: 180px;
       display: flex;
       align-items: center;
-      position: relative;
-      background: #f8f9fa;
-      border: 2px solid #e9ecef;
-      border-radius: 12px;
-      padding: 0 16px;
-      height: 48px;
-      transition: all 0.2s ease;
+      height: var(--list-control-height);
+      box-sizing: border-box;
+      padding: 0 4px 0 10px;
+      background: #fff;
+      border: 1px solid var(--list-control-border);
+      border-radius: 8px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
-    .search-wrapper:focus-within {
-      border-color: #1976d2;
-      background: #fff;
-      box-shadow: 0 0 0 4px rgba(25, 118, 210, 0.1);
+    .search-field:hover {
+      border-color: #9aa1ac;
+    }
+
+    .search-field:focus-within {
+      border-color: var(--list-focus);
+      box-shadow: 0 0 0 1px var(--list-focus);
     }
 
     .search-icon {
-      color: #9e9e9e;
-      margin-right: 12px;
-      font-size: 22px;
-    }
-
-    .search-wrapper:focus-within .search-icon {
-      color: #1976d2;
+      flex: 0 0 auto;
+      font-size: 20px;
+      width: 20px;
+      height: 20px;
+      margin-right: 6px;
+      color: var(--list-ink-secondary);
     }
 
     .search-input {
       flex: 1;
+      min-width: 0;
+      height: 100%;
       border: none;
       background: transparent;
-      font-size: 15px;
-      color: #333;
       outline: none;
-      height: 100%;
+      font: inherit;
+      font-size: 14px;
+      color: var(--list-ink);
     }
 
     .search-input::placeholder {
-      color: #9e9e9e;
+      color: #6b7079;
     }
 
-    .clear-btn {
+    .search-input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
+    .search-clear {
+      flex: 0 0 auto;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #e0e0e0;
-      border: none;
-      border-radius: 50%;
-      width: 24px;
-      height: 24px;
-      cursor: pointer;
+      width: 28px;
+      height: 28px;
       padding: 0;
-      transition: all 0.2s ease;
-    }
-
-    .clear-btn:hover {
-      background: #bdbdbd;
-    }
-
-    .clear-btn mat-icon {
-      font-size: 16px;
-      width: 16px;
-      height: 16px;
-      color: #666;
-    }
-
-    .results-badge {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 16px;
-      background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
-      border-radius: 24px;
-      white-space: nowrap;
-    }
-
-    .results-badge .count {
-      font-size: 18px;
-      font-weight: 600;
-      color: #1565c0;
-    }
-
-    .results-badge .label {
-      font-size: 13px;
-      color: #5c8bc7;
-    }
-
-    .status-filters {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-top: 16px;
-      flex-wrap: wrap;
-    }
-
-    .filter-label {
-      font-size: 14px;
-      color: #666;
-      font-weight: 500;
-    }
-
-    .filter-chip {
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--list-ink-secondary);
       cursor: pointer;
-      transition: all 0.2s ease;
     }
 
-    .filter-chip:hover {
-      transform: scale(1.02);
+    .search-clear:hover {
+      background: var(--list-control-hover);
+      color: var(--list-ink);
     }
 
-    .filter-chip mat-icon {
+    .search-clear mat-icon {
       font-size: 18px;
       width: 18px;
       height: 18px;
     }
 
-    .my-decisions-chip {
-      margin-left: 16px;
-      border-left: 1px solid #ddd;
-      padding-left: 16px;
+    .filters {
+      order: 2;
+      display: flex;
+      align-items: center;
+      gap: 8px 12px;
+      min-width: 0;
     }
 
-    .my-decisions-chip[highlighted] {
-      background: #e8f5e9 !important;
-      color: #2e7d32 !important;
+    .filter-menus {
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
 
-    .space-filter {
-      margin-top: 16px;
-      padding-top: 16px;
-      border-top: 1px solid #eee;
+    .result-summary {
+      order: 3;
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      font-size: 13px;
+      color: var(--list-ink-secondary);
+      font-variant-numeric: tabular-nums;
     }
 
-    .space-select {
-      min-width: 200px;
+    .result-count strong {
+      font-weight: 600;
+      color: var(--list-ink);
+    }
+
+    .text-action {
+      height: var(--list-control-height);
+      padding: 0 8px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      color: #3949ab;
+      cursor: pointer;
+    }
+
+    .text-action:hover {
+      background: var(--list-selected-bg);
+    }
+
+    /* Segmented status control and the "My decisions" toggle (Material button toggles) */
+    .segmented {
+      --mat-standard-button-toggle-height: calc(var(--list-control-height) - 2px);
+      --mat-standard-button-toggle-shape: 8px;
+      --mat-standard-button-toggle-divider-color: var(--list-control-border);
+      --mat-standard-button-toggle-background-color: #fff;
+      --mat-standard-button-toggle-text-color: #3c4043;
+      --mat-standard-button-toggle-selected-state-background-color: var(--list-selected-bg);
+      --mat-standard-button-toggle-selected-state-text-color: var(--list-selected-ink);
+      --mat-standard-button-toggle-label-text-size: 14px;
+      --mat-standard-button-toggle-label-text-weight: 500;
+      --mat-standard-button-toggle-label-text-tracking: 0;
+      --mat-standard-button-toggle-state-layer-color: #1a1a1a;
+      --mat-standard-button-toggle-hover-state-layer-opacity: 0.04;
+      --mat-standard-button-toggle-focus-state-layer-opacity: 0.08;
+      flex: 0 0 auto;
+    }
+
+    :host ::ng-deep .segmented .mat-button-toggle-label-content {
+      padding: 0 12px;
+    }
+
+    :host ::ng-deep .segmented .mat-button-toggle-checked .mat-button-toggle-label-content {
+      font-weight: 600;
+    }
+
+    :host ::ng-deep .segmented .mat-button-toggle-button:focus-visible {
+      outline: 2px solid var(--list-focus);
+      outline-offset: -3px;
+      border-radius: 8px;
+    }
+
+    .status-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      margin-right: 7px;
+      border-radius: 50%;
+      vertical-align: middle;
+      position: relative;
+      top: -1px;
+    }
+
+    .status-dot-proposed { background: #ef6c00; }
+    .status-dot-accepted { background: #2e7d32; }
+    .status-dot-archived { background: #78909c; }
+    .status-dot-superseded { background: #1565c0; }
+
+    .mine-toggle mat-icon {
+      font-size: 18px;
+      width: 18px;
+      height: 18px;
+      margin-right: 6px;
+      position: relative;
+      top: -1px;
+    }
+
+    /* Menu buttons: show the chosen value, tinted while a value narrows the list */
+    .menu-filter,
+    .filters-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: var(--list-control-height);
+      box-sizing: border-box;
+      padding: 0 8px 0 12px;
+      border: 1px solid var(--list-control-border);
+      border-radius: 8px;
+      background: #fff;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      color: #3c4043;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .menu-filter:hover,
+    .filters-toggle:hover {
+      background: var(--list-control-hover);
+    }
+
+    .menu-filter:focus-visible,
+    .filters-toggle:focus-visible,
+    .text-action:focus-visible,
+    .search-clear:focus-visible {
+      outline: 2px solid var(--list-focus);
+      outline-offset: 2px;
+    }
+
+    .menu-filter-name {
+      color: var(--list-ink-secondary);
+      font-weight: 400;
+    }
+
+    .menu-filter-value {
+      max-width: 200px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .menu-filter mat-icon,
+    .filters-toggle mat-icon {
+      font-size: 20px;
+      width: 20px;
+      height: 20px;
+      color: var(--list-ink-secondary);
+    }
+
+    .menu-filter.active,
+    .filters-toggle.active {
+      background: var(--list-selected-bg);
+      border-color: #9fa8da;
+      color: var(--list-selected-ink);
+    }
+
+    .menu-filter.active .menu-filter-name,
+    .menu-filter.active mat-icon,
+    .filters-toggle.active mat-icon {
+      color: var(--list-selected-ink);
+    }
+
+    .menu-filter.active .menu-filter-value {
+      font-weight: 600;
+    }
+
+    ::ng-deep .list-filter-menu.mat-mdc-menu-panel {
+      max-width: 340px;
+      --mat-menu-item-label-text-size: 14px;
+      --mat-menu-item-label-text-tracking: 0;
+    }
+
+    @media (pointer: fine) {
+      ::ng-deep .list-filter-menu .mat-mdc-menu-item {
+        min-height: 40px;
+      }
+    }
+
+    ::ng-deep .list-filter-menu .mat-mdc-menu-item .mat-icon {
+      color: var(--list-selected-ink);
+    }
+
+    ::ng-deep .list-filter-menu .mat-mdc-menu-item .mat-icon.unchecked {
+      visibility: hidden;
+    }
+
+    /* Only on a phone */
+    .filters-toggle {
+      display: none;
+      order: 2;
+      padding: 0 12px;
+    }
+
+    .filters-toggle[aria-expanded="true"] {
+      border-color: #9aa1ac;
+      background: var(--list-control-hover);
+    }
+
+    .filters-toggle-count {
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      box-sizing: border-box;
+      border-radius: 10px;
+      background: var(--list-selected-ink);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 20px;
+      text-align: center;
     }
 
     .default-badge {
       font-size: 11px;
-      color: #888;
+      color: #6b7079;
       margin-left: 4px;
+    }
+
+    /* Tablet and small laptop: search and count on the first row, filters on the second */
+    @media (max-width: 1199px) {
+      .search-field {
+        flex: 1 1 260px;
+        max-width: 420px;
+      }
+
+      .result-summary {
+        order: 2;
+      }
+
+      .filters {
+        order: 3;
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+      }
+    }
+
+    /* Phone: search and a Filters button; the filters open below them */
+    @media (max-width: 599px) {
+      .header {
+        align-items: flex-start;
+      }
+
+      .list-title {
+        font-size: 24px;
+        padding-top: 6px;
+      }
+
+      .new-decision-btn {
+        height: 44px;
+        padding: 0 16px;
+      }
+
+      .list-toolbar {
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+
+      .search-field {
+        flex: 1 1 0;
+        max-width: none;
+        min-width: 0;
+      }
+
+      .filters-toggle {
+        display: inline-flex;
+      }
+
+      .filters {
+        display: none;
+        order: 3;
+        flex: 1 1 100%;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .filters.open {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      /* Five statuses do not fit 360 px: the row scrolls sideways, nothing is cropped */
+      .status-scroll {
+        overflow-x: auto;
+        margin: 0 -16px;
+        padding: 0 16px;
+        scrollbar-width: none;
+        /* Fade the edges so a cut-off status reads as "scroll for more" */
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 calc(100% - 32px), transparent 100%);
+        mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 calc(100% - 32px), transparent 100%);
+      }
+
+      .status-scroll::-webkit-scrollbar {
+        display: none;
+      }
+
+      .filter-menus {
+        flex-wrap: wrap;
+      }
+
+      .result-summary {
+        order: 4;
+        flex: 1 1 100%;
+        margin-left: 0;
+        justify-content: space-between;
+      }
     }
 
     .loading-container {
@@ -1183,30 +1481,8 @@ import {
         padding: 16px;
       }
 
-      .header {
-        flex-direction: column;
-        gap: 16px;
-      }
-
-      .new-decision-btn {
-        width: 100%;
-      }
-
       .decisions-grid {
         grid-template-columns: 1fr;
-      }
-
-      .filter-row {
-        flex-direction: column;
-        align-items: stretch;
-      }
-
-      .search-wrapper {
-        max-width: none;
-      }
-
-      .results-badge {
-        justify-content: center;
       }
     }
   `]
@@ -1214,6 +1490,18 @@ import {
 export class DecisionListComponent implements OnInit, OnDestroy {
   @ViewChild('adminOnboardingDialog') adminOnboardingDialog!: TemplateRef<any>;
   @ViewChild('slackWelcomeDialog') slackWelcomeDialog!: TemplateRef<any>;
+  @ViewChild('searchInput') searchInput?: ElementRef<HTMLInputElement>;
+
+  /** The statuses a decision can have, in the order of its life; the hints are the segment tooltips. */
+  readonly statusOptions = [
+    { value: 'proposed', label: 'Proposed', hint: 'Decisions under discussion, awaiting approval' },
+    { value: 'accepted', label: 'Accepted', hint: 'Approved decisions that are currently in effect' },
+    { value: 'archived', label: 'Archived', hint: 'Decisions that are no longer in use but kept for reference' },
+    { value: 'superseded', label: 'Superseded', hint: 'Decisions replaced by a newer decision' }
+  ];
+
+  /** On a phone the filters sit behind one button; wider layouts always show them. */
+  filtersOpen = false;
 
   decisions: Decision[] = [];
   filteredDecisions: Decision[] = [];
@@ -1615,6 +1903,73 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     this.typeFilter = null;
     this.showMyDecisionsOnly = false;
     this.filterDecisions();
+  }
+
+  setTypeFilter(type: string | null): void {
+    this.typeFilter = type;
+    this.filterDecisions();
+  }
+
+  setSpaceFilter(spaceId: number | null): void {
+    this.spaceFilter = spaceId;
+    this.filterDecisions();
+  }
+
+  /** Clear the search; Escape in a search that is already empty does nothing here. */
+  clearSearch(event?: Event): void {
+    if (!this.searchTerm) return;
+    event?.preventDefault();
+    this.searchTerm = '';
+    this.filterDecisions();
+    this.searchInput?.nativeElement.focus();
+  }
+
+  /** "/" moves to the search, as in most list tools, unless the person is typing or a dialog is open. */
+  @HostListener('document:keydown', ['$event'])
+  onDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+    if (this.dialog.openDialogs.length > 0 || !this.searchInput) return;
+    event.preventDefault();
+    this.searchInput.nativeElement.focus();
+  }
+
+  /** The page title: the organisation's name, which the list did not show before; its domain when it has none. */
+  get organisationName(): string {
+    const user = this.authService.currentUser?.user as User | null | undefined;
+    const tenant = user?.tenant_info;
+    if (tenant?.name && (!this.userDomain || tenant.domain === this.userDomain)) {
+      return tenant.name;
+    }
+    return this.userDomain || 'Decisions';
+  }
+
+  get typeFilterLabel(): string {
+    if (this.typeFilter === null) return 'All';
+    return this.typeFilter === this.noTypeFilter ? 'No type' : this.typeFilter;
+  }
+
+  get spaceFilterLabel(): string {
+    if (this.spaceFilter === null) return 'All';
+    return this.spaces.find(space => space.id === this.spaceFilter)?.name || 'All';
+  }
+
+  /** Filters other than the search, for the count on the phone's Filters button. */
+  get activeFilterCount(): number {
+    return [!!this.statusFilter, this.showMyDecisionsOnly, this.typeFilter !== null, this.spaceFilter !== null]
+      .filter(Boolean).length;
+  }
+
+  /** The no-results message echoes the search, so the person can see what to change. */
+  get emptyFilteredMessage(): string {
+    const others = this.activeFilterCount > 0;
+    if (this.searchTerm) {
+      return others
+        ? `Nothing matches “${this.searchTerm}” with the filters you chose.`
+        : `Nothing matches “${this.searchTerm}”. The search looks in titles, context and decision text.`;
+    }
+    return 'No decisions match the filters you chose.';
   }
 
   hasActiveFilters(): boolean {

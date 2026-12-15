@@ -90,7 +90,7 @@ async function sectionLabels(modal: Locator): Promise<string[]> {
 
 async function openList(page: Page, domain: string): Promise<void> {
   await page.goto(`/${domain}`);
-  await expect(page.locator('h1')).toContainText('Decision Records');
+  await expect(page.locator('[data-testid="decision-list-toolbar"]')).toBeVisible();
 }
 
 async function createDecision(page: Page, title: string, type?: string): Promise<void> {
@@ -289,8 +289,8 @@ test.describe('Decision templates', () => {
     await bulk.locator('[data-testid="bulk-type-set"]').click();
     expect((await applied).status()).toBe(200);
     await openList(page, admin.domain);
-    await openSelect(page, 'type-filter');
-    await page.locator('mat-option', { hasText: /^\s*Supplier or partner\s*$/ }).click();
+    await page.locator('[data-testid="type-filter"]').click();
+    await page.getByRole('menuitemradio', { name: 'Supplier or partner' }).click();
     await expect(page.locator('.decision-card')).toHaveCount(1);
     await expect(page.locator('.decision-card')).toContainText('Second supplier');
   });
@@ -353,7 +353,7 @@ test.describe('Decision templates', () => {
     expect(template.show_notice).toBe(false);
 
     await page.reload();
-    await expect(page.locator('h1')).toContainText('Decision Records');
+    await expect(page.locator('[data-testid="decision-list-toolbar"]')).toBeVisible();
     await expect(page.locator('[data-testid="decision-template-notice"]')).toHaveCount(0);
   });
 
