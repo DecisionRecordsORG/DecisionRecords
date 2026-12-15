@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Decision list: a tidier decision card
+
+- The status shows once, as the chip with its icon and word. The id, which repeated the status in its colour, is now a plain grey label
+- The id and the decision's type share the card's first line; the type is shortened only when it is longer than the card, and is in full in its tooltip
+- Titles and previews stop at two lines (the preview no longer keeps a minimum height or ends in "..." after 150 characters)
+- The facts are one line along the bottom, left to right: status, author, date. The date leaves out the year when it is this year, with the full date in its tooltip. Cards in a row are the same height with their facts on the same line
+- The whole card can be reached with the keyboard: the title is a button that opens the decision, with a focus ring around the card. Hovering darkens the card's border instead of lifting it
+- The "Proposed" text is a darker orange, to reach 4.5:1 contrast on its tint
+
 ### Decision list: the organisation's name and one toolbar
 
 - The decision list's title is the organisation's name (its domain when it has none), on one line with "New Decision"; the "Decision Records / Track and manage your decision records" heading is gone

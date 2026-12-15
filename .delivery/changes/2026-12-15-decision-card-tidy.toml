@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-15-decision-card-tidy"
+title = "Decision list: a tidier decision card"
+summary = "Shared core, frontend only (decision-list.component.ts). The decision card showed the status twice (an id badge tinted in the status colour and a status chip), kept a 48 px minimum preview height cut at 150 characters, and spread its footer with space-between so the type chip sat in the middle and was truncated on a phone, with author and date stacked on the right. Now: a first line with the id as a plain grey label and the decision type (ellipsis only beyond the card width, full type in the tooltip); the title, two lines at most; the context preview, two lines at most and left out when empty; the infrastructure tags as before; and one line of facts on the bottom edge, left-aligned: the status chip (icon and word, the only place the status shows), the author, the date (without the year when it is this year; full date in the tooltip, a time element with datetime). Cards are flex columns in the existing grid, so cards in a row share height and their facts line. The title is a button whose ::after covers the card: the whole card is still one click target and is now one tab stop with a focus ring on the card; hover darkens the border instead of lifting the card. The proposed chip text is #c43e00 for 4.5:1 on its tint. The status-chip class and decision-card-type test id are kept. Unit specs in decision-list.component.spec.ts; browser test e2e/tests/decision-card.spec.ts. At 1440x900 with nine demo cards, nine are fully visible instead of six; at 390x844, three instead of two. The website's hero screenshots are retaken in a held website pull request."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "candidate"
