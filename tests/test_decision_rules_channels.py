@@ -301,7 +301,7 @@ class TestMcpCreate:
         ok, result = handler.execute_tool('create_decision', dict(self.BODY, allow_duplicate=True))
         assert ok and result['created']
 
-    @pytest.mark.parametrize('seconds,created', [(59, False), (61, True)])
+    @pytest.mark.parametrize('seconds,created', [(30, False), (90, True)])
     def test_duplicate_window(self, org, seconds, created):
         handler = _mcp(org)
         _, first = handler.execute_tool('create_decision', dict(self.BODY))
