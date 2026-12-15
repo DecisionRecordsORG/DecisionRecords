@@ -392,4 +392,92 @@ describe('DecisionListComponent', () => {
       expect(component.organisationName).toBe('example.com');
     }));
   });
+
+  describe('decision card', () => {
+    const thisYear = new Date().getFullYear();
+    const cardDecisions: Decision[] = [
+      {
+        ...mockDecisions[0],
+        display_id: 'ADR-1',
+        decision_type: 'Infrastructure and operations',
+        created_at: `${thisYear}-03-04T10:00:00Z`,
+        created_by: { id: 1, email: 'test@example.com', name: 'Test User' } as any
+      },
+      { ...mockDecisions[1], display_id: 'ADR-2', context: '', created_at: '2024-01-03T00:00:00Z', created_by: undefined },
+      { ...mockDecisions[2], display_id: 'ADR-3', status: 'superseded' }
+    ];
+
+    function cardEls(): HTMLElement[] {
+      fixture.detectChanges();
+      return Array.from(fixture.nativeElement.querySelectorAll('.decision-card'));
+    }
+
+    it('shows the status once, as a chip with an icon and a word; the id is a plain label', fakeAsync(() => {
+      loadPage(cardDecisions);
+      tick();
+      const [first] = cardEls();
+
+      expect(first.querySelectorAll('.status-chip').length).toBe(1);
+      expect(first.querySelector('.status-chip')?.textContent?.trim()).toContain('Accepted');
+      expect(first.querySelector('.status-chip mat-icon')?.textContent?.trim()).toBe('check_circle');
+      expect(first.querySelector('[class*="status-badge"]')).toBeNull();
+      const id = first.querySelector('[data-testid="decision-card-id"]') as HTMLElement;
+      expect(id.textContent?.trim()).toBe('ADR-1');
+      expect(id.className).not.toContain('status');
+    }));
+
+    it('puts id and type on the first line, then the title, the preview and one line of facts', fakeAsync(() => {
+      loadPage(cardDecisions);
+      tick();
+      const [first] = cardEls();
+
+      const type = first.querySelector('.card-kicker [data-testid="decision-card-type"]') as HTMLElement;
+      expect(type.textContent?.trim()).toBe('Infrastructure and operations');
+      expect(type.getAttribute('title')).toBe('Infrastructure and operations');
+      expect(first.querySelector('h2.card-title')?.textContent?.trim()).toBe('Use Angular for Frontend');
+      expect(first.querySelector('[data-testid="decision-card-preview"]')?.textContent?.trim()).toBe('We need a frontend framework');
+      const facts = first.querySelector('[data-testid="decision-card-facts"]') as HTMLElement;
+      expect(facts.querySelector('[data-testid="decision-card-author"]')?.textContent?.trim()).toBe('Test User');
+      const date = facts.querySelector('[data-testid="decision-card-date"]') as HTMLElement;
+      expect(date.tagName).toBe('TIME');
+      expect(date.textContent?.trim()).toBe('Mar 4');
+      expect(date.getAttribute('title')).toBe(`4 March ${thisYear}`);
+    }));
+
+    it('gives the year for dates in other years, and leaves out an empty preview and a missing author', fakeAsync(() => {
+      loadPage(cardDecisions);
+      tick();
+      const second = cardEls()[1];
+
+      expect(second.querySelector('[data-testid="decision-card-date"]')?.textContent?.trim()).toBe('Jan 3, 2024');
+      expect(second.querySelector('[data-testid="decision-card-preview"]')).toBeNull();
+      expect(second.querySelector('[data-testid="decision-card-author"]')).toBeNull();
+      expect(second.querySelector('[data-testid="decision-card-type"]')).toBeNull();
+    }));
+
+    it('shows a superseded decision with the superseded chip', fakeAsync(() => {
+      loadPage(cardDecisions);
+      tick();
+      const chip = cardEls()[2].querySelector('.status-chip') as HTMLElement;
+
+      expect(chip.classList).toContain('status-superseded');
+      expect(chip.textContent).toContain('Superseded');
+      expect(chip.querySelector('mat-icon')?.textContent?.trim()).toBe('swap_horiz');
+    }));
+
+    it('opens the decision from its title button, which is the card\'s one tab stop', fakeAsync(() => {
+      loadPage(cardDecisions);
+      tick();
+      const open = spyOn(component, 'openDecisionModal');
+      const [first] = cardEls();
+      const buttons = first.querySelectorAll('button');
+
+      expect(buttons.length).toBe(1);
+      const button = buttons[0] as HTMLButtonElement;
+      expect(button.getAttribute('type')).toBe('button');
+      expect(button.textContent?.trim()).toBe('Use Angular for Frontend');
+      button.click();
+      expect(open).toHaveBeenCalledWith(cardDecisions[0]);
+    }));
+  });
 });

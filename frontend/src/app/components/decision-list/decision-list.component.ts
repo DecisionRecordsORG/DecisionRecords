@@ -267,48 +267,49 @@ import {
       } @else {
         <div class="decisions-grid">
           @for (decision of filteredDecisions; track decision.id) {
-            <mat-card class="decision-card" appearance="outlined" (click)="openDecisionModal(decision)">
-              <mat-card-header>
-                <div class="card-header-content">
-                  <div class="decision-id-badge" [ngClass]="'status-badge-' + decision.status">
-                    {{ decision.display_id || 'ADR-' + decision.id }}
-                  </div>
-                  <mat-card-title>{{ decision.title }}</mat-card-title>
-                </div>
-              </mat-card-header>
-              <mat-card-content>
-                <p class="context-preview">{{ decision.context | slice:0:150 }}{{ decision.context.length > 150 ? '...' : '' }}</p>
-                @if (decision.infrastructure && decision.infrastructure.length > 0) {
-                  <div class="infrastructure-tags">
-                    @for (infra of decision.infrastructure.slice(0, 3); track infra.id) {
-                      <span class="infra-tag" [attr.data-type]="infra.type">
-                        <mat-icon class="infra-icon">{{ getInfraIcon(infra.type) }}</mat-icon>
-                        {{ infra.name }}
-                      </span>
-                    }
-                    @if (decision.infrastructure.length > 3) {
-                      <span class="infra-more">+{{ decision.infrastructure.length - 3 }} more</span>
-                    }
-                  </div>
+            <!--
+              One card per decision: what it is (id and type), the title, a short preview,
+              then one line of facts. The title is the button that opens the decision; it
+              stretches over the whole card, so the card is one click target and one tab stop.
+            -->
+            <mat-card class="decision-card" appearance="outlined" [attr.data-status]="decision.status">
+              <div class="card-kicker">
+                <span class="decision-id" data-testid="decision-card-id">{{ decision.display_id || 'ADR-' + decision.id }}</span>
+                @if (decision.decision_type) {
+                  <span class="decision-type" data-testid="decision-card-type" [attr.title]="decision.decision_type">{{ decision.decision_type }}</span>
                 }
-              </mat-card-content>
-              <mat-card-footer>
-                <div class="card-footer">
-                  <div class="status-chip" [ngClass]="'status-' + decision.status">
-                    <mat-icon class="status-icon">{{ getStatusIcon(decision.status) }}</mat-icon>
-                    {{ decision.status | titlecase }}
-                  </div>
-                  @if (decision.decision_type) {
-                    <span class="decision-type-chip" data-testid="decision-card-type">{{ decision.decision_type }}</span>
+              </div>
+              <h2 class="card-title">
+                <button type="button" class="card-open" data-testid="decision-card-open"
+                        (click)="openDecisionModal(decision)">{{ decision.title }}</button>
+              </h2>
+              @if (decision.context) {
+                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | slice:0:400 }}</p>
+              }
+              @if (decision.infrastructure && decision.infrastructure.length > 0) {
+                <div class="infrastructure-tags">
+                  @for (infra of decision.infrastructure.slice(0, 3); track infra.id) {
+                    <span class="infra-tag" [attr.data-type]="infra.type">
+                      <mat-icon class="infra-icon">{{ getInfraIcon(infra.type) }}</mat-icon>
+                      {{ infra.name }}
+                    </span>
                   }
-                  <div class="card-meta">
-                    @if (decision.created_by) {
-                      <span class="author">{{ decision.created_by.name || decision.created_by.email }}</span>
-                    }
-                    <span class="date">{{ decision.created_at | date:'MMM d, y' }}</span>
-                  </div>
+                  @if (decision.infrastructure.length > 3) {
+                    <span class="infra-more">+{{ decision.infrastructure.length - 3 }} more</span>
+                  }
                 </div>
-              </mat-card-footer>
+              }
+              <div class="card-facts" data-testid="decision-card-facts">
+                <span class="status-chip" [ngClass]="'status-' + decision.status">
+                  <mat-icon class="status-icon" aria-hidden="true">{{ getStatusIcon(decision.status) }}</mat-icon>{{ decision.status | titlecase }}
+                </span>
+                @if (decision.created_by) {
+                  <span class="fact author" data-testid="decision-card-author">{{ decision.created_by.name || decision.created_by.email }}</span>
+                }
+                <time class="fact date" data-testid="decision-card-date"
+                      [attr.datetime]="decision.created_at"
+                      [attr.title]="decision.created_at | date:'d MMMM y'">{{ decision.created_at | date:cardDateFormat(decision.created_at) }}</time>
+              </div>
             </mat-card>
           }
         </div>
@@ -1011,60 +1012,112 @@ import {
     .decisions-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-      gap: 20px;
+      gap: 16px;
     }
 
+    /*
+     * Decision card. Cards in a row share the row's height (grid stretch) and
+     * the facts line sits on the bottom edge, so the lines of a row align.
+     */
     .decision-card {
-      cursor: pointer;
-      transition: all 0.2s ease;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      padding: 16px 18px 14px;
       border-radius: 12px;
-      overflow: hidden;
+      cursor: pointer;
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
     }
 
     .decision-card:hover {
-      transform: translateY(-4px);
-      box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+      border-color: #9aa1ac;
+      box-shadow: 0 2px 10px rgba(26, 26, 26, 0.08);
     }
 
-    .card-header-content {
-      width: 100%;
+    .decision-card:has(.card-open:focus-visible) {
+      outline: 2px solid #3f51b5;
+      outline-offset: 2px;
     }
 
-    .decision-id-badge {
-      display: inline-block;
+    .card-kicker {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
       font-size: 12px;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 6px;
-      margin-bottom: 8px;
-      letter-spacing: 0.5px;
+      line-height: 16px;
+      color: #5f6368;
     }
 
-    .status-badge-proposed { background: #fff3e0; color: #e65100; }
-    .status-badge-accepted { background: #e8f5e9; color: #2e7d32; }
-    .status-badge-archived { background: #eceff1; color: #546e7a; }
-    .status-badge-superseded { background: #e3f2fd; color: #1565c0; }
+    .decision-id {
+      flex: 0 0 auto;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+    }
 
-    mat-card-title {
-      font-size: 18px !important;
-      font-weight: 500 !important;
-      line-height: 1.4 !important;
+    .decision-type {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding-left: 10px;
+      border-left: 1px solid #d5d9df;
+    }
+
+    .card-title {
+      margin: 6px 0 0;
+      font-size: 17px;
+      line-height: 1.35;
+      font-weight: 500;
       color: #1a1a1a;
     }
 
+    /* The title is the card's one control; its ::after covers the card */
+    .card-open {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      width: 100%;
+      padding: 0;
+      border: none;
+      background: none;
+      font: inherit;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .card-open::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+    }
+
+    .card-open:focus {
+      outline: none;
+    }
+
     .context-preview {
-      color: #555;
-      line-height: 1.6;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      margin: 6px 0 0;
       font-size: 14px;
-      min-height: 48px;
-      margin: 8px 0 16px 0;
+      line-height: 1.5;
+      color: #5f6368;
     }
 
     .infrastructure-tags {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin: 16px 0;
+      gap: 6px;
+      margin-top: 10px;
     }
 
     .infra-tag {
@@ -1072,8 +1125,8 @@ import {
       align-items: center;
       gap: 4px;
       font-size: 12px;
-      padding: 4px 10px;
-      border-radius: 16px;
+      padding: 2px 8px;
+      border-radius: 12px;
       background: #f5f5f5;
       color: #424242;
       border: 1px solid #e0e0e0;
@@ -1088,30 +1141,34 @@ import {
 
     .infra-more {
       font-size: 12px;
-      color: #888;
-      padding: 4px 10px;
+      color: #6b7079;
+      padding: 2px 4px;
     }
 
-    mat-card-footer {
-      padding: 0 16px 16px 16px;
-    }
-
-    .card-footer {
+    /* One line of facts, left to right: status, who, when */
+    .card-facts {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      padding-top: 12px;
-      border-top: 1px solid #f0f0f0;
+      gap: 10px;
+      min-width: 0;
+      margin-top: auto;
+      padding-top: 14px;
+      font-size: 12px;
+      line-height: 16px;
+      color: #5f6368;
     }
 
     .status-chip {
+      flex: 0 0 auto;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
+      height: 24px;
+      padding: 0 9px 0 6px;
+      box-sizing: border-box;
+      border-radius: 12px;
       font-size: 12px;
       font-weight: 500;
-      padding: 6px 12px;
-      border-radius: 20px;
     }
 
     .status-chip .status-icon {
@@ -1120,30 +1177,29 @@ import {
       height: 16px;
     }
 
-    .status-proposed { background: #fff3e0; color: #e65100; }
+    .status-proposed { background: #fff3e0; color: #c43e00; }
     .status-accepted { background: #e8f5e9; color: #2e7d32; }
     .status-archived { background: #eceff1; color: #546e7a; }
     .status-superseded { background: #e3f2fd; color: #1565c0; }
 
-    .card-meta {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 2px;
-    }
-
-    .card-meta .author {
-      font-size: 12px;
-      color: #666;
-      max-width: 150px;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    .fact {
       white-space: nowrap;
     }
 
-    .card-meta .date {
-      font-size: 11px;
-      color: #999;
+    .fact + .fact {
+      padding-left: 10px;
+      border-left: 1px solid #d5d9df;
+    }
+
+    .author {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .date {
+      flex: 0 0 auto;
+      font-variant-numeric: tabular-nums;
     }
 
     /* Slack Welcome Modal */
@@ -1442,20 +1498,6 @@ import {
       display: flex;
       align-items: center;
       gap: 8px;
-    }
-
-    .decision-type-chip {
-      display: inline-block;
-      max-width: 180px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      padding: 3px 10px;
-      border-radius: 12px;
-      background: #eef2ff;
-      color: #3730a3;
-      font-size: 12px;
-      font-weight: 500;
     }
 
     .onboarding-field {
@@ -1896,7 +1938,13 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     return icons[status] || 'help';
   }
 
-  clearFilters(): void {
+  /** Card dates leave out the year when it is this year; the full date is in the tooltip. */
+  cardDateFormat(value: string | null | undefined): string {
+    if (!value) return 'MMM d, y';
+    return new Date(value).getFullYear() === new Date().getFullYear() ? 'MMM d' : 'MMM d, y';
+  }
+
+    clearFilters(): void {
     this.searchTerm = '';
     this.statusFilter = '';
     this.spaceFilter = null;
