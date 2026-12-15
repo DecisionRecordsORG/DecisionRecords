@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-15-ee-pointer-hero-v2"
+title = "Advance the ee pointer: website hero screenshots with the new toolbar and card"
+summary = "Pointer only. The private submodule now records the website's current commit: the five homepage hero screenshots retaken with the decision list's new toolbar and tidied card, served from /assets/hero/v2/ so the year-long asset cache cannot show the old pictures. The website change is already live. No public code changes and no application behaviour changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
