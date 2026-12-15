@@ -179,6 +179,14 @@ Before building, deploying, or validating anything, identify which artifact is b
 - Configuration that exists only on a server is not known. The hosted service's proxy configuration was in no repository; reading it took a shell on the machine. A sanitised copy now sits beside the other infrastructure notes, with the rule that both change together.
 - Check what a library counts before judging a number. The limiter keeps a default limit per visitor and per endpoint, so "200 a minute" is not one budget, and all files of the web app are one endpoint.
 
+## Website Assets And Deploy Pre-Flight (2026-12-15)
+
+- A file's extension decides whether the website serves it. The Cloudflare worker passes a fixed list of static extensions to the website and redirects everything else to the app; `.webp` is not on the list, so new WebP hero pictures answered a 302 and did not load for about 20 minutes. Use an extension on the list or extend the list first.
+- A changed asset needs a new address. Files under `/assets` are served as immutable for a year, so replacing pictures under the same names left visitors with the old ones for about 45 minutes. Put retaken pictures in a new folder and point the page at it.
+- After a website merge, fetch every new or changed asset through `decisionrecords.org` at its plain address. A cache-busting query string proves the origin has the file and hides what visitors get.
+- A test with a one-second margin on a wall-clock window fails on a slow runner every time, not at random. A duplicate-window test (59 seconds inside a 60-second window) stopped two deploy pre-flights while passing in pull request CI. Keep such margins wide (30 and 90 seconds), and read a repeated pre-flight failure before starting the deploy again.
+- gunicorn's "Perhaps out of memory?" is its wording for any worker it had to kill. On 8 and 9 December the kills followed `WORKER TIMEOUT` while unattended upgrades ran on a one-processor, 898 MB VM without swap; the kernel log had no out-of-memory record. Check the kernel log and what else ran at that minute before concluding.
+
 ## Deployment Rule
 
 Normal production deployments go through GitHub Actions and GitHub Environments. Local Azure CLI deploys are break-glass only and must be documented in the deployment notes for that incident.
