@@ -69,6 +69,15 @@ class TestFixtureDatabase:
         with pytest.raises(RuntimeError, match='must name a database containing "test"'):
             fixture_database_url()
 
+    def test_a_sqlite_file_given_as_test_database_is_per_worker(self, monkeypatch):
+        """tests/test_oauth_concurrency.py suggests TEST_DATABASE_URL=sqlite:////tmp/oauth_test.db."""
+        monkeypatch.setenv('TEST_DATABASE_URL', 'sqlite:////tmp/oauth_test.db')
+        monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw1')
+        assert fixture_database_url() == 'sqlite:////tmp/oauth_test-gw1.db'
+
+        monkeypatch.delenv('PYTEST_XDIST_WORKER')
+        assert fixture_database_url() == 'sqlite:////tmp/oauth_test.db'
+
     def test_in_memory_sqlite_is_not_renamed_for_parallel_workers(self, monkeypatch):
         monkeypatch.delenv('TEST_DATABASE_URL', raising=False)
         monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw1')

@@ -253,8 +253,9 @@ jobs:
   test-backend-postgres:
     name: Backend Tests (PostgreSQL)
     runs-on: ubuntu-24.04
-    # About 17 minutes before 2026-12-16 (password hashing at production cost
-    # in every test, one process); see tests/README.md, "Running in parallel".
+    # 17.5 to 20.7 minutes before 2026-12-16 (password hashing at production
+    # cost in every test, one process), about 5 since; see tests/README.md,
+    # "Running in parallel".
     timeout-minutes: 25
 
     services:

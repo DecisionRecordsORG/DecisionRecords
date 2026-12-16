@@ -146,6 +146,30 @@ class TestEveryBackendSuiteRunIsComplete:
         assert text.count("-n auto") == text.count("pytest-xdist==")
 
 
+    def test_at_least_one_test_is_marked_serial(self):
+        """`pytest -m serial` selecting nothing exits with code 5 and fails the step.
+
+        That is on purpose (the second run fails closed rather than passing
+        empty), so removing the last serial test must also remove the second
+        run from the workflows, and this test says so first.
+        """
+        import ast
+        marked = []
+        for path in sorted((REPO_ROOT / "tests").glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if not (node.name.startswith("Test") or node.name.startswith("test_")):
+                    continue
+                for decorator in node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if isinstance(target, ast.Attribute) and target.attr == "serial" \
+                            and isinstance(target.value, ast.Attribute) and target.value.attr == "mark":
+                        marked.append(f"{path.name}::{node.name}")
+        assert marked, "no test is marked serial: drop the `-m serial` run from the workflows as well"
+
+
 class TestEnterpriseDeployOrder:
     def test_nothing_is_published_before_the_preflight(self, deploy_job):
         order = [

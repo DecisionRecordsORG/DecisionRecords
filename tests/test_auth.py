@@ -161,13 +161,47 @@ class TestPasswordHashCostInTests:
         assert sample_user.password_hash.startswith('scrypt:1024:8:1$')
         assert check_password_hash(sample_user.password_hash, 'testpassword')
 
-    def test_production_default_is_untouched(self):
-        """The application itself still hashes with Werkzeug's default (scrypt, N=2**15)."""
+    def test_the_application_hashes_at_production_cost(self, session, monkeypatch):
+        """With the test-only default taken away, the app's own call sites hash with scrypt N=2**15.
+
+        models.py imported the name at import time; app.py imports it from
+        werkzeug.security where it hashes. Both are put back to the unpatched
+        Werkzeug function, so a cheaper method written into the application
+        itself would show here.
+        """
+        import werkzeug.security
+        import models as models_module
         from tests import conftest
         from werkzeug.security import check_password_hash
-        production_hash = conftest._production_generate_password_hash('testpassword')
-        assert production_hash.startswith('scrypt:32768:8:1$')
-        assert check_password_hash(production_hash, 'testpassword')
+        production = conftest._production_generate_password_hash
+        monkeypatch.setattr(werkzeug.security, 'generate_password_hash', production)
+        monkeypatch.setattr(models_module, 'generate_password_hash', production)
+
+        user = User(email='cost@example.com', sso_domain='example.com', auth_type='local')
+        user.set_password('testpassword')
+        master = MasterAccount(username='cost-check')
+        master.set_password('testpassword')
+
+        for hashed in (user.password_hash, master.password_hash):
+            assert hashed.startswith('scrypt:32768:8:1$')
+            assert check_password_hash(hashed, 'testpassword')
+
+    def test_no_application_call_site_chooses_its_own_method_or_cost(self):
+        """Every generate_password_hash call in the application's modules takes Werkzeug's default."""
+        import ast
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        offenders = []
+        for path in sorted(root.glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
+                if name == 'generate_password_hash' and (len(node.args) > 1 or node.keywords):
+                    offenders.append(f'{path.name}:{node.lineno}')
+        assert offenders == []
 
 
 class TestUserModel:

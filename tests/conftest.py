@@ -69,8 +69,9 @@ def fixture_database_url():
     Run in parallel (pytest-xdist), each worker process gets a database of its
     own, named after the requested one plus the worker id
     (``decisions_test_gw0``, ``decisions_test_gw1``...), so no two workers ever
-    create or drop tables in the same database. In-memory SQLite is already
-    private to each process.
+    create or drop tables in the same database. A SQLite file gets a file per
+    worker (``oauth_test-gw0.db``). In-memory SQLite is already private to each
+    process.
     """
     url = os.environ.get('TEST_DATABASE_URL', '').strip()
     if not url:
@@ -82,7 +83,11 @@ def fixture_database_url():
             f'(got {database_name!r}): the test fixtures drop every table.'
         )
     worker = xdist_worker_id()
-    if worker and not url.startswith('sqlite'):
+    if worker and url.startswith('sqlite'):
+        # A SQLite file (tests/test_oauth_concurrency.py suggests one) gets a
+        # file per worker; in-memory SQLite is left as it is.
+        return _worker_sqlite_file_url(url, worker)
+    if worker:
         return make_url(url).set(database=f'{database_name}_{worker}').render_as_string(hide_password=False)
     return url
 
