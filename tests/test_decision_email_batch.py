@@ -6,13 +6,16 @@ DecisionMailer, deliver_decision_emails).
   every message on it.
 - A failed connect or sign-in stops the batch at once; one log line with the
   count not sent and no addresses.
-- A message the server refuses (one bad address, a 5xx for one recipient) is
-  skipped; the others are sent.
+- A message the server refuses for good (a 5xx for the recipient or for the
+  message) is skipped; the others are sent.
+- A refusal of the whole session (the sender refused, 421, a 4xx such as a
+  rate limit) stops the batch; the rest is counted as not sent.
+- The connection is closed however the batch ends.
 - A connection dropped mid-batch is reopened once; a second drop stops it.
 - A time budget per batch; what is left is not sent, and that is logged.
 - One sending thread per process with a bounded queue: one batch at a time,
   a full queue drops the batch with a log line, and handing a batch over never
-  waits for the mail server.
+  waits for the mail server. stop() ends the thread.
 
 A fake SMTP class stands in for smtplib. Nothing is sent.
 """
@@ -74,6 +77,9 @@ class FakeSMTP:
     def quit(self):
         self.closed = True
 
+    def close(self):
+        self.closed = True
+
     @classmethod
     def all_sent(cls):
         return [address for instance in cls.instances for address in instance.sent]
@@ -90,6 +96,20 @@ def fake_smtp(monkeypatch):
     monkeypatch.setattr('smtplib.SMTP', FakeSMTP)
     monkeypatch.setattr('smtplib.SMTP_SSL', FakeSMTP)
     return FakeSMTP
+
+
+@pytest.fixture
+def mailers():
+    """Build DecisionMailers that are stopped after the test, so no idle thread is left."""
+    made = []
+
+    def make(**options):
+        mailer = DecisionMailer(**options)
+        made.append(mailer)
+        return mailer
+    yield make
+    for mailer in made:
+        assert mailer.stop(5)
 
 
 def log_lines(caplog):
@@ -175,6 +195,88 @@ class TestRefusedRecipients:
         assert send_batch(SETTINGS, batch(3)) == 2
 
 
+class TestRefusedSession:
+    """A refusal that is about the session, not about one message, stops the batch:
+    every further message would be refused too (or would make a rate limit worse)."""
+
+    @pytest.mark.parametrize('error', [
+        smtplib.SMTPSenderRefused(550, b'Sender not allowed', 'noreply@example.test'),
+        smtplib.SMTPSenderRefused(451, b'Try again later', 'noreply@example.test'),
+        smtplib.SMTPDataError(421, b'Service not available, closing channel'),
+        smtplib.SMTPDataError(450, b'Too many messages, slow down'),
+        smtplib.SMTPDataError(451, b'Rate limit exceeded'),
+        smtplib.SMTPDataError(452, b'Insufficient system storage'),
+        smtplib.SMTPRecipientsRefused({'member2@acme.test': (421, b'Closing channel')}),
+        smtplib.SMTPRecipientsRefused({'member2@acme.test': (450, b'Rate limited')}),
+        smtplib.SMTPRecipientsRefused({'member2@acme.test': (452, b'Too many recipients')}),
+        smtplib.SMTPResponseException(503, b'Bad sequence of commands'),
+    ], ids=lambda error: f'{type(error).__name__}-{notifications._smtp_codes(error)}')
+    def test_the_batch_stops_and_the_rest_is_counted_not_sent(self, caplog, error):
+        def refuse_from_the_third(to):
+            if to == 'member2@acme.test':
+                raise error
+        FakeSMTP.on_send = refuse_from_the_third
+        with caplog.at_level('INFO', logger='notifications'):
+            assert send_batch(SETTINGS, batch(10)) == 2
+        assert FakeSMTP.all_sent() == ['member0@acme.test', 'member1@acme.test']
+        [connection] = FakeSMTP.instances   # no reconnect, no retry
+        assert connection.closed
+        [line] = log_lines(caplog)
+        assert 'refused the session' in line and type(error).__name__ in line
+        assert '2 sent, 0 refused, 8 not sent' in line
+        assert '@' not in line
+
+    def test_the_log_line_carries_the_code(self, caplog):
+        def rate_limited(to):
+            raise smtplib.SMTPDataError(451, b'Rate limit exceeded for member0@acme.test')
+        FakeSMTP.on_send = rate_limited
+        with caplog.at_level('INFO', logger='notifications'):
+            assert send_batch(SETTINGS, batch(3)) == 0
+        [line] = log_lines(caplog)
+        assert 'SMTPDataError 451' in line and '3 not sent' in line and '@' not in line
+
+    @pytest.mark.parametrize('error', [
+        smtplib.SMTPRecipientsRefused({'member0@acme.test': (550, b'No such user')}),
+        smtplib.SMTPRecipientsRefused({'member0@acme.test': (553, b'Mailbox name not allowed')}),
+        smtplib.SMTPDataError(554, b'Message rejected'),
+        smtplib.SMTPDataError(552, b'Message too large'),
+    ], ids=lambda error: f'{type(error).__name__}-{notifications._smtp_codes(error)}')
+    def test_a_5xx_for_one_recipient_or_message_is_skipped(self, error):
+        def refuse_one(to):
+            if to == 'member0@acme.test':
+                raise error
+        FakeSMTP.on_send = refuse_one
+        assert send_batch(SETTINGS, batch(4)) == 3
+        assert len(FakeSMTP.instances) == 1
+
+
+class TestConnectionIsClosed:
+
+    def test_closed_after_a_normal_batch(self):
+        send_batch(SETTINGS, batch(2))
+        assert all(connection.closed for connection in FakeSMTP.instances)
+
+    def test_closed_when_something_unexpected_escapes(self):
+        def broken(to):
+            raise ValueError('a bug while sending')
+        FakeSMTP.on_send = broken
+        with pytest.raises(ValueError):
+            send_batch(SETTINGS, batch(3))
+        [connection] = FakeSMTP.instances
+        assert connection.closed
+
+    def test_the_dropped_connection_is_closed_before_reconnecting(self):
+        FakeSMTP.drop_after = 2
+        assert send_batch(SETTINGS, batch(4)) == 4
+        assert [connection.closed for connection in FakeSMTP.instances] == [True, True]
+
+    def test_a_failed_sign_in_closes_the_socket(self):
+        FakeSMTP.fail_login = True
+        assert send_batch(SETTINGS, batch(2)) == 0
+        [connection] = FakeSMTP.instances
+        assert connection.closed
+
+
 class TestTimeBudget:
 
     def test_after_the_budget_the_rest_is_not_sent(self, caplog):
@@ -197,7 +299,7 @@ class TestTimeBudget:
 
 class TestMailer:
 
-    def test_batches_are_sent_one_at_a_time(self):
+    def test_batches_are_sent_one_at_a_time(self, mailers):
         active, most = [0], [0]
         lock = threading.Lock()
 
@@ -209,15 +311,15 @@ class TestMailer:
             with lock:
                 active[0] -= 1
 
-        mailer = DecisionMailer(queue_size=10, sender=sender)
+        mailer = mailers(queue_size=10, sender=sender)
         for _ in range(5):
             assert mailer.submit(SETTINGS, batch(2)) is True
         assert mailer.wait_until_idle(5)
         assert most[0] == 1
 
-    def test_handing_over_never_waits_for_the_mail_server(self):
+    def test_handing_over_never_waits_for_the_mail_server(self, mailers):
         release = threading.Event()
-        mailer = DecisionMailer(queue_size=10, sender=lambda settings, messages: release.wait(5))
+        mailer = mailers(queue_size=10, sender=lambda settings, messages: release.wait(5))
         started = time.monotonic()
         for _ in range(3):
             mailer.submit(SETTINGS, batch(100))
@@ -225,7 +327,7 @@ class TestMailer:
         release.set()
         assert mailer.wait_until_idle(5)
 
-    def test_a_full_queue_drops_the_batch_with_a_log_line(self, caplog):
+    def test_a_full_queue_drops_the_batch_with_a_log_line(self, caplog, mailers):
         release = threading.Event()
         started = threading.Event()
 
@@ -233,7 +335,7 @@ class TestMailer:
             started.set()
             release.wait(5)
 
-        mailer = DecisionMailer(queue_size=1, sender=sender)
+        mailer = mailers(queue_size=1, sender=sender)
         with caplog.at_level('INFO', logger='notifications'):
             assert mailer.submit(SETTINGS, batch(1)) is True   # taken by the worker
             assert started.wait(5)
@@ -244,8 +346,8 @@ class TestMailer:
         assert any('Decision emails dropped' in line and '7 not sent' in line for line in log_lines(caplog))
         assert not any('@' in line for line in log_lines(caplog))
 
-    def test_the_real_mailer_sends_over_one_connection(self):
-        mailer = DecisionMailer(queue_size=5)
+    def test_the_real_mailer_sends_over_one_connection(self, mailers):
+        mailer = mailers(queue_size=5)
         mailer.submit(SETTINGS, batch(4))
         assert mailer.wait_until_idle(5)
         [connection] = FakeSMTP.instances
@@ -255,12 +357,39 @@ class TestMailer:
         mailer = DecisionMailer(queue_size=5, sender=lambda settings, messages: None)
         mailer.submit(SETTINGS, batch(1))
         assert mailer.wait_until_idle(5)
-        first = mailer._thread
+        first, parent_queue = mailer._thread, mailer._queue
         import os
         monkeypatch.setattr(os, 'getpid', lambda: -1)
         mailer.submit(SETTINGS, batch(1))
         assert mailer.wait_until_idle(5)
-        assert mailer._thread is not first
+        second = mailer._thread
+        assert second is not first and mailer._queue is not parent_queue
+        assert mailer.stop(5) and not second.is_alive()
+        # The "parent's" thread still waits on the parent's queue: end it as well
+        parent_queue.put(notifications._STOP_WORKER)
+        first.join(5)
+        assert not first.is_alive()
+
+    def test_stop_ends_the_thread_after_the_queued_batches(self):
+        handled = []
+        mailer = DecisionMailer(queue_size=5, sender=lambda settings, messages: handled.append(len(messages)))
+        for count in (1, 2, 3):
+            mailer.submit(SETTINGS, batch(count))
+        thread = mailer._thread
+        assert mailer.stop(5)
+        assert not thread.is_alive()
+        assert handled == [1, 2, 3]
+
+    def test_stop_without_a_thread_and_a_submit_after_stop(self):
+        handled = []
+        mailer = DecisionMailer(queue_size=5, sender=lambda settings, messages: handled.append(1))
+        assert mailer.stop(5)              # never started: nothing to stop
+        mailer.submit(SETTINGS, batch(1))
+        assert mailer.stop(5)
+        mailer.submit(SETTINGS, batch(1))  # starts a new thread
+        assert mailer.wait_until_idle(5)
+        assert mailer.stop(5)
+        assert handled == [1, 1]
 
 
 class TestDeliver:

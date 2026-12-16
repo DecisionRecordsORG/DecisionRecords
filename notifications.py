@@ -138,10 +138,18 @@ def _open_smtp(settings):
     stalled mail server cannot hold a thread indefinitely."""
     if settings.use_tls:
         server = smtplib.SMTP(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
-        server.starttls()
     else:
         server = smtplib.SMTP_SSL(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
-    server.login(settings.username, settings.password)
+    try:
+        if settings.use_tls:
+            server.starttls()
+        server.login(settings.username, settings.password)
+    except BaseException:
+        try:
+            server.close()  # connected but not signed in: do not leave the socket open
+        except Exception:
+            pass
+        raise
     return server
 
 
@@ -156,11 +164,17 @@ def _mime_message(settings, to_email, subject, html_content, text_content):
     return msg.as_string()
 
 
-def _close_quietly(server):
+def _close_quietly(server, quiet=False):
+    """QUIT, or at least close the socket. `quiet` for a connection already known to be lost."""
     try:
         server.quit()
     except Exception as e:
-        logger.warning(f"Closing the SMTP connection failed: {type(e).__name__}")
+        if not quiet:
+            logger.warning(f"Closing the SMTP connection failed: {type(e).__name__}")
+        try:
+            server.close()
+        except Exception:
+            pass
 
 
 def send_email(email_config, to_email, subject, html_content, text_content=None):
@@ -777,16 +791,39 @@ DECISION_EMAIL_BATCH_SECONDS = 60
 DECISION_EMAIL_QUEUE_SIZE = 50
 
 
+def _smtp_codes(error):
+    """The SMTP reply codes carried by an smtplib error (one per refused recipient)."""
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return [code for code, _ in (error.recipients or {}).values()]
+    code = getattr(error, 'smtp_code', None)
+    return [code] if isinstance(code, int) else []
+
+
+def _refuses_one_message(error):
+    """True when the server refused this one message for good and the session
+    can carry on: a 5xx for the recipient (SMTPRecipientsRefused) or for the
+    message (SMTPDataError). Anything else refuses the session: the sender
+    refused, 421 (the server is closing), any 4xx (try later: rate limits
+    450-452). Sending more on that session would only be refused again."""
+    if not isinstance(error, (smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError)):
+        return False
+    codes = _smtp_codes(error)
+    return bool(codes) and all(500 <= code < 600 for code in codes)
+
+
 def send_batch(settings, messages, *, budget_seconds=None, clock=None):
     """Send [(to, subject, html, text), ...] over one connection. Returns the number sent.
 
     - Connect and sign in once. If that fails, stop at once: nothing is sent.
-    - A message the server refuses (a rejected address, a 5xx for one
-      recipient) is skipped; the others are still sent.
+    - A message the server refuses for good (a 5xx for the recipient or for
+      the message) is skipped; the others are still sent.
+    - A refusal of the session stops the batch: the sender refused, 421, or a
+      4xx such as a rate limit (450-452). The rest is not sent.
     - If the server drops the connection mid-batch, reconnect once and go on;
       a second drop, or a failed reconnect, stops the batch.
     - After `budget_seconds` (DECISION_EMAIL_BATCH_SECONDS) the rest is not sent.
-    Logs counts only, never addresses.
+    - The connection is always closed at the end.
+    Logs counts and SMTP codes only, never addresses.
     """
     import time
     budget = DECISION_EMAIL_BATCH_SECONDS if budget_seconds is None else budget_seconds
@@ -806,40 +843,47 @@ def send_batch(settings, messages, *, budget_seconds=None, clock=None):
     reconnected = False
     index = 0
     stopped = None
-    while index < total:
-        if clock() - started > budget:
-            stopped = f"the batch took longer than {budget} seconds"
-            break
-        to_email, subject, html_content, text_content = messages[index]
-        try:
-            server.sendmail(settings.from_email, to_email,
-                            _mime_message(settings, to_email, subject, html_content, text_content))
-            sent += 1
-            index += 1
-            continue
-        except smtplib.SMTPServerDisconnected as error:
-            lost = type(error).__name__
-        except smtplib.SMTPException:
-            # This message was refused (one recipient); the connection is still usable.
-            # SMTPException is an OSError, so it is caught before OSError below.
-            refused += 1
-            index += 1
-            continue
-        except OSError as error:  # a socket error or timeout: the connection is gone
-            lost = type(error).__name__
-        # The connection was lost: reopen it once and retry this message
-        if reconnected:
-            stopped = f"the mail server dropped the connection again ({lost})"
-            break
-        reconnected = True
-        try:
-            server = _open_smtp(settings)
-        except Exception as reconnect_error:
-            stopped = f"reconnecting to the mail server failed ({type(reconnect_error).__name__})"
+    try:
+        while index < total:
+            if clock() - started > budget:
+                stopped = f"the batch took longer than {budget} seconds"
+                break
+            to_email, subject, html_content, text_content = messages[index]
+            try:
+                server.sendmail(settings.from_email, to_email,
+                                _mime_message(settings, to_email, subject, html_content, text_content))
+                sent += 1
+                index += 1
+                continue
+            except smtplib.SMTPServerDisconnected as error:
+                lost = type(error).__name__
+            except smtplib.SMTPException as error:
+                # SMTPException is an OSError, so it is caught before OSError below.
+                if _refuses_one_message(error):
+                    refused += 1
+                    index += 1
+                    continue
+                codes = ', '.join(str(code) for code in _smtp_codes(error))
+                stopped = (f"the mail server refused the session ({type(error).__name__}"
+                           f"{' ' + codes if codes else ''})")
+                break
+            except OSError as error:  # a socket error or timeout: the connection is gone
+                lost = type(error).__name__
+            # The connection was lost: reopen it once and retry this message
+            if reconnected:
+                stopped = f"the mail server dropped the connection again ({lost})"
+                break
+            reconnected = True
+            _close_quietly(server, quiet=True)
             server = None
-            break
-    if server is not None:
-        _close_quietly(server)
+            try:
+                server = _open_smtp(settings)
+            except Exception as reconnect_error:
+                stopped = f"reconnecting to the mail server failed ({type(reconnect_error).__name__})"
+                break
+    finally:
+        if server is not None:
+            _close_quietly(server)
 
     not_sent = total - sent - refused
     if stopped:
@@ -849,6 +893,10 @@ def send_batch(settings, messages, *, budget_seconds=None, clock=None):
     else:
         logger.info(f"Decision emails: {sent} of {total} sent")
     return sent
+
+
+# Put on the queue by DecisionMailer.stop(): the worker thread ends when it reaches it
+_STOP_WORKER = object()
 
 
 class DecisionMailer:
@@ -882,6 +930,24 @@ class DecisionMailer:
                          f"{len(messages)} not sent")
             return False
 
+    def stop(self, timeout=5):
+        """End the worker thread once the batches already queued are handled.
+
+        For tests and scripts (production lets the daemon thread end with the
+        process). A later submit() starts a new thread. Returns True when the
+        thread has ended within `timeout` seconds."""
+        import queue
+        with self._lock:
+            thread, self._thread = self._thread, None
+            if thread is None or not thread.is_alive() or self._pid != os.getpid():
+                return True
+        try:
+            self._queue.put(_STOP_WORKER, timeout=timeout)
+        except queue.Full:
+            return False
+        thread.join(timeout)
+        return not thread.is_alive()
+
     def wait_until_idle(self, timeout=10):
         """For tests and scripts: wait until every queued batch has been handled."""
         import time
@@ -906,7 +972,11 @@ class DecisionMailer:
 
     def _run(self):
         while True:
-            settings, messages = self._queue.get()
+            item = self._queue.get()
+            if item is _STOP_WORKER:
+                self._queue.task_done()
+                return
+            settings, messages = item
             try:
                 self._sender(settings, messages)
             except Exception as e:  # pragma: no cover - send_batch handles its own errors
