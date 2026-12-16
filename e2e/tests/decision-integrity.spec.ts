@@ -246,7 +246,8 @@ test.describe('Decision integrity', () => {
 
     await line.locator('[data-testid="undo-supersede-button"]').click();
     const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
-    await expect(dialog).toContainText(`superseded by ${newer.display_id}`);
+    await expect(dialog).toContainText(`replaced by ${newer.display_id}`);
+    await expect(dialog.locator('h2')).toHaveText('Undo the replacement');
     await dialog.locator('[data-testid="status-note"]').fill('Linked by mistake');
     await dialog.locator('[data-testid="status-dialog-submit"]').click();
 

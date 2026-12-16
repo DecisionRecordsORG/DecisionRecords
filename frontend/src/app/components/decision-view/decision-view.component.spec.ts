@@ -525,7 +525,7 @@ describe('DecisionViewComponent', () => {
       expect(link.getAttribute('href')).toBe('/example.org/decision/57');
       expect(byTestId(root, 'undo-supersede-button')).not.toBeNull();
       expect(byTestId(root, 'undo-supersede-who')).toBeNull();
-      // The supersede notice says what to do; the status reason is not repeated
+      // The replacement notice says what to do; the status reason is not repeated
       expect(byTestId(root, 'change-status-reason')).toBeNull();
       expect(root.textContent).not.toContain('Remove that link');
     });

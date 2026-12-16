@@ -793,7 +793,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
 
   /**
    * The reason the server gives when this person may not change the status. Not shown for a
-   * superseded decision: the supersede notice says what to do there.
+   * superseded decision: the "This decision has been replaced" notice says what to do there.
    */
   get statusReason(): string | null {
     const rules = this.rules;
@@ -940,7 +940,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
   }
 
   /**
-   * After a status change or an undone supersede: the decision as the server returned it.
+   * After a status change or an undone replacement: the decision as the server returned it.
    * The history is read again, so the new entry shows.
    */
   private applyChange(changed: Decision): void {

@@ -406,7 +406,7 @@ test.describe('Decision page', () => {
     await expect(forward).toHaveText(newer.display_id);
     await expect(forward).toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
     await expect(line).toContainText(newer.title);
-    // The supersede notice says what to do; there is no Change status here
+    // The replacement notice says what to do; there is no Change status here
     await expect(page.locator('[data-testid="change-status-button"]')).toHaveCount(0);
 
     // Following the link opens the replacement
