@@ -90,6 +90,9 @@ uv run pytest tests/ -v
 # Enterprise backend tests when ee/ is checked out
 DECISION_RECORDS_EDITION=enterprise AZURE_KEYVAULT_URL= uv run pytest tests/ -q --tb=short
 
+# Faster, the way CI runs them (needs pytest-xdist; see tests/README.md)
+uv run pytest tests/ -q -n auto --dist worksteal -m "not serial" && uv run pytest tests/ -q -p no:xdist -m serial
+
 # Community/Enterprise boundary check
 uv run python scripts/check_ce_boundary.py
 

@@ -119,6 +119,57 @@ class TestBackendTestsRunOnPostgres:
         assert 'needs.test-backend-postgres.result }}" != "success"' in gate
 
 
+PARALLEL_RUN = 'python -m pytest tests/ -q --tb=short -n auto --dist worksteal -m "not serial"'
+SERIAL_RUN = "python -m pytest tests/ -q --tb=short -p no:xdist -m serial"
+
+
+class TestEveryBackendSuiteRunIsComplete:
+    """The parallel run leaves out the tests marked serial: each place that runs it must run those too."""
+
+    @pytest.mark.parametrize("workflow,step_name", [
+        ("ci.yml", "Run tests"),
+        ("ci.yml", "Run tests against PostgreSQL"),
+        ("release.yml", "Run backend tests"),
+        ("deploy-enterprise.yml", "Run Enterprise tests"),
+    ])
+    def test_parallel_run_is_followed_by_the_serial_tests(self, workflow, step_name):
+        text = step((WORKFLOWS / workflow).read_text(encoding="utf-8"), step_name)
+
+        assert PARALLEL_RUN in text
+        assert SERIAL_RUN in text
+        assert text.index(PARALLEL_RUN) < text.index(SERIAL_RUN)
+
+    @pytest.mark.parametrize("workflow", ["ci.yml", "release.yml", "deploy-enterprise.yml"])
+    def test_every_job_that_runs_in_parallel_installs_a_pinned_xdist(self, workflow):
+        text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+
+        assert text.count("-n auto") == text.count("pytest-xdist==")
+
+
+    def test_at_least_one_test_is_marked_serial(self):
+        """`pytest -m serial` selecting nothing exits with code 5 and fails the step.
+
+        That is on purpose (the second run fails closed rather than passing
+        empty), so removing the last serial test must also remove the second
+        run from the workflows, and this test says so first.
+        """
+        import ast
+        marked = []
+        for path in sorted((REPO_ROOT / "tests").glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if not (node.name.startswith("Test") or node.name.startswith("test_")):
+                    continue
+                for decorator in node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if isinstance(target, ast.Attribute) and target.attr == "serial" \
+                            and isinstance(target.value, ast.Attribute) and target.value.attr == "mark":
+                        marked.append(f"{path.name}::{node.name}")
+        assert marked, "no test is marked serial: drop the `-m serial` run from the workflows as well"
+
+
 class TestEnterpriseDeployOrder:
     def test_nothing_is_published_before_the_preflight(self, deploy_job):
         order = [
