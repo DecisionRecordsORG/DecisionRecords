@@ -37,6 +37,9 @@ import {
   TenantDecisionTemplate
 } from '../../services/decision-template.service';
 
+/** Space filter value for "decisions in no space". */
+export const NO_SPACE_FILTER = 'none';
+
 @Component({
   selector: 'app-decision-list',
   standalone: true,
@@ -190,7 +193,7 @@ import {
               </mat-menu>
             }
 
-            <!-- The list API returns no spaces yet, so a chosen space matches nothing (docs/TODO.md) -->
+            <!-- Shown when there is a choice to make: a space matches the decisions in it, also when they are in other spaces too -->
             @if (spaces.length > 1) {
               <button type="button" class="menu-filter" data-testid="space-filter"
                       [class.active]="spaceFilter !== null"
@@ -202,13 +205,17 @@ import {
               </button>
               <mat-menu #spaceMenu="matMenu" class="list-filter-menu">
                 <button mat-menu-item role="menuitemradio" [attr.aria-checked]="spaceFilter === null"
-                        (click)="setSpaceFilter(null)">
-                  <mat-icon [class.unchecked]="spaceFilter !== null">check</mat-icon>All Spaces
+                        data-testid="space-filter-all" (click)="setSpaceFilter(null)">
+                  <mat-icon [class.unchecked]="spaceFilter !== null">check</mat-icon>All spaces
+                </button>
+                <button mat-menu-item role="menuitemradio" [attr.aria-checked]="spaceFilter === noSpaceFilter"
+                        data-testid="space-filter-none" (click)="setSpaceFilter(noSpaceFilter)">
+                  <mat-icon [class.unchecked]="spaceFilter !== noSpaceFilter">check</mat-icon>No space
                 </button>
                 <mat-divider></mat-divider>
                 @for (space of spaces; track space.id) {
                   <button mat-menu-item role="menuitemradio" [attr.aria-checked]="spaceFilter === space.id"
-                          (click)="setSpaceFilter(space.id)">
+                          [attr.data-testid]="'space-filter-' + space.id" (click)="setSpaceFilter(space.id)">
                     <mat-icon [class.unchecked]="spaceFilter !== space.id">check</mat-icon>{{ space.name }}
                     @if (space.is_default) {
                       <span class="default-badge">(Default)</span>
@@ -1550,7 +1557,9 @@ export class DecisionListComponent implements OnInit, OnDestroy {
   isLoading = true;
   searchTerm = '';
   statusFilter = '';
-  spaceFilter: number | null = null;
+  /** A space's id, "decisions in no space", or null for all. */
+  spaceFilter: number | typeof NO_SPACE_FILTER | null = null;
+  readonly noSpaceFilter = NO_SPACE_FILTER;
   showMyDecisionsOnly = false;
   spaces: Space[] = [];
   userDomain = '';
@@ -1724,6 +1733,12 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     this.spaceService.getSpaces().subscribe({
       next: (spaces) => {
         this.spaces = spaces;
+        // A space that is gone, or a menu that is no longer shown, filters nothing
+        if (typeof this.spaceFilter === 'number' &&
+            (spaces.length < 2 || !spaces.some(space => space.id === this.spaceFilter))) {
+          this.spaceFilter = null;
+          this.filterDecisions();
+        }
       },
       error: (err) => {
         console.error('Failed to load spaces', err);
@@ -1889,8 +1904,12 @@ export class DecisionListComponent implements OnInit, OnDestroy {
 
       const matchesStatus = !this.statusFilter || d.status === this.statusFilter;
 
+      // A decision in several spaces matches each of them; the default space is a space like the others
+      const decisionSpaces = d.spaces || [];
       const matchesSpace = this.spaceFilter === null ||
-        (d.spaces && d.spaces.some(s => s.id === this.spaceFilter));
+        (this.spaceFilter === this.noSpaceFilter
+          ? decisionSpaces.length === 0
+          : decisionSpaces.some(s => s.id === this.spaceFilter));
 
       const matchesMyDecisions = !this.showMyDecisionsOnly ||
         (d.created_by && d.created_by.id === currentUserId);
@@ -1958,7 +1977,7 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     this.filterDecisions();
   }
 
-  setSpaceFilter(spaceId: number | null): void {
+  setSpaceFilter(spaceId: number | typeof NO_SPACE_FILTER | null): void {
     this.spaceFilter = spaceId;
     this.filterDecisions();
   }
@@ -2000,6 +2019,7 @@ export class DecisionListComponent implements OnInit, OnDestroy {
 
   get spaceFilterLabel(): string {
     if (this.spaceFilter === null) return 'All';
+    if (this.spaceFilter === this.noSpaceFilter) return 'No space';
     return this.spaces.find(space => space.id === this.spaceFilter)?.name || 'All';
   }
 

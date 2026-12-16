@@ -3459,11 +3459,55 @@ def api_list_decisions():
     if is_master_account():
         return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
 
+    domain = g.current_user.sso_domain
     decisions = ArchitectureDecision.query.filter_by(
-        domain=g.current_user.sso_domain,
+        domain=domain,
         deleted_at=None
     ).order_by(ArchitectureDecision.id.desc()).all()
-    return jsonify([d.to_dict() for d in decisions])
+    spaces_by_decision = list_decision_spaces_for_domain(domain)
+    payload = []
+    for d in decisions:
+        item = d.to_dict()
+        item['spaces'] = spaces_by_decision.get(d.id, [])
+        payload.append(item)
+    return jsonify(payload)
+
+
+def list_decision_spaces_for_domain(domain):
+    """The spaces of every live decision of one organisation, in one query.
+
+    Returns {decision_id: [{'id', 'name', 'is_default'}, ...]}. Each list is
+    sorted in Python: the default space first, then by name without regard to
+    case, then by id; an `is_default` that is NULL counts as not default and
+    is returned as false. (GET /api/spaces sorts in SQL, so names that differ
+    only in case may come in another order there.) Only spaces
+    of the organisation that owns the domain are returned, so a link to
+    another organisation's space can never name it. A decision in no space is
+    absent from the mapping.
+    """
+    rows = db.session.query(
+        DecisionSpace.decision_id, Space.id, Space.name, Space.is_default
+    ).join(
+        Space, Space.id == DecisionSpace.space_id
+    ).join(
+        Tenant, Tenant.id == Space.tenant_id
+    ).join(
+        ArchitectureDecision, ArchitectureDecision.id == DecisionSpace.decision_id
+    ).filter(
+        Tenant.domain == domain,
+        ArchitectureDecision.domain == domain,
+        ArchitectureDecision.deleted_at.is_(None),
+    ).all()
+    spaces_by_decision = {}
+    for decision_id, space_id, name, is_default in rows:
+        spaces_by_decision.setdefault(decision_id, []).append(
+            {'id': space_id, 'name': name, 'is_default': bool(is_default)}
+        )
+    # Sorted here rather than in SQL: is_default may be NULL on old rows, and
+    # PostgreSQL and SQLite place NULL differently in a descending sort
+    for spaces in spaces_by_decision.values():
+        spaces.sort(key=lambda space: (not space['is_default'], space['name'].casefold(), space['id']))
+    return spaces_by_decision
 
 
 @app.route('/api/decisions', methods=['POST'])
@@ -4166,7 +4210,8 @@ def api_delete_decision(decision_id):
     RATE_LIMIT_COUNT = 3
     RATE_LIMIT_WINDOW_MINUTES = 5
 
-    now = datetime.now(timezone.utc)
+    # The columns are naive DateTime: compare and store naive UTC
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     window_start = membership.deletion_count_window_start
 
     # Reset window if expired or not set
@@ -4199,7 +4244,7 @@ def api_delete_decision(decision_id):
         return jsonify({
             'error': 'Deletion rate limited',
             'message': 'You have deleted too many decisions in a short period. Your deletion privileges have been temporarily suspended for security.',
-            'rate_limited_until': (now + timedelta(hours=1)).isoformat()
+            'rate_limited_until': (now.replace(tzinfo=timezone.utc) + timedelta(hours=1)).isoformat()
         }), 429
 
     # Get the decision
@@ -6940,7 +6985,7 @@ def api_resend_verification():
         return jsonify({'message': success_message})
 
     # Rate limiting: Check for recent verification emails (2 minutes)
-    if pending.created_at > datetime.now(timezone.utc) - timedelta(minutes=2):
+    if pending.created_at > datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=2):
         logger.info(f"Rate limited resend verification for: {email}")
         return jsonify({'message': success_message})
 
