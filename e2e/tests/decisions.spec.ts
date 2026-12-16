@@ -105,7 +105,7 @@ test.describe('Decisions', () => {
     await expect(history).toBeVisible({ timeout: 10000 });
     const entries = history.locator('[data-testid="history-entry"]');
     expect(await entries.count()).toBeGreaterThan(0);
-    await entries.first().click();
+    await entries.first().locator('[data-testid="history-toggle"]').click();
     await expect(entries.first().locator('.history-snapshot')).toBeVisible({ timeout: 3000 });
   });
 

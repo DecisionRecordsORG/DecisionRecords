@@ -36,6 +36,7 @@ import {
   TenantDecisionTemplate
 } from '../../services/decision-template.service';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecisionPlainTextPipe, decisionTextPlain } from '../shared/decision-text';
 
 /** Space filter value for "decisions in no space". */
 export const NO_SPACE_FILTER = 'none';
@@ -60,7 +61,8 @@ export const NO_SPACE_FILTER = 'none';
     MatFormFieldModule,
     MatSelectModule,
     MatDialogModule,
-    DecodeEntitiesPipe
+    DecodeEntitiesPipe,
+    DecisionPlainTextPipe
   ],
   template: `
     <div class="decision-list-container">
@@ -291,8 +293,8 @@ export const NO_SPACE_FILTER = 'none';
                 <a class="card-open" data-testid="decision-card-open"
                    [routerLink]="['/', userDomain, 'decision', decision.id]">{{ decision.title | decodeEntities }}</a>
               </h2>
-              @if (decision.context) {
-                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decodeEntities | slice:0:400 }}</p>
+              @if (decision.context | decisionPlainText) {
+                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decisionPlainText | slice:0:400 }}</p>
               }
               @if (decision.infrastructure && decision.infrastructure.length > 0) {
                 <div class="infrastructure-tags">
@@ -1895,16 +1897,34 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * The words a decision is searched by (title, and the two texts without tags), lower case.
+   * Worked out once per decision and kept while its stored text is the same, so typing in the
+   * search box does not read every decision's text again on each key.
+   */
+  private searchTextOf(decision: Decision): string {
+    const cached = this.searchTextCache.get(decision);
+    if (cached && cached.title === decision.title && cached.context === decision.context && cached.decision === decision.decision) {
+      return cached.text;
+    }
+    const text = [
+      decodeEntities(decision.title),
+      decisionTextPlain(decision.context),
+      decisionTextPlain(decision.decision)
+    ].join('\n').toLowerCase();
+    this.searchTextCache.set(decision, { title: decision.title, context: decision.context, decision: decision.decision, text });
+    return text;
+  }
+
+  private readonly searchTextCache = new WeakMap<Decision, { title: string; context: string; decision: string; text: string }>();
+
   filterDecisions(): void {
     const currentUserId = this.authService.currentUser?.user?.id;
 
     this.filteredDecisions = this.decisions.filter(d => {
       // Search the text as people read it ("R&D", not the stored "R&amp;D")
       const term = this.searchTerm.toLowerCase();
-      const matchesSearch = !this.searchTerm ||
-        decodeEntities(d.title).toLowerCase().includes(term) ||
-        decodeEntities(d.context).toLowerCase().includes(term) ||
-        decodeEntities(d.decision).toLowerCase().includes(term);
+      const matchesSearch = !this.searchTerm || this.searchTextOf(d).includes(term);
 
       const matchesStatus = !this.statusFilter || d.status === this.statusFilter;
 

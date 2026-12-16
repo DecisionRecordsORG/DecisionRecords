@@ -201,8 +201,8 @@ test.describe('Decision page', () => {
 
     const entries = historyEntries(page);
     await expect(entries).toHaveCount(1);
-    expect(await words(entries.first().locator('[data-testid="history-summary"]'))).toBe('Created Proposed');
-    await entries.first().click();
+    expect(await words(entries.first().locator('[data-testid="history-summary"]'))).toBe('Recorded as Proposed');
+    await entries.first().locator('[data-testid="history-toggle"]').click();
     await expect(entries.first().locator('.history-snapshot')).toContainText(CONTEXT);
   });
 
@@ -229,7 +229,7 @@ test.describe('Decision page', () => {
     await expect(page.locator('[data-testid="section-context"]')).toContainText(newContext);
     await expect(page.locator('[data-testid="section-context"]')).not.toContainText(CONTEXT);
     await expect(page.locator('[data-testid="decision-title"]')).toBeFocused();
-    expect(await words(historyEntries(page).first().locator('[data-testid="history-summary"]'))).toBe('Edited Context');
+    expect(await words(historyEntries(page).first().locator('[data-testid="history-summary"]'))).toBe('Edited');
   });
 
   test('cancel-asks-when-unsaved: Cancel with unsaved changes asks; Keep editing stays, Discard changes returns to the old text', async ({ page }) => {
@@ -468,6 +468,96 @@ test.describe('Decision page', () => {
     await expect(page.locator('h1[data-testid="decision-title"]')).toHaveText(title);
   });
 
+  test('formatted-text: bold, a list, a link and code show as formatting; cards show plain text; the form keeps the tags', async ({ page }) => {
+    const title = 'Page formatted text ' + Date.now();
+    const context = '<p>We chose <b>PostgreSQL</b> for its <a href="https://www.postgresql.org/docs/">documentation</a>.</p>'
+      + '<ul><li>Run <code>make migrate</code> first</li><li>Then restart</li></ul>'
+      + '<pre>psql -c "select 1"</pre>'
+      + '&lt;script&gt;alert(1)&lt;/script&gt; <a href="javascript:alert(1)">not a link</a>';
+    const created = await createDecision(admin, title, { context });
+    const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    await loginAsUser(page, ADMIN, PASSWORD);
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.message()); dialog.dismiss(); });
+    await openDecisionPage(page, created.id);
+
+    const section = page.locator('[data-testid="section-context"]');
+    await expect(section.locator('b')).toHaveText('PostgreSQL');
+    await expect(section.locator('li')).toHaveText(['Run make migrate first', 'Then restart']);
+    await expect(section.locator('li code')).toHaveText('make migrate');
+    await expect(section.locator('pre')).toHaveText('psql -c "select 1"');
+    const link = section.locator('a');
+    await expect(link).toHaveCount(1);
+    await expect(link).toHaveAttribute('href', 'https://www.postgresql.org/docs/');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer nofollow');
+    await expect(link).toHaveAttribute('target', '_blank');
+    // What is not allowed stays text and does nothing
+    await expect(section).toContainText('<script>alert(1)</script> not a link');
+    await expect(section.locator('script')).toHaveCount(0);
+    expect(dialogs).toEqual([]);
+    // The title stays plain text
+    await expect(page.locator('h1[data-testid="decision-title"] b')).toHaveCount(0);
+
+    // The list card shows the words without tags
+    await page.goto(`/${TENANT}`);
+    const preview = page.locator('.decision-card', { hasText: title }).locator('[data-testid="decision-card-preview"]');
+    await expect(preview).toContainText('We chose PostgreSQL for its documentation.', { timeout: 20000 });
+    await expect(preview.locator('b, a, code, li')).toHaveCount(0);
+
+    // The form shows the stored tags as typed text, and saving it unchanged stores the same text
+    await openDecisionPage(page, created.id);
+    await openEditForm(page, created.id);
+    await expect(page.locator('[data-testid="context-input"]')).toHaveValue(/<b>PostgreSQL<\/b>/);
+    // A typed "<script>" was stored escaped; it stays escaped where it would read as a tag
+    await expect(page.locator('[data-testid="context-input"]')).toHaveValue(/&lt;script>alert\(1\)&lt;\/script>/);
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    const after = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    expect(after.context).toBe(stored.context);
+    await expect(page.locator('[data-testid="section-context"] b')).toHaveText('PostgreSQL');
+  });
+
+  test('history-log: entries are compact, open one at a time on request, and a long history shows the latest five', async ({ page }) => {
+    const created = await createDecision(admin, 'Page long history ' + Date.now());
+    for (let index = 1; index <= 6; index++) {
+      const response = await admin.put(`/api/decisions/${created.id}`, {
+        data: { context: `Context, version ${index}.`, change_reason: index === 6 ? 'Final wording agreed' : '' },
+        headers: await csrfHeaders(admin)
+      });
+      expect(response.ok(), await response.text()).toBeTruthy();
+    }
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, created.id);
+
+    const entries = historyEntries(page);
+    await expect(entries).toHaveCount(5);
+    const showAll = page.locator('[data-testid="history-show-all"]');
+    await expect(showAll).toHaveText('Show all 7');
+
+    const newest = entries.first();
+    const toggle = newest.locator('[data-testid="history-toggle"]');
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Edited');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(newest).not.toContainText('Final wording agreed');
+    await expect(newest.locator('[data-testid="history-note-hint"]')).toBeVisible();
+    // The whole row is the button, at least 44 pixels high
+    const box = await toggle.boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(newest.locator('[data-testid="history-note"]')).toContainText('Final wording agreed');
+    await expect(newest.locator('[data-testid="history-snapshot"]')).toContainText('Context, version 5.');
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await showAll.click();
+    await expect(entries).toHaveCount(7);
+    expect(await words(entries.last().locator('[data-testid="history-summary"]'))).toBe('Recorded as Proposed');
+    await expect(showAll).toHaveText('Show the latest 5');
+  });
+
   test('back-after-the-form: Back after Save, Cancel or Create does not reopen the form', async ({ page }) => {
     const created = await createDecision(admin, 'Page back ' + Date.now());
     await loginAsUser(page, ADMIN, PASSWORD);
@@ -544,8 +634,9 @@ test.describe('Decision page', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Accepted');
     const newest = historyEntries(page).first();
-    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
-    await expect(newest.locator('[data-testid="history-note"]')).toHaveText('“Agreed at the team meeting”');
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
+    await newest.locator('[data-testid="history-toggle"]').click();
+    await expect(newest.locator('[data-testid="history-note"]')).toContainText('Agreed at the team meeting');
   });
 
   test('locked-text: the read view shows the lock notice and the form shows the text as text but still saves spaces and owner', async ({ page }) => {

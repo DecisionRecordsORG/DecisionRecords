@@ -807,25 +807,61 @@ describe('DecisionDetailComponent', () => {
       expect(component.form.get('title')?.value).toBe('Renamed');
     });
 
-    it('fills the form with the text as people read it, and saves unchanged text unchanged', () => {
-      const stored = { ...mockDecision, title: 'R&amp;D 5 &lt; 6', context: 'Fish &amp; chips',
-                       decision: 'Use &quot;A&quot; &amp; B', consequences: 'It&#x27;s fine' };
+    it('fills the form with the text as people typed it, tags included, and saves unchanged text unchanged', () => {
+      const stored = { ...mockDecision, title: 'R&amp;D 5 &lt; 6', context: '<b>Fish</b> &amp; chips',
+                       decision: 'Use "A" &amp; B, typed &lt;b&gt; and &amp;lt;', consequences: "It's <a href=\"https://x.org/?a=1&amp;b=2\">fine</a>" };
       decisionService.getDecision.and.returnValue(of(stored));
       decisionService.updateDecision.and.returnValue(of(stored));
       createPage('42');
 
       expect(component.form.get('title')?.value).toBe('R&D 5 < 6');
-      expect(component.form.get('context')?.value).toBe('Fish & chips');
-      expect(component.form.get('decision')?.value).toBe('Use "A" & B');
-      expect(component.form.get('consequences')?.value).toBe("It's fine");
+      // Formatting tags are shown as typed text
+      expect(component.form.get('context')?.value).toBe('<b>Fish</b> & chips');
+      // A typed "&lt;b&gt;" and "&amp;lt;" stay as typed: undoing them would change what is stored
+      expect(component.form.get('decision')?.value).toBe('Use "A" & B, typed &lt;b> and &amp;lt;');
+      expect(component.form.get('consequences')?.value).toBe("It's <a href=\"https://x.org/?a=1&b=2\">fine</a>");
       expect(component.hasUnsavedChanges()).toBeFalse();
 
       component.onSubmit();
 
-      // Sent as typed: the server escapes it again, to the same stored value
+      // Sent as shown: the server escapes it again, to the same stored value
       const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
       expect(sent.title).toBe('R&D 5 < 6');
-      expect(sent.context).toBe('Fish & chips');
+      expect(sent.context).toBe('<b>Fish</b> & chips');
+    });
+
+    it('puts a link note in the form exactly as stored, and sends it back unchanged', () => {
+      const note = 'See <b>minutes</b> &amp; R&D';
+      const stored = {
+        ...mockDecision,
+        outgoing_relationships: [{ id: 1, relationship_type: 'relates_to', notes: note,
+                                   counterpart: { id: 7, display_id: 'DR-7', title: 'Other', status: 'accepted' } } as any]
+      };
+      decisionService.getDecision.and.returnValue(of(stored));
+      decisionService.updateDecision.and.returnValue(of(stored));
+      createPage('42');
+
+      expect(component.editableRelationships[0].notes).toBe(note);
+      expect(component.hasUnsavedChanges()).toBeFalse();
+      component.onSubmit();
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect(sent.relationships[0].notes).toBe(note);
+    });
+
+    it('shows locked text with its formatting', () => {
+      decisionService.getDecision.and.returnValue(of({
+        ...mockDecision,
+        context: '<b>Bold</b><ul><li>one</li></ul>&lt;i&gt;',
+        status_rules: statusRules({ text_locked: true, text_locked_reason: 'Locked.' })
+      }));
+      createPage('42');
+      fixture.detectChanges();
+
+      const locked = fixture.nativeElement.querySelector('[data-testid="locked-text"]') as HTMLElement;
+      expect(locked.querySelector('b')?.textContent).toBe('Bold');
+      expect(locked.querySelector('li')?.textContent).toBe('one');
+      expect(locked.querySelector('i')).toBeNull();
+      expect(locked.textContent).toContain('<i>');
     });
 
     it('sends a typed ampersand as an ampersand', () => {

@@ -93,7 +93,7 @@ Update rules:
 
 ## Product / UX
 
-- [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). Every surface shows them as typed text, for example `<b>x</b>`. Decide whether to remove them on save or to show them as formatting.
+- [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). The web app shows them as formatting since the decision page change (2026-12-16; `frontend/src/app/components/shared/decision-text.ts`, list cards and search use the words without tags, the edit form shows the tags as typed). Slack, Teams, the Teams tab, notification emails, the MCP server and the AI REST API still pass the stored string on, so tags and escapes show there as typed. Decide per channel: convert to the channel's own formatting (Slack mrkdwn, Teams markdown) or strip to plain text.
 - [x] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists. Done on 2026-12-16: a Comments section on the decision page (`DecisionCommentsComponent`, `decision_comments.py`; see `docs/decision-lifecycle.md`, Comments).
 - [ ] Decide whether comments should notify anyone (the decision's owner, its subscribers, people who commented before) by email or in Slack and Teams. Today no channel notifies about comments; the comments change deliberately added none.
 - [ ] A deleted comment keeps its text in the database (soft delete) until its decision is removed or the organisation is erased. Decide whether the retention run should erase the text of comments deleted more than 30 days ago.

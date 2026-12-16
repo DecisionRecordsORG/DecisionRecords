@@ -210,6 +210,26 @@ describe('DecisionListComponent', () => {
     expect(component.filteredDecisions.length).toBe(1);
   }));
 
+  it('shows the preview as plain text, without the stored tags', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], context: '<p>We chose <b>Postgres</b> &amp; <code>psql</code></p><ul><li>one</li></ul>' }]);
+    tick();
+    fixture.detectChanges();
+    const preview = fixture.nativeElement.querySelector('[data-testid="decision-card-preview"]') as HTMLElement;
+    expect(preview.querySelector('b, code, li')).toBeNull();
+    expect(preview.textContent!.replace(/\s+/g, ' ').trim()).toBe('We chose Postgres & psql one');
+  }));
+
+  it('searches the words of formatted text, not its tags', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], title: 'Plain', context: 'Use <b>bold</b>ly', decision: '' }]);
+    tick();
+    component.searchTerm = 'boldly';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(1);
+    component.searchTerm = '<b>';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(0);
+  }));
+
   it('should show empty filtered state when no matches', fakeAsync(() => {
     loadPage(mockDecisions);
     tick();

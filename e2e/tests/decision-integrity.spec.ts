@@ -178,9 +178,13 @@ test.describe('Decision integrity', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Accepted');
     const newest = historyEntries(page).first();
-    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
     await expect(newest.locator('[data-testid="history-who"]')).toContainText('Test User');
-    await expect(newest.locator('[data-testid="history-note"]')).toHaveText('“Agreed at the review on 28 November”');
+    // The note is marked, and shown when the entry is opened
+    await expect(newest.locator('[data-testid="history-note-hint"]')).toBeVisible();
+    await expect(newest.locator('[data-testid="history-note"]')).toHaveCount(0);
+    await newest.locator('[data-testid="history-toggle"]').click();
+    await expect(newest.locator('[data-testid="history-note"]')).toContainText('Agreed at the review on 28 November');
   });
 
   test('change-status-without-note: a status can be changed without a note by default', async ({ page }) => {
@@ -196,8 +200,8 @@ test.describe('Decision integrity', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Archived');
     const newest = historyEntries(page).first();
-    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Archived');
-    await expect(newest.locator('[data-testid="history-note"]')).toHaveCount(0);
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Proposed → to Archived');
+    await expect(newest.locator('[data-testid="history-note-hint"]')).toHaveCount(0);
   });
 
   test('refused-change-shows-message: a refusal by the server is shown in the dialog', async ({ page }) => {
@@ -240,7 +244,8 @@ test.describe('Decision integrity', () => {
     await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('Remove that link');
     const supersededEntry = historyEntries(page).first();
     expect(await words(supersededEntry.locator('[data-testid="history-summary"]')))
-      .toBe(`Replaced by ${newer.display_id} Accepted → Superseded`);
+      .toBe(`Replaced by ${newer.display_id}`);
+    await supersededEntry.locator('[data-testid="history-toggle"]').click();
     await expect(supersededEntry.locator('[data-testid="history-related-link"]'))
       .toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
 
@@ -256,8 +261,9 @@ test.describe('Decision integrity', () => {
     await expect(line).toHaveCount(0);
     const undone = historyEntries(page).first();
     expect(await words(undone.locator('[data-testid="history-summary"]')))
-      .toBe(`Replacement undone ${newer.display_id} Superseded → Accepted`);
-    await expect(undone.locator('[data-testid="history-note"]')).toHaveText('“Linked by mistake”');
+      .toBe(`Replacement by ${newer.display_id} undone`);
+    await undone.locator('[data-testid="history-toggle"]').click();
+    await expect(undone.locator('[data-testid="history-note"]')).toContainText('Linked by mistake');
   });
 
   test('locked-text-line-with-reopen: an agreed decision is reopened from the lock line', async ({ page }) => {
@@ -318,16 +324,20 @@ test.describe('Decision integrity', () => {
 
     const entries = historyEntries(page);
     await expect(entries).toHaveCount(3);
-    expect(await words(entries.nth(0).locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
-    await expect(entries.nth(0).locator('[data-testid="history-note"]')).toHaveText('“Ratified at the architecture review”');
+    expect(await words(entries.nth(0).locator('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
+    await expect(entries.nth(0).locator('[data-testid="history-note-hint"]')).toBeVisible();
     await expect(entries.nth(0).locator('[data-testid="history-who"]')).toContainText('Test Admin');
-    expect(await words(entries.nth(1).locator('[data-testid="history-summary"]'))).toBe('Edited Context, Consequences');
-    expect(await words(entries.nth(2).locator('[data-testid="history-summary"]'))).toBe('Created Proposed');
+    expect(await words(entries.nth(1).locator('[data-testid="history-summary"]'))).toBe('Edited');
+    expect(await words(entries.nth(2).locator('[data-testid="history-summary"]'))).toBe('Recorded as Proposed');
     // Made in the web app: no channel is named
     await expect(entries.nth(2).locator('[data-testid="history-who"]')).not.toContainText('via');
 
-    // Expanding still shows the snapshot
-    await entries.nth(1).click();
+    // Opening an entry shows the note, the fields edited, the channel and the snapshot
+    await entries.nth(0).locator('[data-testid="history-toggle"]').click();
+    await expect(entries.nth(0).locator('[data-testid="history-note"]')).toContainText('Ratified at the architecture review');
+    await entries.nth(1).locator('[data-testid="history-toggle"]').click();
+    await expect(entries.nth(1).locator('[data-testid="history-fields"]')).toHaveText('Context, Consequences');
+    await expect(entries.nth(1).locator('[data-testid="history-toggle"]')).toHaveAttribute('aria-expanded', 'true');
     await expect(entries.nth(1).locator('.history-snapshot')).toContainText('Context written when the decision was proposed.');
   });
 
