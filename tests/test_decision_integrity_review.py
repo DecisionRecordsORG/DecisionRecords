@@ -24,6 +24,7 @@ from sqlalchemy.dialects import postgresql
 
 import decision_lifecycle as lifecycle
 import notifications
+from tests.email_capture import capture_emails
 from decision_lifecycle import LifecycleError
 from models import (
     db, ArchitectureDecision, DecisionHistory, DecisionRelationship, EmailConfig, GlobalRole, MaturityState,
@@ -268,7 +269,7 @@ def mailbox(api_app, test_tenant, admin_user):
         sent.append({'to': to_email, 'subject': subject, 'html': html_content, 'text': text_content})
         return True
 
-    with patch.object(notifications, 'send_email', side_effect=record):
+    with capture_emails(record):
         yield sent
 
 
@@ -295,9 +296,9 @@ class TestSanitisingAtCreation:
         for name in ('context', 'decision', 'consequences'):
             assert getattr(decision, name) == sanitize_text_field(body[name], max_length=50000)
 
-    def test_web_create_sends_no_live_markup(self, user_client, mailbox):
+    def test_web_create_sends_no_live_markup(self, user_client, mailbox, admin_user):
         _create(user_client, **HOSTILE)
-        [email] = mailbox
+        [email] = [email for email in mailbox if email['to'] == admin_user.email]
         assert_no_live_markup(email['html'])
         assert 'Click' in email['html'] and 'context link' in email['html']
 
@@ -336,7 +337,7 @@ class TestEmailBuildersEscape:
         def record(email_config, to_email, subject, html_content, text_content=None):
             sent.append({'html': html_content, 'text': text_content})
             return True
-        return sent, patch.object(notifications, 'send_email', side_effect=record)
+        return sent, capture_emails(record)
 
     def test_raw_stored_text_is_escaped(self, session, setup):
         """Records written before every channel sanitised hold raw markup."""

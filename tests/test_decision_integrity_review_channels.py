@@ -22,6 +22,7 @@ import pytest
 
 import decision_lifecycle
 import notifications
+from tests.email_capture import capture_emails
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, SystemConfig, GlobalRole, MaturityState, Space,
     ArchitectureDecision, EmailConfig, Subscription, SlackWorkspace, SlackUserMapping, TeamsWorkspace,
@@ -112,11 +113,17 @@ def _mailbox(domain, reader_email):
     return []
 
 
+def _to(sent, address):
+    """The emails sent to `address`. Members who never saved their preferences are
+    emailed too (they have the defaults), so a test picks its reader's."""
+    return [email for email in sent if email['to'].lower() == address.lower()]
+
+
 def _recorder(sent):
     def record(email_config, to_email, subject, html_content, text_content=None):
         sent.append({'to': to_email, 'html': html_content, 'text': text_content})
         return True
-    return patch.object(notifications, 'send_email', side_effect=record)
+    return capture_emails(record)
 
 
 @pytest.fixture
@@ -224,7 +231,7 @@ class TestSlack:
         with _recorder(sent):
             _slack_create(slack, **HOSTILE)
         decision = ArchitectureDecision.query.filter_by(tenant_id=slack['tenant'].id).one()
-        [email] = sent
+        [email] = _to(sent, 'reader@review.example')
         assert_clean(decision, email['html'])
 
     def test_owner_is_looked_up_only_in_this_organisation(self, slack):
@@ -378,7 +385,7 @@ class TestTeams:
         with _recorder(sent):
             _teams_invoke(teams, dict(HOSTILE, action='submit_decision', status='proposed'), name=name)
         decision = ArchitectureDecision.query.filter_by(tenant_id=teams['tenant'].id).one()
-        [email] = sent
+        [email] = _to(sent, 'reader@review.example')
         assert_clean(decision, email['html'])
 
     def test_status_change_emails_once_and_posts_to_slack(self, teams):
@@ -413,7 +420,7 @@ class TestTeamsTab:
             response = self._post(client, **HOSTILE)
         assert response.status_code == 201, response.get_json()
         decision = db.session.get(ArchitectureDecision, response.get_json()['decision']['id'])
-        [email] = sent
+        [email] = _to(sent, f'reader@{DOMAIN_A}')
         assert_clean(decision, email['html'])
 
     @pytest.mark.parametrize('authority', ['owner_and_stewards', 'stewards'])
@@ -452,7 +459,7 @@ class TestMcp:
             ok, result = _mcp(org).execute_tool('create_decision', dict(self.BODY))
         assert ok, result
         decision = db.session.get(ArchitectureDecision, result['decision']['id'])
-        [email] = sent
+        [email] = _to(sent, 'reader@review.example')
         assert_clean(decision, email['html'])
 
     def test_supersede_notifies_the_older_decision_once(self, org):
@@ -561,7 +568,7 @@ class TestRest:
             response = rest['call']('post', '/decisions', json=dict(HOSTILE))
         assert response.status_code == 201, response.get_json()
         decision = db.session.get(ArchitectureDecision, response.get_json()['decision']['id'])
-        [email] = sent
+        [email] = _to(sent, 'reader@restreview.test')
         assert_clean(decision, email['html'])
 
     def test_status_change_notifies_once(self, rest):

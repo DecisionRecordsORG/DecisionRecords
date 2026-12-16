@@ -1098,6 +1098,12 @@ class RetentionErasure(db.Model):
         }
 
 
+# The address given to an account the Microsoft Teams bot creates for someone
+# whose real address it cannot read (`teams_<id>@placeholder.local`, in
+# ee/backend/teams/teams_service.py). Nothing is ever emailed to it.
+PLACEHOLDER_EMAIL_SUFFIX = '@placeholder.local'
+
+
 class User(db.Model):
     """User model for authenticated users via SSO, WebAuthn, or local password."""
 
@@ -1557,15 +1563,29 @@ class WebAuthnCredential(db.Model):
 
 
 class Subscription(db.Model):
-    """User subscriptions for email notifications."""
+    """A person's notification preferences: which decision emails they want.
+
+    A person without a row has the DEFAULTS: they are emailed about new
+    decisions and status changes, not about edits. The row is created when they
+    first save Notification preferences on their profile. The recipients of
+    decision emails are chosen in notifications.py with the same defaults
+    (`Subscription.wants`), so a member who never saved anything is emailed
+    exactly as the profile page shows them.
+    """
 
     __tablename__ = 'subscriptions'
 
+    DEFAULTS = {
+        'notify_on_create': True,
+        'notify_on_update': False,
+        'notify_on_status_change': True,
+    }
+
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
-    notify_on_create = db.Column(db.Boolean, default=True)
-    notify_on_update = db.Column(db.Boolean, default=False)
-    notify_on_status_change = db.Column(db.Boolean, default=True)
+    notify_on_create = db.Column(db.Boolean, default=DEFAULTS['notify_on_create'])
+    notify_on_update = db.Column(db.Boolean, default=DEFAULTS['notify_on_update'])
+    notify_on_status_change = db.Column(db.Boolean, default=DEFAULTS['notify_on_status_change'])
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -1579,6 +1599,25 @@ class Subscription(db.Model):
             'created_at': self.created_at.isoformat(),
             'updated_at': self.updated_at.isoformat(),
         }
+
+    @classmethod
+    def wants(cls, preference):
+        """SQL condition, for a query outer-joined to subscriptions: the person wants
+        this email. Someone without a row has the default for it.
+
+        preference: 'notify_on_create', 'notify_on_update' or 'notify_on_status_change'.
+        """
+        column = getattr(cls, preference)
+        if cls.DEFAULTS[preference]:
+            return db.or_(cls.id.is_(None), column.is_(True))
+        return db.and_(cls.id.isnot(None), column.is_(True))
+
+    @classmethod
+    def preference(cls, subscription, preference):
+        """Whether `subscription` (a row, or None for someone who never saved) wants this email."""
+        if subscription is None:
+            return cls.DEFAULTS[preference]
+        return bool(getattr(subscription, preference))
 
 
 # Association table for many-to-many relationship between Decisions and Infrastructure

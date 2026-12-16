@@ -367,7 +367,7 @@ const PASSWORD_REQUIRES_NUMBER = true;
                     <h3>New Decisions</h3>
                     <p>Get notified when new decision records are created</p>
                   </div>
-                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_create"
+                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_create" data-testid="notify-create-toggle"
                                     (change)="saveSubscription()">
                   </mat-slide-toggle>
                 </div>
@@ -379,7 +379,7 @@ const PASSWORD_REQUIRES_NUMBER = true;
                     <h3>Decision Updates</h3>
                     <p>Get notified when existing decisions are modified</p>
                   </div>
-                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_update"
+                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_update" data-testid="notify-update-toggle"
                                     (change)="saveSubscription()">
                   </mat-slide-toggle>
                 </div>
@@ -391,7 +391,7 @@ const PASSWORD_REQUIRES_NUMBER = true;
                     <h3>Status Changes</h3>
                     <p>Get notified when a decision's status changes (e.g., proposed to accepted)</p>
                   </div>
-                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_status_change"
+                  <mat-slide-toggle [(ngModel)]="subscription.notify_on_status_change" data-testid="notify-status-toggle"
                                     (change)="saveSubscription()">
                   </mat-slide-toggle>
                 </div>

@@ -8,36 +8,57 @@ All email HTML is built in `notifications.py` and sent by `notifications.send_em
 
 There are two kinds of email settings, both rows of `EmailConfig`:
 
-- **System email settings**: the row with `domain='system'`, set by the super admin (`/superadmin/email`). Its username and password are read from the secret store (`smtp_username`/`smtp_password` stored as `from-keyvault`).
+- **System email settings**: the row with `domain='system'`, set by the super admin (`/superadmin/email`). Its username and password are read from the secret store (`smtp_username`/`smtp_password` stored as `from-keyvault`). The Community Edition has no secret store: there they are `SMTP_USERNAME` and `SMTP_PASSWORD` from the environment (`notifications._secret_store_smtp_credentials`).
 - **An organisation's own settings**: a row with the organisation's domain, set by an organisation administrator. The password is stored encrypted.
 
-Which one an email uses differs by email; see the last column of the table. "Then" means a fallback: the first one that exists and is enabled is used.
+Two rules decide which one an email uses:
+
+- **System mail** (every email that is not about a decision: verification, set-up and recovery links, access-request mail, the welcome and sign-up notices, contact, feedback and sponsorship messages, the super admin's test email) goes out with the system settings only: `notifications.system_email_config()`. An organisation's own settings never send another organisation's mail, and with two or more organisations on the installation they send no system mail at all. One exception: on an installation with **exactly one organisation** (one tenant not deleted) and no enabled system settings, that organisation's own enabled settings send the system mail, so a self-hosted single-organisation install works with only its organisation's settings. Without system settings (and outside that exception) a system email is not sent, the request does not fail, and `System email is not set up: the <kind> email was not sent` is logged, without addresses. The super admin's email page (`/superadmin/email`) then says so, from `GET /api/admin/email/system/status` (`system_mail_sent`, `source`: `system`, `organisation` or none, `organisation_count`).
+- **Decision mail** (new decision, edited, status changed, owner assigned) goes out with the decision's organisation's own settings, then the system settings.
+
+"Then" means a fallback: the first one that exists and is enabled is used.
 
 ## Every email
 
 | Email | Subject | Received by | Triggered by | Builder | Sender | Email settings |
 |---|---|---|---|---|---|---|
-| New decision | `NFC-014 recorded: <title>`, or `New decision: <title>` without a number | Subscribers with `notify_on_create` (see [Who gets decision emails](#who-gets-decision-emails)), not the creator | A decision is created. Web: `POST /api/decisions` (`app.py:api_create_decision`). Enterprise: Teams, Slack, MCP and the AI REST API through `notifications.notify_decision_event(..., 'created')` | `build_decision_email(kind='created')` | `notify_subscribers_new_decision` | Organisation's own, then system |
-| Decision edited | `NFC-014 edited: <title>`, or `Decision edited: <title>` | Subscribers with `notify_on_update`, not the editor | A decision is saved in the web app: `PUT /api/decisions/<id>` (`app.py:api_update_decision`). No other channel edits text | `build_decision_email(kind='edited')` | `notify_subscribers_decision_updated(status_changed=False)` | Organisation's own, then system |
-| Status changed | `NFC-014 now accepted: <title>`, or `Decision now accepted: <title>` | Subscribers with `notify_on_update` or `notify_on_status_change`, not the person in `updated_by` | Any status change: a status change, a decision superseded or un-superseded, the superseding decision deleted. Every channel; see [Status changed](#status-changed-superseded-or-unlinked) | `build_decision_email(kind='status_changed')` | `notify_subscribers_decision_updated(status_changed=True)` | Organisation's own, then system |
+| New decision | `NFC-014 recorded: <title>`, or `New decision: <title>` without a number | Members who want new decisions (on unless they turned it off; see [Who gets decision emails](#who-gets-decision-emails)), not the creator | A decision is created. Web: `POST /api/decisions` (`app.py:api_create_decision`). Enterprise: Teams, Slack, MCP and the AI REST API through `notifications.notify_decision_event(..., 'created')` | `build_decision_email(kind='created')` | `notify_subscribers_new_decision` | Organisation's own, then system |
+| Decision edited | `NFC-014 edited: <title>`, or `Decision edited: <title>` | Members who ticked edits (`notify_on_update`, off unless they turned it on), not the editor | A web save that changed the title or one of the three text sections: `PUT /api/decisions/<id>` (`app.py:api_update_decision`). Not sent for a save that changed only the owner, the type, the spaces or the links. No other channel edits text | `build_decision_email(kind='edited')` | `notify_subscribers_decision_updated(status_changed=False)` | Organisation's own, then system |
+| Status changed | `NFC-014 now accepted: <title>`, or `Decision now accepted: <title>` | Members who want status changes (`notify_on_status_change`, on unless they turned it off) or ticked edits, not the person in `updated_by` | Any status change: a status change, a decision superseded or un-superseded, the superseding decision deleted. Every channel; see [Status changed](#status-changed-superseded-or-unlinked) | `build_decision_email(kind='status_changed')` | `notify_subscribers_decision_updated(status_changed=True)` | Organisation's own, then system |
 | Owner assigned | `NFC-014 assigned to you: <title>`, or `Assigned to you: <title>` | The new owner, by account or by address alone | Web only: an owner named on `POST /api/decisions` or changed on `PUT /api/decisions/<id>` | `build_owner_email` | `notify_decision_owner` | The same settings as the decision emails of that request: organisation's own, then system |
-| Set-up link | `Set up your Decision Records account` | The account holder | An administrator: `POST /api/admin/users/<id>/send-setup-email` (`api_send_setup_email`). The person: `POST /api/auth/request-setup-link` (`api_request_setup_link`) | `_link_email` | `send_setup_token_email` | Send-setup-email: system, then the user's organisation. Request-setup-link: the user's organisation, then **any** enabled settings |
-| Account set-up link | `Finish setting up your Decision Records account` | Someone whose access request was approved | Approved automatically: `POST /api/auth/access-request` (`api_submit_access_request`). Approved by an administrator: `POST /api/admin/access-requests/<id>/approve` (`api_approve_access_request` → `email_setup_link_after_approval`) | `_link_email` | `send_account_setup_email` | Automatic: system only. Administrator: system, then the requester's organisation (`account_email_config`) |
-| Account recovery | `Reset how you sign in to Decision Records` | The account holder | `POST /api/auth/request-recovery` (`api_request_account_recovery`) | `_link_email` | `send_account_recovery_email` | System, then the user's organisation |
-| Email verification | `Verify your email - Decision Records`, or `Verify your email to request access - Decision Records` | The address being verified | `POST /api/auth/send-verification`, `POST /api/auth/resend-verification` → `app.py:send_verification_email` | `build_verification_email` | `send_email` | The address's domain, then **any** enabled settings |
-| Welcome | `Welcome to Decision Records` | The person, once | Their first web sign-in: `auth.start_user_session` → `signup_emails.welcome_on_sign_in` | `build_welcome_email` | `signup_emails.send_welcome_if_due` | System only |
-| Sign-up notice | `New organisation: <domain> (first user <name>)` or `New member of <domain>: <name>` | The super admin notification address (`SystemConfig` `super_admin_notification_email`) | Every place that creates an account calls `signup_emails.account_created(user, channel)` | `build_signup_notification_email` | `signup_emails.send_signup_notification` | System only |
-| Feedback | `[Decision Records] New Feedback from <name>` | The Contact Form Email setting (`SystemConfig` `support_email`, default `contact@decisionrecords.org`) | `POST /api/feedback` (`_api_submit_feedback_impl`) | `_operator_message` | `send_feedback_email` | The first enabled settings of any kind (`app.py:_deliver_inquiry`) |
+| Set-up link | `Set up your Decision Records account` | The account holder | An administrator: `POST /api/admin/users/<id>/send-setup-email` (`api_send_setup_email`). The person: `POST /api/auth/request-setup-link` (`api_request_setup_link`) | `_link_email` | `send_setup_token_email` | System mail (see [Email settings](#email-settings)) |
+| Account set-up link | `Finish setting up your Decision Records account` | Someone whose access request was approved | Approved automatically: `POST /api/auth/access-request` (`api_submit_access_request`). Approved by an administrator: `POST /api/admin/access-requests/<id>/approve` (`api_approve_access_request` → `email_setup_link_after_approval`) | `_link_email` | `send_account_setup_email` | System mail (`app.py:system_email_configured`) |
+| Account recovery | `Reset how you sign in to Decision Records` | The account holder | `POST /api/auth/request-recovery` (`api_request_account_recovery`) | `_link_email` | `send_account_recovery_email` | System mail |
+| Email verification | `Verify your email - Decision Records`, or `Verify your email to request access - Decision Records` | The address being verified | `POST /api/auth/send-verification`, `POST /api/auth/resend-verification` → `app.py:send_verification_email` | `build_verification_email` | `send_email` | System mail |
+| Welcome | `Welcome to Decision Records` | The person, once | Their first web sign-in: `auth.start_user_session` → `signup_emails.welcome_on_sign_in` | `build_welcome_email` | `signup_emails.send_welcome_if_due` | System mail |
+| Sign-up notice | `New organisation: <domain> (first user <name>)` or `New member of <domain>: <name>` | The super admin notification address (`SystemConfig` `super_admin_notification_email`) | Every place that creates an account calls `signup_emails.account_created(user, channel)` | `build_signup_notification_email` | `signup_emails.send_signup_notification` | System mail |
+| Feedback | `[Decision Records] New Feedback from <name>` | The Contact Form Email setting (`SystemConfig` `support_email`, default `contact@decisionrecords.org`) | `POST /api/feedback` (`_api_submit_feedback_impl`) | `_operator_message` | `send_feedback_email` | System mail (`app.py:_deliver_inquiry`) |
 | Contact form | `[Decision Records] Contact form message from <name>` | The Contact Form Email setting | `POST /api/contact` (`_api_submit_contact_impl`) | `_operator_message` | `send_contact_email` | As feedback |
 | Sponsorship inquiry | `[Decision Records] Sponsorship Inquiry from <organisation>` | The Contact Form Email setting | `POST /api/sponsorship` (`_api_submit_sponsorship_impl`) | `_operator_message` | `send_sponsorship_inquiry_email` | As feedback |
 | Test email, organisation | `Decision Records - Test Email` | The administrator (a super admin names the address and the domain) | `POST /api/admin/email/test` (`api_test_email`) | `build_test_email` | `send_email` | That organisation's own (`send_email` refuses it when it is switched off) |
-| Test email, system | `Decision Records - Test Email` | The super admin notification address | `POST /api/admin/email/system/test` (`api_test_system_email`) | `build_test_email` | `send_email` | System (`send_email` refuses it when it is switched off) |
+| Test email, system | `Decision Records - Test Email` | The super admin notification address | `POST /api/admin/email/system/test` (`api_test_system_email`) | `build_test_email` | `send_email` | The system settings row only, without the single-organisation exception (`send_email` refuses it when it is switched off) |
 
 There is no separate "support" email: the "Can't sign in? Get help" link opens the page set in `SUPPORT_URL` or the Help link setting, and sends nothing.
 
 ## The flows
 
 Unless a section says otherwise, the email is sent **inline**: in the request, after the database commit, before the response, one SMTP connection per recipient, each with a 15-second timeout (`SMTP_TIMEOUT_SECONDS`). A failed send is logged and never fails the request.
+
+The new, edited and status-changed emails are the exception. Their recipients and content are worked out by the caller, after the commit, and handed over as **one batch per event** to `notifications.deliver_decision_emails`, which reads the login (in the caller's thread) and queues the batch. Handing over never waits for the mail server, in a request or not. The owner email is still sent inline.
+
+How a batch is sent (`notifications.send_batch`, `DecisionMailer`):
+
+- **One sending thread per process** (`decision-email-sender`, started on first use, and again in each forked gunicorn worker) takes batches from a bounded queue (`DECISION_EMAIL_QUEUE_SIZE`, 50), one at a time. When the queue is full the new batch is dropped and `Decision emails dropped: ...; N not sent` is logged; a request is never blocked.
+- **One SMTP connection per batch**: connect, STARTTLS and sign in once, then every message on that connection.
+- If connecting or signing in fails, the batch stops at once (`Decision emails not sent: could not connect or sign in ...; N not sent`).
+- A message the server refuses for good is skipped and the others are still sent: a 5xx for the recipient (`SMTPRecipientsRefused`) or for the message (`SMTPDataError`).
+- A refusal of the session stops the batch, and the rest is logged as not sent (`Decision emails stopped: the mail server refused the session (<error> <code>); ...`): the sender refused (`SMTPSenderRefused`), 421 (the server is closing the connection), or any 4xx, such as a rate limit (450 to 452). Every further message would be refused too, and carrying on would make a rate limit worse. There is no retry.
+- The connection is closed however the batch ends (a `try`/`finally`), and a connection that dropped is closed before the one reconnect.
+- If the server drops the connection mid-batch, it is reopened once and the message retried; a second drop, or a failed reconnect, stops the batch.
+- A batch stops after `DECISION_EMAIL_BATCH_SECONDS` (60) seconds; what is left is not sent and that is logged. A single step can still take up to the 15-second socket timeout, so a batch can run a little past the budget.
+- The log gives counts only (`Decision emails: 12 of 12 sent`), never addresses.
+
+Callers must hand a batch over only after the change is committed: once queued, it is sent even if the request then fails.
 
 ### Decision recorded
 
@@ -55,7 +76,7 @@ Without email settings: nothing is sent and nothing is logged for subscribers.
 ### Decision edited
 
 - Web only: `app.py:api_update_decision` → `decision_lifecycle.edit_decision` → commit → `notify_subscribers_decision_updated(db, decision, email_config, change_reason, status_changed)`. Editing cannot change the status (the route refuses a different status with `use_status_route`), so `status_changed` is false here and the email is the "edited" one.
-- The call is made after every successful save, including one that changed only the owner, the spaces or the relationships.
+- The call is made only when the save changed the title or one of the three text sections (`text_changed` in the route). A save that changed only the owner, the type, the spaces or the relationships sends no "edited" email; a new owner still gets the owner email, and a supersedes link that moved a status still sends the status email.
 
 Without email settings: nothing is sent.
 
@@ -87,12 +108,12 @@ Without email settings: not sent; a warning is logged.
 
 ### Access request, set-up, verification and recovery links
 
-- **Access request, approved automatically**: `api_submit_access_request` creates the account and calls `send_account_setup_email` with the system settings. When there are no system settings, the request waits for an administrator instead.
-- **Access request, approved by an administrator**: `api_approve_access_request` → `email_setup_link_after_approval` → `send_account_setup_email`, using `account_email_config(domain)`. Without settings, or when the send fails, the administrator is shown the link and asked to pass it on.
-- **Set-up link sent by an administrator**: `api_send_setup_email` → `send_setup_token_email`. Without settings the route answers 400 "Email not configured".
+- **Access request, approved automatically**: `api_submit_access_request` creates the account and calls `send_account_setup_email` with the system mail settings. When there are none, the request waits for an administrator instead.
+- **Access request, approved by an administrator**: `api_approve_access_request` → `email_setup_link_after_approval` → `send_account_setup_email`, with the system mail settings. Without them, or when the send fails, the administrator is shown the link and asked to pass it on. `GET /api/auth/tenant/<domain>` reports the same as `email_available`, and the requester is told in advance whether the link will come by email.
+- **Set-up link sent by an administrator**: `api_send_setup_email` → `send_setup_token_email`. Without system settings the route answers 400 with `code: system_email_not_configured` and "Email is not set up for sign-in links on this installation, so no email was sent. Copy the set-up link and give it to the person yourself." (the dialog shows the link to copy).
 - **Set-up link asked for by the person**: `api_request_setup_link` → `send_setup_token_email`. Without settings it answers with the same success message as when it sends (so the response does not reveal whether an account exists), and logs a warning.
 - **Recovery**: `api_request_account_recovery` → `send_account_recovery_email`. The link lasts `SetupToken.RECOVERY_VALIDITY_HOURS`. Without settings it answers with the same success message and logs a warning.
-- **Verification**: `api_send_verification` and `api_resend_verification` → `app.py:send_verification_email` → `build_verification_email` → `send_email`. Without settings the verification record is kept and the response says the email could not be sent.
+- **Verification**: `api_send_verification` and `api_resend_verification` → `app.py:send_verification_email` → `build_verification_email` → `send_email`. Without system settings the verification record is kept; send-verification answers "Verification created but email could not be sent. Please contact an administrator.", and resend-verification gives its usual answer, which does not say whether a verification exists.
 
 These emails are not covered by the profile's "Email notifications" switch.
 
@@ -111,27 +132,29 @@ Both are sent **after the response** (`signup_emails._after_response`, through `
 
 ### Contact, feedback and sponsorship messages
 
-`POST /api/contact`, `/api/feedback` and `/api/sponsorship` store the message as an `Inquiry` first (`app.py:_store_inquiry`). Then `app.py:_deliver_inquiry` sends it inline with the first enabled `EmailConfig` row of any kind, to the Contact Form Email address.
+`POST /api/contact`, `/api/feedback` and `/api/sponsorship` store the message as an `Inquiry` first (`app.py:_store_inquiry`). Then `app.py:_deliver_inquiry` sends it inline with the system mail settings, to the Contact Form Email address.
 
 Without settings, or when the send fails, the visitor still gets 200 and the super admin sees the message as "Not emailed" under Super Admin > Inquiries. The request fails (503, or 500) only when the message was neither stored nor emailed.
 
 ### Super admin and administrator test emails
 
-`api_test_system_email` sends to the super admin notification address with the system settings. `api_test_email` sends to the administrator's own address with the organisation's settings; a super admin passes the domain and the address. Both are inline and answer 404 when the settings do not exist; the system test answers 400 when no notification address is set.
+`api_test_system_email` sends to the super admin notification address with the system settings row (it tests that row, so the single-organisation exception does not apply). `api_test_email` sends to the administrator's own address with the organisation's settings; a super admin passes the domain and the address. Both are inline and answer 404 when the settings do not exist; the system test answers 400 when no notification address is set.
 
 ## Who gets decision emails
 
 The recipients of the new, edited and status-changed emails are chosen in `notify_subscribers_new_decision` and `notify_subscribers_decision_updated`:
 
-1. **Users in the decision's domain**: `User.sso_domain == decision.domain`. A member of the organisation whose account has another `sso_domain` is not included.
-2. **Who have a `Subscription` row** with the right switch:
-   - `notify_on_create`: new decision
-   - `notify_on_update`: edited, and also status changed
-   - `notify_on_status_change`: status changed
+1. **Users in the decision's domain**: `User.sso_domain == decision.domain`, not anonymised (`is_anonymized`), deleted (`deleted_at`) or waiting for deletion (`deletion_requested_at`), and not a Microsoft Teams placeholder account (an address ending in `models.PLACEHOLDER_EMAIL_SUFFIX`, `@placeholder.local`). Whether the address was verified does not matter. A member of the organisation whose account has another `sso_domain` is not included. Members of another organisation never are.
+2. **Who want this email by their Notification preferences** (`notifications._decision_recipients`, `Subscription.wants`):
+   - `notify_on_create`: new decision. Default **on**.
+   - `notify_on_update`: edited, and also status changed. Default **off**.
+   - `notify_on_status_change`: status changed. Default **on**.
 
-   A row is created only when the person saves Notification preferences on their profile (`PUT /api/user/subscription`). Until then they get no decision emails, and `GET /api/user/subscription` shows all three as off. The model's column defaults (create on, update off, status on) apply only to a row created without values.
-3. **Whose profile "Email notifications" switch is on**: `notifications.without_notifications_switched_off`, the `email_notifications` consent. It defaults to on.
+   The defaults are `Subscription.DEFAULTS`. A person who never saved Notification preferences has no `Subscription` row and gets the defaults, and `GET /api/user/subscription` shows them the same defaults. Saving the preferences (`PUT /api/user/subscription`) creates the row, and from then on the row decides. So every member of an organisation gets the new-decision and status-change emails until they untick them.
+3. **Whose profile "Email notifications" switch is on**: `notifications.without_notifications_switched_off`, the `email_notifications` consent. It defaults to on. Off stops every decision email, whatever the preferences say.
 4. **Not the person who made the change**: the creator for a new decision, `decision.updated_by_id` for an edit or status change.
+
+The same rule applies in every channel: the web app calls these functions directly, and Teams, Slack, the MCP server and the AI REST API call them through `notify_decision_event`.
 
 The owner email has its own rule; see [Owner assigned](#owner-assigned). Account, sign-up and form emails ignore subscriptions and the switch.
 
@@ -183,7 +206,7 @@ The building blocks:
 
 1. Write a builder in `notifications.py` that returns `(subject, html, text)`. Build the body from the helpers above, pass it to `render_email`, and build the text part from the same values.
 2. Escape as the rules say. Put any person-supplied text in the subject through `_header_text`.
-3. Choose the email settings on purpose: system for account and operator mail, the organisation's own then system for decision mail. Write the choice in the table above.
+3. Choose the email settings on purpose: `notifications.system_email_config()` for account and operator mail (never an organisation's own settings directly), the organisation's own then system for decision mail. Write the choice in the table above.
 4. Decide whether it is sent inline or after the response (`signup_emails._after_response` shows how), and what happens without settings.
 5. Add it to `tests/test_notifications.py::every_email` so the layout tests cover it. Add tests for its content and escaping.
 6. Add it to `scripts/preview_emails.py`, look at it at both widths, then update this page.
@@ -217,6 +240,11 @@ It renders every email with the real builders, invented `.example` organisations
 - `tests/test_decision_integrity_review.py::TestEmailBuildersEscape`: raw stored markup and sanitised entities in decision, account and form emails.
 - `tests/test_inquiries.py`: contact, feedback and sponsorship messages are stored, emailed to the configured address, and marked when not emailed.
 - `tests/test_privacy_preferences.py`: the "Email notifications" switch stops decision and owner emails.
+- `tests/test_system_email_settings.py`: every system email path (verification, resend, set-up link asked for and sent by an administrator, recovery, contact, feedback, sponsorship, welcome, sign-up notice, super admin test) goes through the system settings, opens no connection to another organisation's server or (with two organisations) to the organisation's own, and what each route answers without system settings; the single-organisation exception; the Community Edition's system login from the environment.
+- `tests/test_decision_email_defaults.py`: members who never saved preferences get the defaults, the switch and each unticked preference stop the emails, the actor and other organisations get none, nor do anonymised or deleted accounts, accounts waiting for deletion or Teams placeholder accounts, an unverified address still does, one event is one batch, every channel reaches members without a row, and "edited" is sent only for a title or text change.
+- `tests/test_decision_email_batch.py` (a fake SMTP class): one connection per batch signed in once, a failed connect or sign-in stops at once, a 5xx for one recipient or message does not stop the others, a refused sender, 421 or 4xx stops the batch, the connection is always closed, one reconnect after a drop and a stop after a second, the time budget, one batch at a time, a full queue drops a batch without waiting, `stop()` ends the thread, counts without addresses in the log.
+- `tests/test_no_real_smtp.py`: the two guards every test runs under (`tests/conftest.py`). `no_real_smtp` replaces `smtplib.SMTP` and `smtplib.SMTP_SSL` with a stand-in that refuses the connection and fails the test at teardown, even when the code swallowed the error; a test that means to talk to "a mail server" replaces smtplib itself. `decision_mailer` replaces `notifications.DECISION_MAILER` with a mailer that only records batches and stops it after the test, so no test sends from a thread that outlives it.
+- Browser tests: `e2e/tests/notification-preferences.spec.ts` (the profile shows new decisions and status changes on before anything is saved, and a change is kept) and `e2e/tests/superadmin-system-email-status.spec.ts` (the super admin's email page says when system mail is not being sent).
 - `tests/test_access_requests.py`: the requester is emailed the set-up link, and no link goes out without email settings.
 - `tests/test_account_links.py`: emailed set-up and verification links open the page or endpoint the app has.
 - `tests/test_decision_trail_web.py`: a web status change notifies subscribers and Slack once.
@@ -228,8 +256,7 @@ It renders every email with the real builders, invented `.example` organisations
 - **Not tested in real mail clients** (Outlook desktop, Gmail web and app, Apple Mail, Outlook.com). Checked in headless Chromium at 640 px and 375 px, in light and dark mode.
 - **Outlook desktop** shows the button with square corners: there is no VML fallback. It ignores `max-width`, so the card may be wider there. It does not apply the dark-mode rules.
 - **Gmail** may drop the head `<style>` block in some views: the email is then shown in its light design at all widths.
-- **Decision emails are sent inline,** one SMTP connection per subscriber. A slow mail server delays the response that triggered them, up to 15 seconds per connection. An organisation that changes many statuses in a row sends one email per change (see `docs/TODO.md`).
-- **"Any enabled settings" fallbacks.** The verification email and a set-up link the person asks for fall back to any enabled `EmailConfig`, which can be another organisation's. Contact, feedback and sponsorship messages use the first enabled one of any kind.
+- **Decision emails are queued in memory.** Batches waiting in the queue, or a batch being sent, are lost when the process stops (a deploy or restart). A batch that takes longer than 60 seconds is cut short, so a very large organisation on a slow mail server may not get every email of one event. With more than one gunicorn worker, each has its own sending thread, so the mail server can see one connection per worker at a time. There is no retry. An organisation that changes many statuses in a row sends one email per change (see `docs/TODO.md`).
+- **System mail and decision mail share one mail account** when the decision's organisation has no settings of its own (the system settings send both). The provider's daily quota and rate limit apply to the total: an organisation that becomes busy can use up quota that set-up and recovery links also need.
 - **Owner emails** are sent only from the web app.
 - **Recipients are matched by `sso_domain`.** Members of an organisation with a different `sso_domain` get no decision emails.
-- **Edits always email.** A web save that changed nothing in the text still sends the "edited" email.

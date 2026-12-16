@@ -129,6 +129,10 @@ def pytest_configure(config):
         'serial: measures wall-clock time, so CI runs it on its own after the parallel run '
         '(python -m pytest tests/ -m serial), not beside other tests competing for the CPU.',
     )
+    config.addinivalue_line(
+        'markers',
+        'real_smtp: lets the test reach smtplib.SMTP/SMTP_SSL for real (see no_real_smtp in conftest.py).',
+    )
 
 
 @pytest.fixture(scope='session', autouse=True)
@@ -190,6 +194,72 @@ def no_retention_thread_outlives_a_test():
         for thread in alive:
             thread.join(5)
         pytest.fail(f'{len(alive)} retention scheduler thread(s) were left running by this test')
+
+
+class SmtpGuard:
+    """What `no_real_smtp` saw: the smtplib constructors a test's code reached."""
+
+    def __init__(self):
+        self.attempts = []
+
+
+@pytest.fixture(autouse=True)
+def no_real_smtp(request, monkeypatch):
+    """Fail the test whose code path opens a real SMTP connection.
+
+    smtplib.SMTP and smtplib.SMTP_SSL are replaced for every test by a stand-in
+    that refuses the connection (ConnectionRefusedError, so the code under test
+    takes its usual failure path) and records the attempt; the test then fails
+    at teardown, even if that code swallowed the error. A test that means to
+    talk to "a mail server" replaces smtplib itself (a fake class, or
+    unittest.mock.patch), which takes the place of this stand-in. The marker
+    `real_smtp` turns the guard off for a test; no test uses it today.
+    """
+    import smtplib
+    guard = SmtpGuard()
+    if request.node.get_closest_marker('real_smtp'):
+        yield guard
+        return
+
+    def refuse(name):
+        def connect(*args, **kwargs):
+            guard.attempts.append(name)
+            raise ConnectionRefusedError(f'smtplib.{name} was called in a test: replace smtplib or '
+                                         f'use the capture_emails helper (tests/email_capture.py)')
+        return connect
+
+    monkeypatch.setattr(smtplib, 'SMTP', refuse('SMTP'))
+    monkeypatch.setattr(smtplib, 'SMTP_SSL', refuse('SMTP_SSL'))
+    yield guard
+    if guard.attempts:
+        pytest.fail(f'this test opened {len(guard.attempts)} real SMTP connection(s) '
+                    f'({", ".join(guard.attempts)}); no test may reach a mail server')
+
+
+@pytest.fixture(autouse=True)
+def decision_mailer(monkeypatch):
+    """Replace the process-wide decision mailer with one that sends nothing.
+
+    notifications.DECISION_MAILER sends on a thread that outlives the request
+    (and the test). Every test gets its own DecisionMailer whose sender only
+    records the batches (`decision_mailer.batches`, a list of (settings,
+    messages)); it is stopped afterwards, so no idle thread is left. Tests of
+    the real sending build their own DecisionMailer (tests/test_decision_email_batch.py).
+    """
+    import threading
+    import notifications
+    batches = []
+    mailer = notifications.DecisionMailer(sender=lambda settings, messages: batches.append((settings, messages)))
+    mailer.batches = batches
+    before = {thread for thread in threading.enumerate() if thread.name == 'decision-email-sender'}
+    monkeypatch.setattr(notifications, 'DECISION_MAILER', mailer)
+    yield mailer
+    assert mailer.stop(5), 'the test decision mailer did not stop'
+    left = [thread for thread in threading.enumerate()
+            if thread.name == 'decision-email-sender' and thread not in before and thread.is_alive()]
+    if left:
+        pytest.fail(f'{len(left)} decision email thread(s) were left running by this test: '
+                    f'call stop() on every DecisionMailer a test creates')
 
 
 def _real_app_database_uri():
