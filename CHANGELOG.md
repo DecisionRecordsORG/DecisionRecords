@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Decision list and bulk types: filter by space
+
+- `GET /api/decisions` now gives each decision its spaces, as `spaces: [{id, name, is_default}]` (the default space first, then by name; an empty list for a decision in no space). They are read in one query for the whole list, and only spaces of the caller's own organisation are named. The single decision (`GET /api/decisions/<id>`) still gives full space records
+- The decision list's Space menu works (until now a chosen space matched nothing). It offers All spaces, No space and each space; a space shows the decisions in it, a decision in several spaces shows under each, and No space shows the decisions in none. The default space is a space like the others: it shows the decisions linked to it, not the ones in no space. The menu still appears only when the organisation has more than one space. It combines with the search, the statuses, "My decisions" and the type, and counts in "n of m decisions", "Clear filters" and the phone's Filters button
+- The bulk type card (Organisation settings, Decision template) has the same Space filter beside Search, Status and Current type, so "Select all shown" can set the type of one space's decisions
+
 ### Decision list: a tidier decision card
 
 - The status shows once, as the chip with its icon and word. The id, which repeated the status in its colour, is now a plain grey label
@@ -21,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The decision list's title is the organisation's name (its domain when it has none), on one line with "New Decision"; the "Decision Records / Track and manage your decision records" heading is gone
 - Search and filters are one toolbar directly above the list instead of a three-row card: the search, the statuses as one segmented control (All, Proposed, Accepted, Archived, Superseded), "My decisions", the type as a menu button showing the chosen type, the number of decisions shown and "Clear filters" whenever anything narrows the list. At 1440x900 the first decisions start about 260 px higher. Below 1200 px wide the toolbar takes two rows; on a phone, the search and a "Filters" button with the number of active filters, which opens the filters below it. Controls are 44 px high on touch screens. "/" moves to the search and Escape clears it
 - When no decision matches, the page says so for every filter (before, "My decisions" or a type with no match showed "No decisions yet" and offered to create the first decision), and repeats the search
-- The space filter is now a menu button too. It still matches nothing, as before: the decision list's API does not return spaces yet (see `docs/TODO.md`)
+- The space filter is now a menu button too. It still matches nothing, as before: the decision list's API does not return spaces yet (see `docs/TODO.md`; fixed in "Decision list and bulk types: filter by space" above)
 
 ### Sign-up emails
 

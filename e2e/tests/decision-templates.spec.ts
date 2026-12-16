@@ -1,8 +1,9 @@
 import { test, expect, APIRequestContext, Locator, Page } from '@playwright/test';
 import { loginAsUser } from '../fixtures/auth';
 
-// E2E tests use port 5002 to avoid conflicts with development backend on 5001
-const API_URL = 'http://localhost:5002';
+// E2E tests use port 5002 to avoid conflicts with development backend on 5001;
+// E2E_API_URL: a backend on another port, for a run beside other local servers
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const PASSWORD = 'TestPass123';
 
 /**
@@ -293,6 +294,67 @@ test.describe('Decision templates', () => {
     await page.getByRole('menuitemradio', { name: 'Supplier or partner' }).click();
     await expect(page.locator('.decision-card')).toHaveCount(1);
     await expect(page.locator('.decision-card')).toContainText('Second supplier');
+  });
+
+  test('bulk-type-space: the bulk card filters by space, and "select all" then sets the type of that space only', async ({ page, request }) => {
+    const admin = await createAdmin(request, 'tpl-space');
+    await signInAndSkipOnboarding(page, admin);
+    const token = await (await page.request.get('/api/auth/csrf-token')).json();
+    const headers = { 'X-CSRF-Token': token.csrf_token };
+    const created = await page.request.post('/api/spaces', { data: { name: 'Finance' }, headers });
+    expect(created.status()).toBe(201);
+    const finance = (await created.json()).id;
+    const general = (await (await page.request.get('/api/spaces')).json())
+      .find((space: { is_default: boolean }) => space.is_default).id;
+    const decisions: Array<[string, number[] | undefined]> = [
+      ['Budget for 2027', [finance]],
+      ['Shared office costs', [general, finance]],
+      ['Team offsite', [general]],
+      ['Logo refresh', undefined],
+    ];
+    for (const [title, spaceIds] of decisions) {
+      const response = await page.request.post('/api/decisions', {
+        data: {
+          title, context: `Context of ${title}`, decision: `Decision of ${title}`,
+          consequences: `Consequences of ${title}`, allow_duplicate: true,
+          ...(spaceIds ? { space_ids: spaceIds } : {}),
+        },
+        headers,
+      });
+      expect(response.status(), await response.text()).toBe(201);
+    }
+
+    await openTemplateTab(page, admin.domain);
+    const bulk = page.locator('[data-testid="bulk-type-card"]');
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(4);
+
+    await openSelect(page, 'bulk-type-space');
+    await expect(page.locator('mat-option')).toHaveText([/^\s*All\s*$/, /No space/, /General/, /Finance/]);
+    await page.locator('mat-option', { hasText: /^\s*Finance\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
+    await expect(bulkRow(page, 'Budget for 2027')).toHaveCount(1);
+    await expect(bulkRow(page, 'Shared office costs')).toHaveCount(1);
+
+    await bulk.locator('[data-testid="bulk-type-select-all"] input[type="checkbox"]').check();
+    await expect(bulk.locator('[data-testid="bulk-type-count"]')).toHaveText('2 selected');
+    await openSelect(page, 'bulk-type-select');
+    await page.locator('mat-option', { hasText: /^\s*Supplier or partner\s*$/ }).click();
+    const applied = page.waitForResponse(response => response.url().includes('/api/tenant/decisions/bulk-type'));
+    await bulk.locator('[data-testid="bulk-type-set"]').click();
+    expect((await (await applied).json()).updated).toBe(2);
+
+    // Space and current type combine; No space finds the decision in none
+    await openSelect(page, 'bulk-type-current');
+    await page.locator('mat-option', { hasText: /^\s*No type\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(0);
+    await openSelect(page, 'bulk-type-space');
+    await page.locator('mat-option', { hasText: /^\s*No space\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(1);
+    await expect(bulkRow(page, 'Logo refresh')).toHaveCount(1);
+    await openSelect(page, 'bulk-type-space');
+    await page.locator('mat-option', { hasText: /^\s*All\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
+    await expect(bulkRow(page, 'Team offsite').locator('[data-testid="bulk-type-row-type"]')).toHaveText('No type');
   });
 
   test('suggested-packs: packs are added only when the box is ticked', async ({ page, request }) => {

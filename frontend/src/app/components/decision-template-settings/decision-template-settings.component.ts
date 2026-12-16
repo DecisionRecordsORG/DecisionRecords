@@ -13,7 +13,8 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { concatMap, forkJoin, from, toArray } from 'rxjs';
 import { DecisionService } from '../../services/decision.service';
-import { Decision, DecisionStatus } from '../../models/decision.model';
+import { SpaceService } from '../../services/space.service';
+import { Decision, DecisionStatus, Space } from '../../models/decision.model';
 import {
   BULK_DECISION_TYPE_MAX,
   DecisionTemplate,
@@ -25,6 +26,9 @@ import {
 
 /** Filter value for "decisions that have no type". */
 const NO_TYPE = '__none__';
+
+/** Filter value for "decisions in no space". */
+const NO_SPACE = 'none';
 
 /**
  * Organisation settings, tab "Decision template".
@@ -213,6 +217,18 @@ const NO_TYPE = '__none__';
                 }
               </mat-select>
             </mat-form-field>
+            @if (spaces.length > 1) {
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                <mat-label>Space</mat-label>
+                <mat-select data-testid="bulk-type-space" [(ngModel)]="spaceFilter" (selectionChange)="applyFilters()">
+                  <mat-option value="">All</mat-option>
+                  <mat-option [value]="noSpace">No space</mat-option>
+                  @for (space of spaces; track space.id) {
+                    <mat-option [value]="space.id">{{ space.name }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+            }
           </div>
 
           @if (loadingDecisions) {
@@ -614,6 +630,7 @@ export class DecisionTemplateSettingsComponent implements OnInit {
   @Output() packsChanged = new EventEmitter<string[]>();
 
   readonly noType = NO_TYPE;
+  readonly noSpace = NO_SPACE;
   readonly statuses: DecisionStatus[] = ['proposed', 'accepted', 'archived', 'superseded'];
 
   loading = true;
@@ -634,11 +651,15 @@ export class DecisionTemplateSettingsComponent implements OnInit {
   searchTerm = '';
   statusFilter = '';
   typeFilter = '';
+  /** A space's id, NO_SPACE, or '' for all. */
+  spaceFilter: number | typeof NO_SPACE | '' = '';
+  spaces: Space[] = [];
   bulkType: string | null = null;
 
   constructor(
     private templateService: DecisionTemplateService,
     private decisionService: DecisionService,
+    private spaceService: SpaceService,
     private snackBar: MatSnackBar
   ) {}
 
@@ -657,6 +678,7 @@ export class DecisionTemplateSettingsComponent implements OnInit {
       }
     });
     this.loadDecisions();
+    this.loadSpaces();
   }
 
   private setTenantTemplate(tenantTemplate: TenantDecisionTemplate): void {
@@ -751,6 +773,23 @@ export class DecisionTemplateSettingsComponent implements OnInit {
     });
   }
 
+  /** The space filter is offered, as on the decision list, when the organisation has more than one space. */
+  loadSpaces(): void {
+    this.spaceService.getSpaces().subscribe({
+      next: (spaces) => {
+        this.spaces = spaces;
+        if (typeof this.spaceFilter === 'number' &&
+            (spaces.length < 2 || !spaces.some(space => space.id === this.spaceFilter))) {
+          this.spaceFilter = '';
+          this.applyFilters();
+        }
+      },
+      error: () => {
+        this.spaces = [];
+      }
+    });
+  }
+
   get typesInUse(): string[] {
     return Array.from(
       new Set(this.decisions.map(decision => decision.decision_type).filter((type): type is string => !!type))
@@ -768,7 +807,13 @@ export class DecisionTemplateSettingsComponent implements OnInit {
       const matchesStatus = !this.statusFilter || decision.status === this.statusFilter;
       const matchesType = !this.typeFilter ||
         (this.typeFilter === NO_TYPE ? !decision.decision_type : decision.decision_type === this.typeFilter);
-      return matchesSearch && matchesStatus && matchesType;
+      // A decision in several spaces matches each of them
+      const decisionSpaces = decision.spaces || [];
+      const matchesSpace = this.spaceFilter === '' ||
+        (this.spaceFilter === NO_SPACE
+          ? decisionSpaces.length === 0
+          : decisionSpaces.some(space => space.id === this.spaceFilter));
+      return matchesSearch && matchesStatus && matchesType && matchesSpace;
     });
   }
 

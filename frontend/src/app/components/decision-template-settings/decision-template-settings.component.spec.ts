@@ -5,15 +5,17 @@ import { of, throwError } from 'rxjs';
 
 import { DecisionTemplateSettingsComponent } from './decision-template-settings.component';
 import { DecisionService } from '../../services/decision.service';
+import { SpaceService } from '../../services/space.service';
 import { BULK_DECISION_TYPE_MAX, DecisionTemplateService } from '../../services/decision-template.service';
 import { TEMPLATE_CATALOG, governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
-import { Decision } from '../../models/decision.model';
+import { Decision, Space } from '../../models/decision.model';
 
 describe('DecisionTemplateSettingsComponent', () => {
   let fixture: ComponentFixture<DecisionTemplateSettingsComponent>;
   let component: DecisionTemplateSettingsComponent;
   let templateService: jasmine.SpyObj<DecisionTemplateService>;
   let decisionService: jasmine.SpyObj<DecisionService>;
+  let spaceService: jasmine.SpyObj<SpaceService>;
   let snackBarOpen: jasmine.Spy;
 
   function decision(id: number, title: string, status: string, decision_type: string | null): Decision {
@@ -50,12 +52,15 @@ describe('DecisionTemplateSettingsComponent', () => {
     templateService.getCatalog.and.returnValue(of(TEMPLATE_CATALOG));
     templateService.getTenantTemplate.and.returnValue(of(tenantTemplate({ can_manage: true })));
     decisionService.getDecisions.and.callFake(() => of(decisions.map(item => ({ ...item }))));
+    spaceService = jasmine.createSpyObj<SpaceService>('SpaceService', ['getSpaces']);
+    spaceService.getSpaces.and.returnValue(of([]));
 
     await TestBed.configureTestingModule({
       imports: [DecisionTemplateSettingsComponent, NoopAnimationsModule],
       providers: [
         { provide: DecisionTemplateService, useValue: templateService },
-        { provide: DecisionService, useValue: decisionService }
+        { provide: DecisionService, useValue: decisionService },
+        { provide: SpaceService, useValue: spaceService }
       ]
     }).compileComponents();
   });
@@ -205,6 +210,95 @@ describe('DecisionTemplateSettingsComponent', () => {
       component.applyFilters();
       expect(component.shown.map(item => item.id)).toEqual([2]);
       expect(component.typesInUse).toEqual(['Spending']);
+    });
+
+    describe('space filter', () => {
+      function space(id: number, name: string, is_default = false): Space {
+        return {
+          id, tenant_id: 1, name, description: null, is_default, visibility_policy: 'tenant_visible',
+          created_by_id: null, created_at: '2026-01-01T00:00:00Z'
+        };
+      }
+      const general = space(10, 'General', true);
+      const people = space(11, 'People');
+      const summary = (s: Space) => ({ id: s.id, name: s.name, is_default: s.is_default });
+
+      beforeEach(() => {
+        // 1: General; 2: General and People; 3: no space
+        decisionService.getDecisions.and.callFake(() => of([
+          { ...decisions[0], spaces: [summary(general)] },
+          { ...decisions[1], spaces: [summary(general), summary(people)] },
+          { ...decisions[2], spaces: [] }
+        ]));
+      });
+
+      it('is not offered while the organisation has one space', () => {
+        spaceService.getSpaces.and.returnValue(of([general]));
+        create();
+
+        expect(fixture.nativeElement.querySelector('[data-testid="bulk-type-space"]')).toBeNull();
+      });
+
+      it('narrows the decisions to a space, to no space, and combines with the other filters', () => {
+        spaceService.getSpaces.and.returnValue(of([general, people]));
+        create();
+        expect(fixture.nativeElement.querySelector('[data-testid="bulk-type-space"]')).toBeTruthy();
+
+        component.spaceFilter = people.id;
+        component.applyFilters();
+        expect(component.shown.map(item => item.id)).toEqual([2]);
+
+        // a decision in two spaces matches each
+        component.spaceFilter = general.id;
+        component.applyFilters();
+        expect(component.shown.map(item => item.id)).toEqual([1, 2]);
+
+        component.spaceFilter = component.noSpace;
+        component.applyFilters();
+        expect(component.shown.map(item => item.id)).toEqual([3]);
+
+        component.spaceFilter = general.id;
+        component.statusFilter = 'accepted';
+        component.typeFilter = component.noType;
+        component.applyFilters();
+        expect(component.shown.map(item => item.id)).toEqual([1]);
+
+        component.spaceFilter = '';
+        component.statusFilter = '';
+        component.typeFilter = '';
+        component.applyFilters();
+        expect(component.shown.length).toBe(3);
+      });
+
+      it('"select all" with a space chosen ticks only the decisions in that space', () => {
+        spaceService.getSpaces.and.returnValue(of([general, people]));
+        create();
+
+        component.spaceFilter = people.id;
+        component.applyFilters();
+        component.toggleAllShown(true);
+
+        expect([...component.selectedIds]).toEqual([2]);
+      });
+
+      it('lists the spaces in the select, after All and No space', async () => {
+        spaceService.getSpaces.and.returnValue(of([general, people]));
+        create();
+
+        (fixture.nativeElement.querySelector('[data-testid="bulk-type-space"] .mat-mdc-select-trigger') as HTMLElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const options = Array.from(document.querySelectorAll('mat-option')).map(o => (o.textContent || '').trim());
+        expect(options).toEqual(['All', 'No space', 'General', 'People']);
+      });
+
+      it('keeps working without spaces when they cannot be loaded', () => {
+        spaceService.getSpaces.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+        create();
+
+        expect(fixture.nativeElement.querySelector('[data-testid="bulk-type-space"]')).toBeNull();
+        expect(component.shown.length).toBe(3);
+      });
     });
 
     it('"select all" ticks only the decisions that are shown', () => {

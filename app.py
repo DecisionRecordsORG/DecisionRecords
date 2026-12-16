@@ -3459,11 +3459,52 @@ def api_list_decisions():
     if is_master_account():
         return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
 
+    domain = g.current_user.sso_domain
     decisions = ArchitectureDecision.query.filter_by(
-        domain=g.current_user.sso_domain,
+        domain=domain,
         deleted_at=None
     ).order_by(ArchitectureDecision.id.desc()).all()
-    return jsonify([d.to_dict() for d in decisions])
+    spaces_by_decision = list_decision_spaces_for_domain(domain)
+    payload = []
+    for d in decisions:
+        item = d.to_dict()
+        item['spaces'] = spaces_by_decision.get(d.id, [])
+        payload.append(item)
+    return jsonify(payload)
+
+
+def list_decision_spaces_for_domain(domain):
+    """The spaces of every live decision of one organisation, in one query.
+
+    Returns {decision_id: [{'id', 'name', 'is_default'}, ...]}, the default
+    space first and then by name, as GET /api/spaces orders them. Only spaces
+    of the organisation that owns the domain are returned, so a link to
+    another organisation's space can never name it. A decision in no space is
+    absent from the mapping.
+    """
+    rows = db.session.query(
+        DecisionSpace.decision_id, Space.id, Space.name, Space.is_default
+    ).join(
+        Space, Space.id == DecisionSpace.space_id
+    ).join(
+        Tenant, Tenant.id == Space.tenant_id
+    ).join(
+        ArchitectureDecision, ArchitectureDecision.id == DecisionSpace.decision_id
+    ).filter(
+        Tenant.domain == domain,
+        ArchitectureDecision.domain == domain,
+        ArchitectureDecision.deleted_at.is_(None),
+    ).all()
+    spaces_by_decision = {}
+    for decision_id, space_id, name, is_default in rows:
+        spaces_by_decision.setdefault(decision_id, []).append(
+            {'id': space_id, 'name': name, 'is_default': bool(is_default)}
+        )
+    # Sorted here rather than in SQL: is_default may be NULL on old rows, and
+    # PostgreSQL and SQLite place NULL differently in a descending sort
+    for spaces in spaces_by_decision.values():
+        spaces.sort(key=lambda space: (not space['is_default'], space['name'].casefold(), space['id']))
+    return spaces_by_decision
 
 
 @app.route('/api/decisions', methods=['POST'])
