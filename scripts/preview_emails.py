@@ -73,8 +73,7 @@ def render(out_dir: Path) -> list:
     os.environ.setdefault('DECISION_RECORDS_EDITION', 'community')
 
     from flask import Flask
-    from models import (db, User, Subscription, Tenant, TenantSettings, AuthConfig,
-                        ArchitectureDecision, EmailConfig)
+    from models import db, User, Subscription, Tenant, TenantSettings, AuthConfig, EmailConfig
     import notifications
     import decision_lifecycle
 
@@ -115,17 +114,22 @@ def render(out_dir: Path) -> list:
         gareth = person('gareth.hughes@riverside-council.example', 'Gareth Hughes')
         person('mina.shah@riverside-council.example', 'Mina Shah', **everything)
 
-        coolant = ArchitectureDecision(
-            title='Switch the coolant supplier for press line 3', context=COOLANT_CONTEXT,
-            decision=COOLANT_DECISION, consequences=COOLANT_CONSEQUENCES, status='proposed',
-            domain=northfield.domain, tenant_id=northfield.id, created_by_id=tomas.id, updated_by_id=priya.id,
-            decision_number=14, created_at=datetime(2026, 12, 2, 8, 15), updated_at=datetime(2026, 12, 15, 14, 32))
-        library = ArchitectureDecision(
+        db.session.commit()
+        # Decisions are created and edited through decision_lifecycle, as in every channel
+        coolant = decision_lifecycle.create_decision(
+            domain=northfield.domain, tenant_id=northfield.id, actor=tomas, channel='web',
+            title='Switch the coolant supplier for press line 3', context=COOLANT_CONTEXT[:200],
+            decision=COOLANT_DECISION, consequences=COOLANT_CONSEQUENCES,
+            created_at=datetime(2026, 12, 2, 8, 15)).decision
+        library = decision_lifecycle.create_decision(
+            domain=riverside.domain, tenant_id=riverside.id, actor=gareth, channel='web',
             title='Extend central library opening hours on Thursdays', context=LIBRARY_CONTEXT,
-            decision=LIBRARY_DECISION, consequences=LIBRARY_CONSEQUENCES, status='proposed',
-            domain=riverside.domain, tenant_id=riverside.id, created_by_id=gareth.id, updated_by_id=gareth.id,
-            decision_number=31, created_at=datetime(2026, 12, 15, 10, 4), updated_at=datetime(2026, 12, 15, 10, 4))
-        db.session.add_all([coolant, library])
+            decision=LIBRARY_DECISION, consequences=LIBRARY_CONSEQUENCES,
+            created_at=datetime(2026, 12, 15, 10, 4)).decision
+        db.session.commit()
+        reason = 'Calder Fluids confirmed weekly delivery without a minimum order.'
+        decision_lifecycle.edit_decision(coolant, {'context': COOLANT_CONTEXT}, actor=priya, channel='web',
+                                         note=reason)
         db.session.commit()
 
         def add(slug, heading, built):
@@ -136,7 +140,7 @@ def render(out_dir: Path) -> list:
             return message
 
         add('decision-edited', 'Decision edited', sent_one(lambda: notifications.notify_subscribers_decision_updated(
-            db, coolant, config, 'Calder Fluids confirmed weekly delivery without a minimum order.')))
+            db, coolant, config, reason)))
         note = 'Approved at the Tuesday production meeting.'
         decision_lifecycle.change_status(coolant, 'accepted', actor=priya, channel='web', note=note)
         db.session.commit()
