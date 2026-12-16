@@ -13714,6 +13714,8 @@ def _teams_tab_decision_json(decision, with_history=False):
     data = decision.to_dict_with_history() if with_history else decision.to_dict()
     # /{tenant}/decision/{id} on the app host: what "Open in browser" opens
     data['web_url'] = decision_web_url(decision.domain, decision.id)
+    # The headings the organisation's template shows above the three text fields
+    data['section_headings'] = decision_templates.section_headings(decision)
     return data
 
 
@@ -13791,7 +13793,14 @@ def teams_tab_spaces():
     from models import Space
 
     spaces = Space.query.filter_by(tenant_id=tenant.id).order_by(Space.name).all()
-    return jsonify({'spaces': [{'id': s.id, 'name': s.name, 'is_default': s.is_default} for s in spaces]})
+    # The create form reads this too: the headings and prompts of the
+    # organisation's template label its three text fields
+    sections = decision_templates.tenant_template(tenant.id)['sections']
+    return jsonify({
+        'spaces': [{'id': s.id, 'name': s.name, 'is_default': s.is_default} for s in spaces],
+        'sections': {key: {'label': sections[key]['label'], 'placeholder': sections[key]['placeholder']}
+                     for key in decision_templates.SECTION_KEYS},
+    })
 
 
 @app.route('/api/teams/tab/decisions', methods=['POST'])

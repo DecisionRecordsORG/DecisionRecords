@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import sqlalchemy as sa
 
+import decision_templates
 from models import (
     db, Tenant, TenantMembership, AuditLog, LoginHistory, Inquiry, UserConsent,
     WebAuthnCredential, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment,
@@ -96,9 +97,13 @@ def _decision_entry(decision, user, with_content):
         visible = decision.deleted_at is None and decision.domain == user.sso_domain
         entry.update({
             'decision_number': decision.decision_number,
+            'decision_type': decision.decision_type if visible else None,
             'context': decision.context if visible else None,
             'decision': decision.decision if visible else None,
             'consequences': decision.consequences if visible else None,
+            # The headings the organisation shows above the three text fields,
+            # as in the organisation export; the field names do not change
+            'section_headings': decision_templates.section_headings(decision) if visible else None,
             'deleted_at': _iso(decision.deleted_at),
         })
     return entry

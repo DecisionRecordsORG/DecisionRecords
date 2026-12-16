@@ -116,6 +116,8 @@ interface ServerScenario {
   decisions?: any[];
   /** Tab tokens the server accepts. Any other gets 401. */
   acceptedTokens?: string[];
+  /** The create form's labels and prompts sent with the spaces (the organisation's template). */
+  sections?: Record<string, { label: string; placeholder: string }>;
 }
 
 /** Answer the tab's API calls. Requests are kept in the returned list. */
@@ -150,7 +152,10 @@ async function playServer(page: Page, scenario: ServerScenario = {}) {
       return json(201, { decision: decision(8, 'proposed', request.postDataJSON().title, '') });
     }
     if (url.pathname === '/api/teams/tab/spaces') {
-      return json(200, { spaces: [{ id: 1, name: 'General', is_default: true }, { id: 2, name: 'Operations', is_default: false }] });
+      return json(200, {
+        spaces: [{ id: 1, name: 'General', is_default: true }, { id: 2, name: 'Operations', is_default: false }],
+        ...(scenario.sections ? { sections: scenario.sections } : {}),
+      });
     }
     const detail = url.pathname.match(/^\/api\/teams\/tab\/decisions\/(\d+)$/);
     if (detail) {
@@ -493,6 +498,54 @@ test.describe('Teams tab: dialogs', () => {
       title: 'Close the office between the holidays', status: 'proposed', space_id: 1 });
     const [reported] = await teamsCalls(page, 'dialog.url.submit');
     expect(reported.result).toBe('created');
+  });
+
+  test('template-headings-dialog: the decision dialog uses the organisation\'s headings and shows the type', async ({ page }) => {
+    await playTeams(page);
+    const controlled = {
+      ...decision(7, 'proposed', 'Switch the seal supplier for line 3', 'The seals fail after 400 hours.'),
+      decision_type: 'Process change',
+      section_headings: {
+        context: 'Change and reason', decision: 'Decision and approval', consequences: 'Impact and follow-up' },
+    };
+    await playServer(page, { decisions: [controlled] });
+
+    await page.goto('/teams/decision/7');
+
+    await expect(page.locator('[data-testid="teams-detail-heading-context"]')).toHaveText('Change and reason');
+    await expect(page.locator('[data-testid="teams-detail-heading-decision"]')).toHaveText('Decision and approval');
+    await expect(page.locator('[data-testid="teams-detail-heading-consequences"]')).toHaveText('Impact and follow-up');
+    await expect(page.locator('[data-testid="teams-detail-type"]')).toHaveText('Process change');
+    await expect(page.locator('.decision-content')).not.toContainText('Consequences');
+  });
+
+  test('template-headings-dialog-default: without headings in the answer, the dialog says Context, Decision, Consequences', async ({ page }) => {
+    await playTeams(page);
+    await playServer(page);
+
+    await page.goto('/teams/decision/5');
+
+    await expect(page.locator('[data-testid="teams-detail-heading-context"]')).toHaveText('Context');
+    await expect(page.locator('[data-testid="teams-detail-heading-consequences"]')).toHaveText('Consequences');
+    await expect(page.locator('[data-testid="teams-detail-type"]')).toHaveCount(0);
+  });
+
+  test('template-headings-create-form: the create form is labelled with the organisation\'s headings', async ({ page }) => {
+    await playTeams(page);
+    await playServer(page, { sections: {
+      context: { label: 'Matter and background', placeholder: 'What is the board asked to decide?' },
+      decision: { label: 'Decision and reasons', placeholder: 'What was resolved, and why?' },
+      consequences: { label: 'Alternatives, interests and implications', placeholder: 'What else was considered?' },
+    } });
+
+    await page.goto('/teams/create');
+
+    await expect(page.locator('[data-testid="teams-create-label-context"]')).toHaveText('Matter and background');
+    await expect(page.locator('[data-testid="teams-create-label-consequences"]'))
+      .toHaveText('Alternatives, interests and implications');
+    await expect(page.locator('textarea[formControlName="decision"]'))
+      .toHaveAttribute('placeholder', 'What was resolved, and why?');
+    await expect(page.locator('form')).not.toContainText('Consequences');
   });
 
   test('create-form-refused: without a sign-in the form says why and creates nothing', async ({ page }) => {

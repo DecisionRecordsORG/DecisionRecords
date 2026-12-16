@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Decision templates: the organisation's headings in every channel
+
+- Slack, Microsoft Teams, the AI REST API, the Teams tab and the personal data export show a decision's three text fields under the headings of the organisation's decision template (for example "Change and reason / Decision and approval / Impact and follow-up") instead of Context / Decision / Consequences. An organisation that chose no template sees the same headings as before. All channels, the notification emails and the MCP server read one helper, `decision_templates.section_headings()`
+- Enterprise, Slack: the create and "Save as decision" modals take their labels and prompts from the template (the short hint as the placeholder, which Slack limits to 150 characters, and the full prompt under the field); the decision view, channel notifications, the new owner's message and `/decision ai summarize` and `explain` use the headings. Decision text placed in a Slack message is now escaped (`&`, `<`, `>`), so `<!channel>` in a decision is shown, not acted on; the `explain` answer is cut to fit Slack's 3000-character limit
+- Enterprise, Teams: the bot's decision card and create form (from the bot, the compose box and a message) use the template's headings and prompts; the Teams tab's decision dialog and create form too (`GET /api/teams/tab/decisions` returns `section_headings` with each decision, `GET /api/teams/tab/spaces` adds `sections`)
+- Enterprise, AI REST API: full decisions carry `section_headings` and `decision_type`; list and search results and history entries carry `decision_type`; `POST /api/ai/decisions` accepts an optional `decision_type` under the web app's rule (400 `invalid_decision_type` otherwise, listing the allowed types). The OpenAPI description says which heading belongs to which field. No field is renamed or removed
+- Personal data export: each decision whose text it contains carries `section_headings` and `decision_type`, as the organisation export already does
+- Slack and Teams show the decision's type next to its status (decision view or card, channel notifications, decision lists, the Slack summary, the tab's decision dialog)
+- The Slack and Teams create forms for an organisation without a template now show the General template's prompts, the same as the web app (they had their own older wording)
+
 ### Emails: one designed layout, and clearer decision emails
 
 - Every email the app sends (decision notifications, the owner email, set-up, recovery and verification links, the welcome and sign-up emails, the administrator test email and the operator's copies of feedback, contact and sponsorship messages) uses one layout: a white card about 600 px wide with the "Decision Records" wordmark, the system font, a hidden preview line, a button for the main action, fine print below, and dark-mode colours where the client supports them. It is built from tables with inline styles and loads nothing from elsewhere. Every email keeps a plain-text part with the same facts

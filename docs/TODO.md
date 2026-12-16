@@ -42,7 +42,7 @@ Update rules:
 
 ## Decision templates
 
-- [ ] First follow-up: make the surfaces outside the web app use the organisation's template headings. Slack messages and modals, Teams cards, the external AI REST API (`/api/ai`) and the personal data export still say Context, Decision and Consequences (the organisation export and, from 2026-12-15, the notification emails use the template's headings). None of them shows or accepts the decision type, the notification emails included. The Slack, Teams and REST API parts live in `ee/`; all of them can read `decision_templates.get_template(...)`. The MCP tools are done (2026-11-24): `get_decision_template`, `decision_type` in results, on create and as a filter.
+- [ ] Slack and Teams cannot set a decision's type (their create forms have no type field), and the notification emails do not show the type. Every channel shows the organisation's headings (2026-12-16) and Slack, Teams, the AI REST API and MCP show the type; the AI REST API and MCP accept it on create.
 - [ ] `GET /api/decisions` returns no spaces, so neither the decision list nor the bulk type list can filter by space (the list's "Filter by Space" select has never matched anything). Return spaces in the list, then add the space filter to the bulk type card.
 - [ ] Bulk type changes are written to the audit log only, not to each decision's change history. Decide whether the history of a decision should show them.
 - [ ] Decide whether the super admin should see a tenant's industry and template (as with the team profile). Today they are visible to the tenant only and are not sent to analytics; the privacy wording that covers the team profile does not mention the industry answer.
