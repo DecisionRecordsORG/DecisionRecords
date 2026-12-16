@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-decision-delete-window"
+title = "Fix the decision deletion rate limit and the verification resend limit failing with a server error"
+summary = "Shared core: api_delete_decision subtracted the stored (naive) deletion_count_window_start from an aware now, so an admin's second deletion inside the 5-minute window returned 500; the route now compares and stores naive UTC like the other DateTime columns, with the rule unchanged (more than 3 deletions in 5 minutes suspends deletion for an hour). The same mix of an aware now and a stored naive created_at made /api/auth/resend-verification return 500 whenever a pending verification existed; fixed the same way. Tests in tests/test_decision_delete_window.py."
+change_type = "bugfix"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"

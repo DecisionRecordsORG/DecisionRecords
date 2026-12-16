@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: deleting decisions and resending a verification email no longer fail with a server error
+
+- An administrator's or steward's second deletion within the five-minute rate-limit window failed with a server error instead of deleting the decision. The window start is stored without a time zone and was compared with a time that had one. The rule is unchanged: more than three deletions in five minutes suspends deletion for an hour
+- Asking for the verification email again (`/api/auth/resend-verification`) failed with a server error whenever a pending verification existed, for the same reason
 ### Decision list and bulk types: filter by space
 
 - `GET /api/decisions` now gives each decision its spaces, as `spaces: [{id, name, is_default}]` (the default space first, then by name; an empty list for a decision in no space). They are read in one query for the whole list, and only spaces of the caller's own organisation are named. The single decision (`GET /api/decisions/<id>`) still gives full space records
