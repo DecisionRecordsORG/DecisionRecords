@@ -187,6 +187,14 @@ Before building, deploying, or validating anything, identify which artifact is b
 - A test with a one-second margin on a wall-clock window fails on a slow runner every time, not at random. A duplicate-window test (59 seconds inside a 60-second window) stopped two deploy pre-flights while passing in pull request CI. Keep such margins wide (30 and 90 seconds), and read a repeated pre-flight failure before starting the deploy again.
 - gunicorn's "Perhaps out of memory?" is its wording for any worker it had to kill. On 8 and 9 December the kills followed `WORKER TIMEOUT` while unattended upgrades ran on a one-processor, 898 MB VM without swap; the kernel log had no out-of-memory record. Check the kernel log and what else ran at that minute before concluding.
 
+## Stored Text, Tests And Deploy Checks (2026-12-16)
+
+- Decision text is stored already sanitised: `&` is saved as `&amp;` and `<` as `&lt;`. A surface that escapes it again shows `&amp;` to people, and one that prints it as it is shows `R&amp;D` in a heading. Read stored text back to plain characters once, then escape once for the place it goes (Slack, HTML email, the web page). A test that writes text straight onto the model misses this; create the decision through `decision_lifecycle.create_decision`.
+- Most of the backend suite's time was password hashing at production strength and a single process, not database setup. Measure before choosing what to speed up.
+- A stored time without a time zone compared with one that has it raises an error only on the path where a value exists. The second deletion inside the rate-limit window and every resend of the verification email answered 500 while the first deletion and the tests of the empty case passed. Test the second call, not only the first.
+- The build date in `/api/version` does not show whether a deploy took effect. It is written by a local commit hook that squash merges on GitHub do not run. Look at the container's start time and its start-up log.
+- When one half of a paired change alters how the private gate runs the tests, every other paired branch needs the public half before the private half merges, or its gate fails for a reason unrelated to its own change.
+
 ## Deployment Rule
 
 Normal production deployments go through GitHub Actions and GitHub Environments. Local Azure CLI deploys are break-glass only and must be documented in the deployment notes for that incident.
