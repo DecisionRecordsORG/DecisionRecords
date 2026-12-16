@@ -119,6 +119,33 @@ class TestBackendTestsRunOnPostgres:
         assert 'needs.test-backend-postgres.result }}" != "success"' in gate
 
 
+PARALLEL_RUN = 'python -m pytest tests/ -q --tb=short -n auto --dist worksteal -m "not serial"'
+SERIAL_RUN = "python -m pytest tests/ -q --tb=short -p no:xdist -m serial"
+
+
+class TestEveryBackendSuiteRunIsComplete:
+    """The parallel run leaves out the tests marked serial: each place that runs it must run those too."""
+
+    @pytest.mark.parametrize("workflow,step_name", [
+        ("ci.yml", "Run tests"),
+        ("ci.yml", "Run tests against PostgreSQL"),
+        ("release.yml", "Run backend tests"),
+        ("deploy-enterprise.yml", "Run Enterprise tests"),
+    ])
+    def test_parallel_run_is_followed_by_the_serial_tests(self, workflow, step_name):
+        text = step((WORKFLOWS / workflow).read_text(encoding="utf-8"), step_name)
+
+        assert PARALLEL_RUN in text
+        assert SERIAL_RUN in text
+        assert text.index(PARALLEL_RUN) < text.index(SERIAL_RUN)
+
+    @pytest.mark.parametrize("workflow", ["ci.yml", "release.yml", "deploy-enterprise.yml"])
+    def test_every_job_that_runs_in_parallel_installs_a_pinned_xdist(self, workflow):
+        text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+
+        assert text.count("-n auto") == text.count("pytest-xdist==")
+
+
 class TestEnterpriseDeployOrder:
     def test_nothing_is_published_before_the_preflight(self, deploy_job):
         order = [

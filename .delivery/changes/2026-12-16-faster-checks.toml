@@ -1,7 +1,7 @@
 schema_version = 1
 id = "2026-12-16-faster-checks"
 title = "Faster backend checks: test-cost password hashing and parallel test runs"
-summary = "The backend suites in CI, the Enterprise deploy pre-flight and the private Enterprise gate spent some 40% of their time hashing passwords at production cost and ran in one process. Tests now hash with scrypt at a lower work factor (test process only; the application is unchanged), and the workflows run the suite with pytest-xdist, one worker per CPU, each worker on its own in-memory SQLite or its own PostgreSQL database, followed by the few wall-clock tests on their own. The same tests run under the same job names. Test and workflow changes only: nothing in the shipped app changes and no deploy or release step is needed for it."
+summary = "The backend suites in CI, the Community release workflow, the Enterprise deploy pre-flight and the private Enterprise gate spent some 40% of their time hashing passwords at production cost and ran in one process. Tests now hash with scrypt at a lower work factor (test process only; the application is unchanged), and the workflows run the suite with pytest-xdist, one worker per CPU, each worker on its own in-memory SQLite or its own PostgreSQL database, followed by the few wall-clock tests on their own. The same tests run under the same job names. Test and workflow changes only: nothing in the shipped app changes and no deploy or release step is needed for it."
 change_type = "ops"
 surfaces = ["ops_docs_only"]
 

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Faster backend checks
+
+- The backend test suites run in parallel with pytest-xdist in CI, in the Enterprise deploy pre-flight and in the private Enterprise gate: one worker per CPU, each on its own in-memory SQLite or, with `TEST_DATABASE_URL`, its own PostgreSQL database (`<name>_gw0`, ...). Tests marked `serial` (they time how long something takes) run afterwards on their own. The same tests run under the same job names
+- Tests hash passwords with scrypt at a lower work factor (N=2**10, test process only); the application still uses Werkzeug's default
+
 ### Decision list: a tidier decision card
 
 - The status shows once, as the chip with its icon and word. The id, which repeated the status in its colour, is now a plain grey label
