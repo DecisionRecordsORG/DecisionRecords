@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: deleting decisions and resending a verification email no longer fail with a server error
+
+- An administrator's or steward's second deletion within the five-minute rate-limit window failed with a server error instead of deleting the decision. The window start is stored without a time zone and was compared with a time that had one. The rule is unchanged: more than three deletions in five minutes suspends deletion for an hour
+- Asking for the verification email again (`/api/auth/resend-verification`) failed with a server error whenever a pending verification existed, for the same reason
+
 ### Emails: one designed layout, and clearer decision emails
 
 - Every email the app sends (decision notifications, the owner email, set-up, recovery and verification links, the welcome and sign-up emails, the administrator test email and the operator's copies of feedback, contact and sponsorship messages) uses one layout: a white card about 600 px wide with the "Decision Records" wordmark, the system font, a hidden preview line, a button for the main action, fine print below, and dark-mode colours where the client supports them. It is built from tables with inline styles and loads nothing from elsewhere. Every email keeps a plain-text part with the same facts

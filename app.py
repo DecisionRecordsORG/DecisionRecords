@@ -4166,7 +4166,8 @@ def api_delete_decision(decision_id):
     RATE_LIMIT_COUNT = 3
     RATE_LIMIT_WINDOW_MINUTES = 5
 
-    now = datetime.now(timezone.utc)
+    # The columns are naive DateTime: compare and store naive UTC
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     window_start = membership.deletion_count_window_start
 
     # Reset window if expired or not set
@@ -4199,7 +4200,7 @@ def api_delete_decision(decision_id):
         return jsonify({
             'error': 'Deletion rate limited',
             'message': 'You have deleted too many decisions in a short period. Your deletion privileges have been temporarily suspended for security.',
-            'rate_limited_until': (now + timedelta(hours=1)).isoformat()
+            'rate_limited_until': (now.replace(tzinfo=timezone.utc) + timedelta(hours=1)).isoformat()
         }), 429
 
     # Get the decision
@@ -6940,7 +6941,7 @@ def api_resend_verification():
         return jsonify({'message': success_message})
 
     # Rate limiting: Check for recent verification emails (2 minutes)
-    if pending.created_at > datetime.now(timezone.utc) - timedelta(minutes=2):
+    if pending.created_at > datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=2):
         logger.info(f"Rate limited resend verification for: {email}")
         return jsonify({'message': success_message})
 
