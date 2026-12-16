@@ -62,7 +62,11 @@ def _capture(notifications, call):
     def record(config, to, subject, html_content, text_content=None):
         sent.append((subject, html_content, text_content or ''))
         return True
-    with patch.object(notifications, 'send_email', side_effect=record):
+    def batch(config, messages):  # the emails about a decision go out as one batch
+        for to, subject, html_content, text_content in messages:
+            record(config, to, subject, html_content, text_content)
+    with patch.object(notifications, 'send_email', side_effect=record), \
+            patch.object(notifications, 'deliver_decision_emails', side_effect=batch):
         call()
     return sent
 

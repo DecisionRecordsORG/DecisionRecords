@@ -5451,6 +5451,29 @@ def api_test_system_email():
         return jsonify({'error': 'Failed to send test email'}), 500
 
 
+@app.route('/api/admin/email/system/status', methods=['GET'])
+@master_required
+def api_system_email_status():
+    """Whether system mail (verification, set-up and recovery links, access-request,
+    contact and sign-up mail) can be sent, and with which settings (super admin only).
+
+    source: 'system' (the system settings), 'organisation' (the only organisation's
+    own settings, on an installation with exactly one organisation) or None, when
+    system mail is not sent at all.
+    """
+    from notifications import system_email_config
+    config = system_email_config()
+    source = None
+    if config is not None:
+        source = 'system' if config.domain == 'system' else 'organisation'
+    organisations = Tenant.query.filter(Tenant.deleted_at.is_(None)).count()
+    return jsonify({
+        'system_mail_sent': config is not None,
+        'source': source,
+        'organisation_count': organisations,
+    })
+
+
 # ==================== API Routes - System Settings (Super Admin) ====================
 
 @app.route('/api/admin/settings/session', methods=['GET'])

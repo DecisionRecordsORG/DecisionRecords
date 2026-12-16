@@ -22,6 +22,7 @@ import pytest
 
 import decision_lifecycle
 import notifications
+from tests.email_capture import capture_emails
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, SystemConfig, GlobalRole, MaturityState, Space,
     ArchitectureDecision, EmailConfig, Subscription, SlackWorkspace, SlackUserMapping, TeamsWorkspace,
@@ -122,7 +123,7 @@ def _recorder(sent):
     def record(email_config, to_email, subject, html_content, text_content=None):
         sent.append({'to': to_email, 'html': html_content, 'text': text_content})
         return True
-    return patch.object(notifications, 'send_email', side_effect=record)
+    return capture_emails(record)
 
 
 @pytest.fixture
@@ -417,7 +418,6 @@ class TestTeamsTab:
         sent = _mailbox(tenant_a.domain, f'reader@{DOMAIN_A}')
         with _recorder(sent):
             response = self._post(client, **HOSTILE)
-            response.close()  # decision emails go out once the response is closed
         assert response.status_code == 201, response.get_json()
         decision = db.session.get(ArchitectureDecision, response.get_json()['decision']['id'])
         [email] = _to(sent, f'reader@{DOMAIN_A}')
@@ -566,7 +566,6 @@ class TestRest:
         sent = _mailbox(rest['tenant'].domain, 'reader@restreview.test')
         with _recorder(sent):
             response = rest['call']('post', '/decisions', json=dict(HOSTILE))
-            response.close()  # decision emails go out once the response is closed
         assert response.status_code == 201, response.get_json()
         decision = db.session.get(ArchitectureDecision, response.get_json()['decision']['id'])
         [email] = _to(sent, 'reader@restreview.test')

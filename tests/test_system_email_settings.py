@@ -444,3 +444,32 @@ class TestSystemLoginWithoutTheSecretStore:
 
         assert notifications.send_email(config, 'to@example.test', 'Subject', '<p>x</p>', 'x') is False
         assert smtp.hosts == []
+
+
+class TestSuperAdminStatus:
+    """GET /api/admin/email/system/status: what the super admin's email page shows."""
+
+    def status(self, test_app):
+        response = master_client(test_app).get('/api/admin/email/system/status')
+        assert response.status_code == 200, response.data
+        return response.get_json()
+
+    def test_two_organisations_without_system_settings(self, test_app):
+        only_another_organisation_s_settings()
+        assert self.status(test_app) == {'system_mail_sent': False, 'source': None, 'organisation_count': 2}
+
+    def test_with_system_settings(self, test_app):
+        system_settings()
+        assert self.status(test_app) == {'system_mail_sent': True, 'source': 'system', 'organisation_count': 2}
+
+    def test_single_organisation_with_its_own_settings(self, test_app):
+        make_organisation(ACME)
+        email_settings(ACME, ACME_SERVER)
+        assert self.status(test_app) == {
+            'system_mail_sent': True, 'source': 'organisation', 'organisation_count': 1}
+
+    def test_only_the_super_admin_may_read_it(self, test_app):
+        two_organisations()
+        admin = User.query.filter_by(email=f'owner@{ACME}').one()
+        assert sign_in(test_app, admin).get('/api/admin/email/system/status').status_code == 403
+        assert test_app.test_client().get('/api/admin/email/system/status').status_code in (401, 403)

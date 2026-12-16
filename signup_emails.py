@@ -46,7 +46,7 @@ CHANNEL_LABELS = {
     'setup_wizard': 'Installation set-up wizard',
 }
 
-PLACEHOLDER_EMAIL_SUFFIX = '@placeholder.local'
+from models import PLACEHOLDER_EMAIL_SUFFIX  # noqa: E402  (no email to Teams placeholder accounts)
 
 # The migration that introduced the welcome email. Only accounts created after
 # it was applied are ever welcomed.

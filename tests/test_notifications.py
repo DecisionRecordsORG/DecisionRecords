@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 import notifications
+from tests.email_capture import capture_emails
 from models import ArchitectureDecision, AuthConfig, EmailConfig, Subscription, User, db
 
 DOMAIN = 'example.com'
@@ -62,7 +63,7 @@ def sent():
         calls.append({'to': to_email, 'subject': subject, 'html': html_content, 'text': text_content})
         return True
 
-    with patch.object(notifications, 'send_email', side_effect=record):
+    with capture_emails(record):
         yield calls
 
 

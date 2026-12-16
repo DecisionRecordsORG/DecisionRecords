@@ -1098,6 +1098,12 @@ class RetentionErasure(db.Model):
         }
 
 
+# The address given to an account the Microsoft Teams bot creates for someone
+# whose real address it cannot read (`teams_<id>@placeholder.local`, in
+# ee/backend/teams/teams_service.py). Nothing is ever emailed to it.
+PLACEHOLDER_EMAIL_SUFFIX = '@placeholder.local'
+
+
 class User(db.Model):
     """User model for authenticated users via SSO, WebAuthn, or local password."""
 

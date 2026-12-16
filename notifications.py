@@ -85,73 +85,102 @@ def log_system_email_unavailable(kind):
     logger.warning(f"System email is not set up: the {kind} email was not sent")
 
 
+class SmtpSettings:
+    """What a connection needs, read from an EmailConfig with its login resolved.
+
+    Built in the caller's thread, so sending needs no database (the decision
+    email worker thread has none). Never logged: it holds the password.
+    """
+    __slots__ = ('server', 'port', 'use_tls', 'username', 'password', 'from_email', 'from_name')
+
+    def __init__(self, server, port, use_tls, username, password, from_email, from_name):
+        self.server = server
+        self.port = port
+        self.use_tls = use_tls
+        self.username = username
+        self.password = password
+        self.from_email = from_email
+        self.from_name = from_name
+
+    def __repr__(self):
+        return f"<SmtpSettings {self.server}:{self.port}>"
+
+
+def smtp_settings(email_config):
+    """SmtpSettings for an enabled EmailConfig, or None (logged) when it is missing,
+    switched off or its login cannot be read."""
+    if not email_config or not email_config.enabled:
+        logger.warning("Email not sent: Email configuration is missing or disabled")
+        return None
+    from crypto import decrypt_password
+
+    smtp_username = email_config.smtp_username
+    smtp_password = email_config.smtp_password
+    # If config uses Key Vault placeholders, fetch from Key Vault
+    if smtp_username == 'from-keyvault' or smtp_password == 'from-keyvault':
+        kv_username, kv_password = _secret_store_smtp_credentials()
+        if not kv_username or not kv_password:
+            logger.error("SMTP credentials not available in Key Vault")
+            return None
+        smtp_username, smtp_password = kv_username, kv_password
+    else:
+        # Decrypt the password if it's encrypted (tenant email configs)
+        smtp_password = decrypt_password(smtp_password)
+        if smtp_password is None:
+            logger.error("Failed to decrypt SMTP password")
+            return None
+    return SmtpSettings(email_config.smtp_server, email_config.smtp_port, bool(email_config.use_tls),
+                        smtp_username, smtp_password, email_config.from_email, email_config.from_name)
+
+
+def _open_smtp(settings):
+    """Connect and sign in. The timeout bounds every socket operation, so a
+    stalled mail server cannot hold a thread indefinitely."""
+    if settings.use_tls:
+        server = smtplib.SMTP(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
+        server.starttls()
+    else:
+        server = smtplib.SMTP_SSL(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
+    server.login(settings.username, settings.password)
+    return server
+
+
+def _mime_message(settings, to_email, subject, html_content, text_content):
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = subject
+    msg['From'] = f"{settings.from_name} <{settings.from_email}>"
+    msg['To'] = to_email
+    if text_content:
+        msg.attach(MIMEText(text_content, 'plain'))
+    msg.attach(MIMEText(html_content, 'html'))
+    return msg.as_string()
+
+
+def _close_quietly(server):
+    try:
+        server.quit()
+    except Exception as e:
+        logger.warning(f"Closing the SMTP connection failed: {type(e).__name__}")
+
+
 def send_email(email_config, to_email, subject, html_content, text_content=None):
-    """Send an email using the provided SMTP configuration.
+    """Send one email using the provided SMTP configuration, on its own connection.
 
     Security: SMTP passwords are stored encrypted in the database.
     This function decrypts them only at send time, and credentials
-    are never logged or exposed.
+    are never logged or exposed. Emails about decisions go through
+    deliver_decision_emails instead (one connection per batch).
     """
-    if not email_config or not email_config.enabled:
-        logger.warning("Email not sent: Email configuration is missing or disabled")
-        return False
-
     try:
-        from crypto import decrypt_password
-
-        # Determine actual credentials to use
-        smtp_username = email_config.smtp_username
-        smtp_password = email_config.smtp_password
-
-        # If config uses Key Vault placeholders, fetch from Key Vault
-        if smtp_username == 'from-keyvault' or smtp_password == 'from-keyvault':
-            kv_username, kv_password = _secret_store_smtp_credentials()
-
-            if not kv_username or not kv_password:
-                logger.error("SMTP credentials not available in Key Vault")
-                return False
-
-            smtp_username = kv_username
-            smtp_password = kv_password
-            logger.info("Using SMTP credentials from Key Vault")
-        else:
-            # Decrypt the password if it's encrypted (tenant email configs)
-            decrypted_password = decrypt_password(smtp_password)
-            if decrypted_password is None:
-                logger.error("Failed to decrypt SMTP password")
-                return False
-            smtp_password = decrypted_password
-
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = subject
-        msg['From'] = f"{email_config.from_name} <{email_config.from_email}>"
-        msg['To'] = to_email
-
-        # Add plain text version if provided
-        if text_content:
-            msg.attach(MIMEText(text_content, 'plain'))
-
-        # Add HTML version
-        msg.attach(MIMEText(html_content, 'html'))
-
-        # Connect and send. The timeout bounds every socket operation, so a
-        # stalled mail server cannot hold a worker thread indefinitely.
-        if email_config.use_tls:
-            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
-            server.starttls()
-        else:
-            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
-
-        server.login(smtp_username, smtp_password)
-        server.sendmail(email_config.from_email, to_email, msg.as_string())
-
+        settings = smtp_settings(email_config)
+        if settings is None:
+            return False
+        server = _open_smtp(settings)
+        server.sendmail(settings.from_email, to_email,
+                        _mime_message(settings, to_email, subject, html_content, text_content))
         # The server accepted the message. Closing the connection can still
         # fail; that does not unsend it, so it is reported as sent.
-        try:
-            server.quit()
-        except Exception as e:
-            logger.warning(f"Email to {to_email} was sent, but closing the SMTP connection failed: {type(e).__name__}")
-
+        _close_quietly(server)
         logger.info(f"Email sent successfully to {to_email}")
         return True
 
@@ -716,11 +745,12 @@ def _decision_recipients(db, decision, wanted):
     who wants this email by their preferences, saved or default.
 
     Members are the accounts of the decision's domain (`User.sso_domain`), not
-    anonymised or deleted. A member who never saved Notification preferences has
+    anonymised, deleted or waiting for deletion, and not a Teams placeholder
+    account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which no one reads). A member who never saved Notification preferences has
     no Subscription row and gets the defaults (`Subscription.DEFAULTS`).
     The "Email notifications" switch and the actor are filtered by the callers.
     """
-    from models import User, Subscription
+    from models import User, Subscription, PLACEHOLDER_EMAIL_SUFFIX
 
     return db.session.query(User, Subscription).outerjoin(
         Subscription, Subscription.user_id == User.id
@@ -728,50 +758,193 @@ def _decision_recipients(db, decision, wanted):
         User.sso_domain == decision.domain,
         User.is_anonymized.isnot(True),
         User.deleted_at.is_(None),
+        User.deletion_requested_at.is_(None),
+        User.email.notilike(f'%{PLACEHOLDER_EMAIL_SUFFIX}'),
         wanted,
     ).order_by(User.id).all()
 
 
-def _send_decision_emails(email_config, messages):
-    """Send the emails about one decision event: [(to, subject, html, text), ...].
+# ==================== Sending the emails about a decision ====================
+#
+# One event can have many recipients (every member who wants it). They are sent
+# as one batch: one SMTP connection, signed in once, reused for every message,
+# by one small worker thread per process, so a slow or unreachable mail server
+# never holds a request thread and only one batch talks to it at a time.
 
-    In a request they are sent after the response has gone out, so a large
-    organisation does not hold up the request that made the change; outside a
-    request (a script, a background thread) they are sent now.
+# A batch stops after this many seconds; the rest is not sent (and is logged)
+DECISION_EMAIL_BATCH_SECONDS = 60
+# Batches waiting for the worker; a batch that finds the queue full is dropped
+DECISION_EMAIL_QUEUE_SIZE = 50
+
+
+def send_batch(settings, messages, *, budget_seconds=None, clock=None):
+    """Send [(to, subject, html, text), ...] over one connection. Returns the number sent.
+
+    - Connect and sign in once. If that fails, stop at once: nothing is sent.
+    - A message the server refuses (a rejected address, a 5xx for one
+      recipient) is skipped; the others are still sent.
+    - If the server drops the connection mid-batch, reconnect once and go on;
+      a second drop, or a failed reconnect, stops the batch.
+    - After `budget_seconds` (DECISION_EMAIL_BATCH_SECONDS) the rest is not sent.
+    Logs counts only, never addresses.
+    """
+    import time
+    budget = DECISION_EMAIL_BATCH_SECONDS if budget_seconds is None else budget_seconds
+    clock = clock or time.monotonic
+    total = len(messages)
+    if not total:
+        return 0
+    started = clock()
+    try:
+        server = _open_smtp(settings)
+    except Exception as e:
+        logger.error(f"Decision emails not sent: could not connect or sign in to the mail server "
+                     f"({type(e).__name__}); {total} not sent")
+        return 0
+
+    sent = refused = 0
+    reconnected = False
+    index = 0
+    stopped = None
+    while index < total:
+        if clock() - started > budget:
+            stopped = f"the batch took longer than {budget} seconds"
+            break
+        to_email, subject, html_content, text_content = messages[index]
+        try:
+            server.sendmail(settings.from_email, to_email,
+                            _mime_message(settings, to_email, subject, html_content, text_content))
+            sent += 1
+            index += 1
+            continue
+        except smtplib.SMTPServerDisconnected as error:
+            lost = type(error).__name__
+        except smtplib.SMTPException:
+            # This message was refused (one recipient); the connection is still usable.
+            # SMTPException is an OSError, so it is caught before OSError below.
+            refused += 1
+            index += 1
+            continue
+        except OSError as error:  # a socket error or timeout: the connection is gone
+            lost = type(error).__name__
+        # The connection was lost: reopen it once and retry this message
+        if reconnected:
+            stopped = f"the mail server dropped the connection again ({lost})"
+            break
+        reconnected = True
+        try:
+            server = _open_smtp(settings)
+        except Exception as reconnect_error:
+            stopped = f"reconnecting to the mail server failed ({type(reconnect_error).__name__})"
+            server = None
+            break
+    if server is not None:
+        _close_quietly(server)
+
+    not_sent = total - sent - refused
+    if stopped:
+        logger.error(f"Decision emails stopped: {stopped}; {sent} sent, {refused} refused, {not_sent} not sent")
+    elif refused:
+        logger.warning(f"Decision emails: {sent} of {total} sent, {refused} refused by the mail server")
+    else:
+        logger.info(f"Decision emails: {sent} of {total} sent")
+    return sent
+
+
+class DecisionMailer:
+    """One worker thread per process with a bounded queue of batches.
+
+    submit() never blocks: it queues the batch, or drops it with a log line
+    when the queue is full. The thread is started on first use, and again in
+    a forked process (gunicorn workers), where the parent's thread does not exist.
+    """
+
+    def __init__(self, queue_size=DECISION_EMAIL_QUEUE_SIZE, sender=None):
+        import queue
+        import threading
+        self._queue_size = queue_size
+        self._queue = queue.Queue(maxsize=queue_size)
+        self._lock = threading.Lock()
+        self._thread = None
+        self._pid = None
+        self._sender = sender or send_batch
+
+    def submit(self, settings, messages):
+        import queue
+        if not messages:
+            return True
+        self._ensure_worker()
+        try:
+            self._queue.put_nowait((settings, list(messages)))
+            return True
+        except queue.Full:
+            logger.error(f"Decision emails dropped: {self._queue_size} batches are already waiting; "
+                         f"{len(messages)} not sent")
+            return False
+
+    def wait_until_idle(self, timeout=10):
+        """For tests and scripts: wait until every queued batch has been handled."""
+        import time
+        deadline = time.monotonic() + timeout
+        while self._queue.unfinished_tasks:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def _ensure_worker(self):
+        import threading
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive() and self._pid == os.getpid():
+                return
+            if self._pid is not None and self._pid != os.getpid():
+                import queue
+                self._queue = queue.Queue(maxsize=self._queue_size)  # the parent's queue is not ours
+            self._pid = os.getpid()
+            self._thread = threading.Thread(target=self._run, name='decision-email-sender', daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        while True:
+            settings, messages = self._queue.get()
+            try:
+                self._sender(settings, messages)
+            except Exception as e:  # pragma: no cover - send_batch handles its own errors
+                logger.error(f"Decision email batch failed: {type(e).__name__}")
+            finally:
+                self._queue.task_done()
+
+
+DECISION_MAILER = DecisionMailer()
+
+
+def deliver_decision_emails(email_config, messages):
+    """Hand one event's emails [(to, subject, html, text), ...] to the sending thread.
+
+    Returns at once; the request never waits for the mail server. The login is
+    read here, in the caller's thread. Callers must call this after the
+    database commit: a batch already queued is sent even if the request then
+    fails, and a rolled-back change must never be announced.
     """
     if not messages:
         return
-    from flask import after_this_request, current_app, has_request_context
-
-    if not has_request_context() or getattr(email_config, 'id', None) is None:
-        _send_batch(email_config, messages)
+    settings = smtp_settings(email_config)
+    if settings is None:
+        logger.warning(f"Decision emails not sent: no usable email settings; {len(messages)} not sent")
         return
-
-    app = current_app._get_current_object()
-    config_id = email_config.id
-
-    def run_after_close():
-        with app.app_context():
-            from models import db, EmailConfig
-            try:
-                _send_batch(db.session.get(EmailConfig, config_id), messages)
-            except Exception as e:
-                logger.error(f"Decision emails failed after the response: {type(e).__name__}: {e}")
-
-    try:
-        @after_this_request
-        def register(response):
-            response.call_on_close(run_after_close)
-            return response
-    except Exception as e:
-        # after_this_request is refused once the response is being built
-        logger.warning(f"Could not defer decision emails, sending them now: {type(e).__name__}")
-        _send_batch(email_config, messages)
+    DECISION_MAILER.submit(settings, messages)
 
 
-def _send_batch(email_config, messages):
-    for to_email, subject, html_content, text_content in messages:
-        send_email(email_config, to_email, subject, html_content, text_content)
+def _send_decision_emails(email_config, messages):
+    """Every subscriber email about a decision goes through here.
+
+    Call only after the change is committed (all callers do: the web routes,
+    decision_lifecycle's queued status changes, notify_decision_event from each
+    channel). The emails are not tied to the response: they are queued for
+    the sending thread at once, so a later failure of the request does not hold
+    back the announcement of a change that is already saved.
+    """
+    deliver_decision_emails(email_config, messages)
 
 
 def notify_subscribers_new_decision(db, decision, email_config):

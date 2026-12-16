@@ -7,14 +7,13 @@ Who gets the emails about decisions, and when the "edited" email is sent.
    (GET /api/user/subscription). A saved row, an unticked preference or the
    "Email notifications" switch still stop the emails; the actor gets none
    about their own change; members of another organisation never get any.
-2. The emails go out after the response in a request, so a large
-   organisation does not hold up the save.
+2. One event's emails are handed over as one batch, to the sending thread
+   (tests/test_decision_email_batch.py tests how a batch is sent).
 3. A web save sends "edited" only when the title or one of the three text
    sections changed; an owner-only change still emails the new owner.
 
-Sends are recorded by patching notifications.send_email. The Flask test client
-does not close responses by itself; the WSGI server does, and decision emails
-go out then, so tests that drive routes close them.
+Emails are recorded with tests/email_capture.py: single sends and decision
+batches, at the moment the app hands them over. Nothing is sent.
 """
 from unittest.mock import patch
 
@@ -22,6 +21,7 @@ import pytest
 
 import decision_lifecycle
 import notifications
+from tests.email_capture import capture_emails
 from models import (
     db, User, Tenant, TenantMembership, GlobalRole, MaturityState, Subscription, UserConsent, EmailConfig,
     ArchitectureDecision, Space, VisibilityPolicy,
@@ -58,7 +58,7 @@ def sent(api_app):
         calls.append({'to': to_email, 'subject': subject, 'config': email_config.domain})
         return True
 
-    with patch.object(notifications, 'send_email', side_effect=record):
+    with capture_emails(record):
         yield calls
 
 
@@ -225,9 +225,31 @@ class TestDefaults:
         gone.is_anonymized = True
         deleted = member(f'deleted@{ACME}')
         deleted.deleted_at = datetime.now(timezone.utc)
+        leaving = member(f'leaving@{ACME}')
+        leaving.deletion_requested_at = datetime.now(timezone.utc)
         db.session.commit()
         notifications.notify_subscribers_new_decision(db, decision_by(author), system())
         assert sent == []
+
+    def test_teams_placeholder_accounts_get_nothing(self, sent):
+        from models import PLACEHOLDER_EMAIL_SUFFIX
+        author = member(f'author@{ACME}')
+        placeholder = member(f'pat@{ACME}')
+        placeholder.email = f'teams_ab12cd34{PLACEHOLDER_EMAIL_SUFFIX}'
+        upper = member(f'kim@{ACME}')
+        upper.email = f'teams_ef56ab78{PLACEHOLDER_EMAIL_SUFFIX.upper()}'
+        member(f'real@{ACME}', notify_on_create=True)
+        db.session.commit()
+        notifications.notify_subscribers_new_decision(db, decision_by(author), system())
+        assert recipients(sent) == [f'real@{ACME}']
+
+    def test_an_unverified_address_is_still_a_recipient(self, sent):
+        author = member(f'author@{ACME}')
+        unverified = member(f'pat@{ACME}')
+        unverified.email_verified = False
+        db.session.commit()
+        notifications.notify_subscribers_new_decision(db, decision_by(author), system())
+        assert recipients(sent) == [f'pat@{ACME}']
 
     def test_an_organisation_s_own_settings_still_send_its_decision_emails(self, sent):
         author = member(f'author@{ACME}')
@@ -242,28 +264,29 @@ class TestDefaults:
 
 # ==================== 2. After the response ====================
 
-class TestSentAfterTheResponse:
+class TestOneBatchPerEvent:
 
-    def test_a_large_organisation_does_not_hold_up_the_save(self, api_app, sent):
+    def test_a_large_organisation_is_one_batch_handed_over_once(self, api_app):
+        db.session.add(EmailConfig(domain='system', smtp_server='smtp.example.test', smtp_port=587,
+                                   smtp_username='mailer', smtp_password='secret',
+                                   from_email='noreply@example.test', enabled=True))
+        db.session.commit()
         author = member(f'author@{ACME}')
         for number in range(40):
             member(f'member{number}@{ACME}')
         client = sign_in(api_app, author)
 
-        response = client.post('/api/decisions', json={
-            'title': 'Close the Leeds office', 'context': 'c', 'decision': 'd', 'consequences': 'x'})
+        with patch.object(notifications, 'deliver_decision_emails') as deliver, \
+                patch.object(notifications, 'send_email') as single:
+            response = client.post('/api/decisions', json={
+                'title': 'Close the Leeds office', 'context': 'c', 'decision': 'd', 'consequences': 'x'})
 
         assert response.status_code == 201, response.get_json()
-        assert sent == []  # the response is ready; nothing has been sent yet
-        response.close()   # what the WSGI server does once the response is sent
-        assert len(sent) == 40
-        assert all(email['config'] == 'system' for email in sent)
-
-    def test_outside_a_request_they_are_sent_at_once(self, sent):
-        author = member(f'author@{ACME}')
-        member(f'pat@{ACME}')
-        notifications.notify_subscribers_new_decision(db, decision_by(author), system())
-        assert recipients(sent) == [f'pat@{ACME}']
+        deliver.assert_called_once()
+        config, messages = deliver.call_args.args
+        assert config.domain == 'system'
+        assert len(messages) == 40
+        single.assert_not_called()  # no connection per member
 
     def test_every_channel_reaches_members_who_never_saved(self, sent):
         """Teams, Slack, MCP and the AI REST API all call notify_decision_event."""

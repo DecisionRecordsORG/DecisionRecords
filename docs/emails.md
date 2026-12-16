@@ -13,7 +13,7 @@ There are two kinds of email settings, both rows of `EmailConfig`:
 
 Two rules decide which one an email uses:
 
-- **System mail** (every email that is not about a decision: verification, set-up and recovery links, access-request mail, the welcome and sign-up notices, contact, feedback and sponsorship messages, the super admin's test email) goes out with the system settings only: `notifications.system_email_config()`. An organisation's own settings never send another organisation's mail, and with two or more organisations on the installation they send no system mail at all. One exception: on an installation with **exactly one organisation** (one tenant not deleted) and no enabled system settings, that organisation's own enabled settings send the system mail, so a self-hosted single-organisation install works with only its organisation's settings. Without system settings (and outside that exception) a system email is not sent, the request does not fail, and `System email is not set up: the <kind> email was not sent` is logged, without addresses.
+- **System mail** (every email that is not about a decision: verification, set-up and recovery links, access-request mail, the welcome and sign-up notices, contact, feedback and sponsorship messages, the super admin's test email) goes out with the system settings only: `notifications.system_email_config()`. An organisation's own settings never send another organisation's mail, and with two or more organisations on the installation they send no system mail at all. One exception: on an installation with **exactly one organisation** (one tenant not deleted) and no enabled system settings, that organisation's own enabled settings send the system mail, so a self-hosted single-organisation install works with only its organisation's settings. Without system settings (and outside that exception) a system email is not sent, the request does not fail, and `System email is not set up: the <kind> email was not sent` is logged, without addresses. The super admin's email page (`/superadmin/email`) then says so, from `GET /api/admin/email/system/status` (`system_mail_sent`, `source`: `system`, `organisation` or none, `organisation_count`).
 - **Decision mail** (new decision, edited, status changed, owner assigned) goes out with the decision's organisation's own settings, then the system settings.
 
 "Then" means a fallback: the first one that exists and is enabled is used.
@@ -44,7 +44,19 @@ There is no separate "support" email: the "Can't sign in? Get help" link opens t
 
 Unless a section says otherwise, the email is sent **inline**: in the request, after the database commit, before the response, one SMTP connection per recipient, each with a 15-second timeout (`SMTP_TIMEOUT_SECONDS`). A failed send is logged and never fails the request.
 
-The new, edited and status-changed emails are the exception: their recipients and content are worked out in the request, after the commit, and the emails are sent **after the response** has gone out (`notifications._send_decision_emails`, through `response.call_on_close`, in their own app context), still one SMTP connection per recipient. The person who made the change does not wait for them. Outside a request (a script, a background thread) they are sent at once. The owner email is still sent inline.
+The new, edited and status-changed emails are the exception. Their recipients and content are worked out by the caller, after the commit, and handed over as **one batch per event** to `notifications.deliver_decision_emails`, which reads the login (in the caller's thread) and queues the batch. Handing over never waits for the mail server, in a request or not. The owner email is still sent inline.
+
+How a batch is sent (`notifications.send_batch`, `DecisionMailer`):
+
+- **One sending thread per process** (`decision-email-sender`, started on first use, and again in each forked gunicorn worker) takes batches from a bounded queue (`DECISION_EMAIL_QUEUE_SIZE`, 50), one at a time. When the queue is full the new batch is dropped and `Decision emails dropped: ...; N not sent` is logged; a request is never blocked.
+- **One SMTP connection per batch**: connect, STARTTLS and sign in once, then every message on that connection.
+- If connecting or signing in fails, the batch stops at once (`Decision emails not sent: could not connect or sign in ...; N not sent`).
+- A message the server refuses (a rejected address, a 4xx or 5xx for one message) is skipped and the others are still sent.
+- If the server drops the connection mid-batch, it is reopened once and the message retried; a second drop, or a failed reconnect, stops the batch.
+- A batch stops after `DECISION_EMAIL_BATCH_SECONDS` (60) seconds; what is left is not sent and that is logged. A single step can still take up to the 15-second socket timeout, so a batch can run a little past the budget.
+- The log gives counts only (`Decision emails: 12 of 12 sent`), never addresses.
+
+Callers must hand a batch over only after the change is committed: once queued, it is sent even if the request then fails.
 
 ### Decision recorded
 
@@ -130,7 +142,7 @@ Without settings, or when the send fails, the visitor still gets 200 and the sup
 
 The recipients of the new, edited and status-changed emails are chosen in `notify_subscribers_new_decision` and `notify_subscribers_decision_updated`:
 
-1. **Users in the decision's domain**: `User.sso_domain == decision.domain`, not anonymised (`is_anonymized`) or deleted (`deleted_at`). A member of the organisation whose account has another `sso_domain` is not included. Members of another organisation never are.
+1. **Users in the decision's domain**: `User.sso_domain == decision.domain`, not anonymised (`is_anonymized`), deleted (`deleted_at`) or waiting for deletion (`deletion_requested_at`), and not a Microsoft Teams placeholder account (an address ending in `models.PLACEHOLDER_EMAIL_SUFFIX`, `@placeholder.local`). Whether the address was verified does not matter. A member of the organisation whose account has another `sso_domain` is not included. Members of another organisation never are.
 2. **Who want this email by their Notification preferences** (`notifications._decision_recipients`, `Subscription.wants`):
    - `notify_on_create`: new decision. Default **on**.
    - `notify_on_update`: edited, and also status changed. Default **off**.
@@ -227,7 +239,9 @@ It renders every email with the real builders, invented `.example` organisations
 - `tests/test_inquiries.py`: contact, feedback and sponsorship messages are stored, emailed to the configured address, and marked when not emailed.
 - `tests/test_privacy_preferences.py`: the "Email notifications" switch stops decision and owner emails.
 - `tests/test_system_email_settings.py`: every system email path (verification, resend, set-up link asked for and sent by an administrator, recovery, contact, feedback, sponsorship, welcome, sign-up notice, super admin test) goes through the system settings, opens no connection to another organisation's server or (with two organisations) to the organisation's own, and what each route answers without system settings; the single-organisation exception; the Community Edition's system login from the environment.
-- `tests/test_decision_email_defaults.py`: members who never saved preferences get the defaults, the switch and each unticked preference stop the emails, the actor and other organisations get none, decision emails go out after the response, every channel reaches members without a row, and "edited" is sent only for a title or text change.
+- `tests/test_decision_email_defaults.py`: members who never saved preferences get the defaults, the switch and each unticked preference stop the emails, the actor and other organisations get none, nor do anonymised or deleted accounts, accounts waiting for deletion or Teams placeholder accounts, an unverified address still does, one event is one batch, every channel reaches members without a row, and "edited" is sent only for a title or text change.
+- `tests/test_decision_email_batch.py` (a fake SMTP class): one connection per batch signed in once, a failed connect or sign-in stops at once, a refused recipient does not stop the others, one reconnect after a drop and a stop after a second, the time budget, one batch at a time, a full queue drops a batch without waiting, counts without addresses in the log.
+- Browser tests: `e2e/tests/notification-preferences.spec.ts` (the profile shows new decisions and status changes on before anything is saved, and a change is kept) and `e2e/tests/superadmin-system-email-status.spec.ts` (the super admin's email page says when system mail is not being sent).
 - `tests/test_access_requests.py`: the requester is emailed the set-up link, and no link goes out without email settings.
 - `tests/test_account_links.py`: emailed set-up and verification links open the page or endpoint the app has.
 - `tests/test_decision_trail_web.py`: a web status change notifies subscribers and Slack once.
@@ -239,6 +253,7 @@ It renders every email with the real builders, invented `.example` organisations
 - **Not tested in real mail clients** (Outlook desktop, Gmail web and app, Apple Mail, Outlook.com). Checked in headless Chromium at 640 px and 375 px, in light and dark mode.
 - **Outlook desktop** shows the button with square corners: there is no VML fallback. It ignores `max-width`, so the card may be wider there. It does not apply the dark-mode rules.
 - **Gmail** may drop the head `<style>` block in some views: the email is then shown in its light design at all widths.
-- **Decision emails are sent after the response, one SMTP connection per recipient, one after the other,** in the worker thread that served the request. The person does not wait, but in a large organisation that thread stays busy until the last email is out (up to 15 seconds per connection when the mail server is slow), and an email not yet sent when the process stops is lost. There is no queue and no cap. An organisation that changes many statuses in a row sends one email per change (see `docs/TODO.md`).
+- **Decision emails are queued in memory.** Batches waiting in the queue, or a batch being sent, are lost when the process stops (a deploy or restart). A batch that takes longer than 60 seconds is cut short, so a very large organisation on a slow mail server may not get every email of one event. With more than one gunicorn worker, each has its own sending thread, so the mail server can see one connection per worker at a time. There is no retry. An organisation that changes many statuses in a row sends one email per change (see `docs/TODO.md`).
+- **System mail and decision mail share one mail account** when the decision's organisation has no settings of its own (the system settings send both). The provider's daily quota and rate limit apply to the total: an organisation that becomes busy can use up quota that set-up and recovery links also need.
 - **Owner emails** are sent only from the web app.
 - **Recipients are matched by `sso_domain`.** Members of an organisation with a different `sso_domain` get no decision emails.
