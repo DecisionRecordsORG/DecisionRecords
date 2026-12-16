@@ -43,8 +43,6 @@ Update rules:
 ## Decision templates
 
 - [ ] Slack and Teams cannot set a decision's type (their create forms have no type field), and the notification emails do not show the type. Every channel shows the organisation's headings (2026-12-16) and Slack, Teams, the AI REST API and MCP show the type; the AI REST API and MCP accept it on create.
-- [ ] `GET /api/decisions` returns no spaces, so neither the decision list nor the bulk type list can filter by space (the list's "Filter by Space" select has never matched anything). Return spaces in the list, then add the space filter to the bulk type card.
-- [ ] First follow-up: make the surfaces outside the web app use the organisation's template headings. Slack messages and modals, Teams cards, the external AI REST API (`/api/ai`) and the personal data export still say Context, Decision and Consequences (the organisation export and, from 2026-12-15, the notification emails use the template's headings). None of them shows or accepts the decision type, the notification emails included. The Slack, Teams and REST API parts live in `ee/`; all of them can read `decision_templates.get_template(...)`. The MCP tools are done (2026-11-24): `get_decision_template`, `decision_type` in results, on create and as a filter.
 - [ ] Bulk type changes are written to the audit log only, not to each decision's change history. Decide whether the history of a decision should show them.
 - [ ] Decide whether the super admin should see a tenant's industry and template (as with the team profile). Today they are visible to the tenant only and are not sent to analytics; the privacy wording that covers the team profile does not mention the industry answer.
 - [ ] Not built, by decision: per-space templates, custom templates, translated templates, a guided rewrite of old decisions, example decisions created as records.
@@ -82,7 +80,7 @@ Update rules:
 - [ ] Publish Community `v2.1.1` to replace the broken `2.1.0` and `latest` images (missing `decision_relationships.py`), then pull the published image and run `scripts/smoke_test_ce_image.sh` against it.
 - [ ] Watch the first CI and release runs of the new image smoke test; it was written without a local Docker daemon and has only been exercised against a stand-in.
 - [ ] Confirm the published image manifest really contains `linux/arm64` and decide whether to smoke test it under emulation; the release gate only boots `linux/amd64`.
-- [ ] Pin every package in the private `ee/requirements.txt` exactly, from `pip freeze` in the running production image. It still uses ranges, so each Enterprise image build resolves new versions.
+- [x] Pin every package in the private `ee/requirements.txt` exactly. Done on 2026-11-24, to the versions production was running that day; change a version in a pull request so CI runs against it.
 - [ ] Make the VM's systemd unit read the image tag from its environment file, so a deploy and a rollback can name a commit tag instead of moving `latest`.
 - [ ] Bake the commit into the Enterprise image (`GIT_COMMIT`) so the deploy can confirm from `/api/version` which build is serving.
 - [ ] Move the tests that load the real app module onto `TEST_DATABASE_URL` as well; today only the fixture-based tests run on PostgreSQL in CI.
@@ -95,10 +93,21 @@ Update rules:
 
 ## Product / UX
 
+- [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). Every surface shows them as typed text, for example `<b>x</b>`. Decide whether to remove them on save or to show them as formatting.
 - [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
 - [ ] The decision page and the "View Decision" pop-up read as edit forms: an "Edit Decision" heading, "Title*" labels, and resizable text boxes that cut long text. Show a read view first.
 - [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).
+
+## Emails (found while documenting them on 2026-12-16; see `docs/emails.md`)
+
+- [ ] The verification email and a set-up link a person asks for fall back to any enabled email settings when there are no system settings, which can be another organisation's server. Send these with the system settings only, and say so on the page when none are configured.
+- [ ] Contact, feedback and sponsorship messages are sent with the first enabled email settings of any kind. Use the system settings only.
+- [ ] A person gets no decision emails until they save their notification preferences once, because only that creates their `Subscription` row. Decide the default (the profile switch says emails are on by default) and make the code match it.
+- [ ] Every successful web save sends the "edited" email, even one that changed only the owner, the spaces or the links. Send it only when the title or text changed, or say what changed.
+- [ ] The owner email ("assigned to you") is sent only from the web app, not when the owner is set from Slack, Teams, MCP or the AI REST API.
+- [ ] The emails have not been looked at in real mail clients (Gmail, Outlook, Apple Mail, dark mode). Do it once and note the result in `docs/emails.md`.
+- [ ] The notification emails do not show the decision's type.
 
 ## Sign-up emails (deferred from the 2026-12-15 change; see `signup_emails.py`)
 
@@ -119,7 +128,7 @@ Update rules:
 
 ## Slack
 
-- [ ] `/decision search` compares the raw query with the stored, sanitised text (`&`, `<` and `>` are stored as HTML entities), so searching for "R&D" finds a decision titled "R&D" nothing. Sanitise or unescape consistently before comparing. The "No decisions found matching ..." reply also repeats the query without mrkdwn escaping; route it through `slack_format.escape_mrkdwn`. Found 2026-12-16 during the template-headings change.
+- [ ] `/decision search` compares the raw query with the stored, sanitised text (`&`, `<` and `>` are stored as HTML entities), so searching for "R&D" finds nothing for a decision titled "R&D". Sanitise or unescape consistently before comparing. The "No decisions found matching ..." reply also repeats the query without mrkdwn escaping; route it through `slack_format.escape_mrkdwn`. Found 2026-12-16 during the template-headings change.
 
 ## Microsoft Teams
 
