@@ -1,4 +1,4 @@
-import { DecisionHistory, DecisionStatus } from '../../models/decision.model';
+import { DecisionHistory, DecisionStatus, StatusRules } from '../../models/decision.model';
 import { DecisionFormCopy } from './decision-form-copy';
 
 /** How each status is named and drawn, the same everywhere in the app. */
@@ -37,7 +37,7 @@ export function statusIcon(status: string | null | undefined): string {
 
 /** A summary of one history entry, shown without expanding it. */
 export interface HistorySummary {
-  /** The first word: Status, Edited, Created, Superseded by, ... */
+  /** The first word: Status, Edited, Created, Replaced by, ... */
   label: string;
   /** For a status move: the statuses before and after. */
   from?: DecisionStatus | null;
@@ -46,7 +46,7 @@ export interface HistorySummary {
   fields?: string;
   /** The other decision of the entry, shown as a link. */
   related?: { id: number; display_id: string | null } | null;
-  /** Words after the related decision, e.g. "Supersede undone". */
+  /** Words after the related decision, e.g. "Replacement undone". */
   detail?: string;
 }
 
@@ -82,9 +82,9 @@ export function historySummary(entry: DecisionHistory, copy?: DecisionFormCopy):
     case 'status_changed':
       return { label: 'Status', from: entry.previous_status, to: entry.new_status };
     case 'superseded':
-      return { label: 'Superseded by', related, from: entry.previous_status, to: entry.new_status || 'superseded' };
+      return { label: 'Replaced by', related, from: entry.previous_status, to: entry.new_status || 'superseded' };
     case 'supersede_undone':
-      return { label: 'Supersede undone', related, from: entry.previous_status, to: entry.new_status };
+      return { label: 'Replacement undone', related, from: entry.previous_status, to: entry.new_status };
     case 'relationship_changed':
       return { label: 'Relationships changed', related };
     case 'deleted':
@@ -97,6 +97,68 @@ export function historySummary(entry: DecisionHistory, copy?: DecisionFormCopy):
         return { label: 'Edited (details not recorded)' };
       }
       return { label: 'Edited', fields: changedFieldsText(entry.changed_fields, copy) };
+  }
+}
+
+/**
+ * What happened, in a few words, for the collapsed line of a history entry:
+ * "Recorded as Proposed", "Edited", "Replaced by CVN-004". A status move is given as
+ * from and to, so it can be shown as "Proposed → Accepted" with the arrow read as "to".
+ */
+export interface HistoryHeadline {
+  text: string;
+  from?: DecisionStatus | null;
+  to?: DecisionStatus | null;
+}
+
+export function historyHeadline(entry: DecisionHistory): HistoryHeadline {
+  const ref = entry.related_decision ? entry.related_decision.display_id : undefined;
+  // A related decision that was deleted since has no display id any more
+  const other = ref || (entry.related_decision ? 'a deleted decision' : '');
+  switch (entry.event_type) {
+    case 'created': {
+      const status = entry.new_status || entry.status;
+      return { text: status ? `Recorded as ${statusLabel(status)}` : 'Recorded' };
+    }
+    case 'status_changed':
+      if (entry.previous_status && entry.new_status) {
+        return { text: '', from: entry.previous_status, to: entry.new_status };
+      }
+      return { text: entry.new_status ? `Now ${statusLabel(entry.new_status)}` : 'Status changed' };
+    case 'superseded':
+      return { text: other ? `Replaced by ${other}` : 'Replaced' };
+    case 'supersede_undone':
+      return { text: other ? `Replacement by ${other} undone` : 'Replacement undone' };
+    case 'relationship_changed':
+      return { text: other ? `Links changed: ${other}` : 'Links changed' };
+    case 'deleted':
+      return { text: 'Deleted' };
+    case 'restored':
+      return { text: 'Restored' };
+    case 'edited':
+    default:
+      return { text: 'Edited' };
+  }
+}
+
+/** The channel of an entry by name, for its details: "Web app", "Slack", "AI client (Claude)". */
+export function historyChannelName(entry: DecisionHistory): string {
+  switch (entry.channel) {
+    case 'web':
+      return 'Web app';
+    case 'slack':
+      return 'Slack';
+    case 'teams':
+      return 'Microsoft Teams';
+    case 'mcp':
+    case 'api': {
+      const name = entry.client?.name;
+      return name ? `AI client (${name})` : 'AI client';
+    }
+    case 'system':
+      return 'Automatic';
+    default:
+      return '';
   }
 }
 
@@ -145,4 +207,17 @@ export function historyNote(entry: DecisionHistory): { label: string | null; not
     }
   }
   return { label, note: reason || null };
+}
+
+/**
+ * For a person who may not undo a replacement: who can, and how (the rules say this person
+ * may not; the organisation's setting says who may instead).
+ */
+export function undoSupersedeWhoText(rules: StatusRules): string {
+  const ref = rules.superseded_by[0]?.display_id;
+  const who = rules.settings?.status_change_authority === 'owner_and_stewards'
+    ? "this decision's owner, an admin or a steward"
+    : 'an admin or a steward';
+  const how = ref ? ` by removing the link from ${ref}` : '';
+  return `Only ${who} can undo this${how}.`;
 }

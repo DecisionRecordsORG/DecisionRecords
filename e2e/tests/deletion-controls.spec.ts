@@ -1,184 +1,72 @@
 import { test, expect, Page } from '@playwright/test';
-import { loginAsUser, dismissOverlays } from '../fixtures/auth';
+import { loginAsUser } from '../fixtures/auth';
 
-/** Open the full page of the first decision (cards on the list open the modal instead). */
+/**
+ * Who may delete a decision. Delete is under More actions on the decision page
+ * (/:tenant/decision/:id), for admins and stewards only.
+ */
+
+/** Open the decision page of the first decision. */
 async function openFirstDecisionPage(page: Page): Promise<void> {
   const response = await page.request.get('/api/decisions');
   const decisions: Array<{ id: number }> = response.ok() ? await response.json() : [];
   expect(decisions.length, 'decisions to open').toBeGreaterThan(0);
   await page.goto(`/test-org.com/decision/${decisions[0].id}`);
-  await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
-  await page.waitForSelector('input[formcontrolname="title"]', { timeout: 10000 });
-  await page.waitForLoadState('networkidle');
+  await page.waitForURL(/.*decision\/\d+$/, { timeout: 10000 });
+  await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
 }
 
 test.describe('Deletion Controls', () => {
   test('regular-user-cannot-delete-decision: Regular user should NOT see delete button', async ({ page }) => {
     await loginAsUser(page, 'user@test-org.com', 'TestPass123');
-
-    // Wait for page to load completely
-    await page.waitForLoadState('networkidle');
-    await page.waitForSelector('h1', { timeout: 10000 });
-    await page.waitForTimeout(2000);
-
-    // Check for decisions
-    const emptyState = page.locator('h2:has-text("No decisions yet")');
-    const decisionCard = page.locator('.decision-card').first();
-
-    if (await emptyState.isVisible({ timeout: 3000 }).catch(() => false)) {
-      test.skip(true, 'No decisions available to test deletion');
-      return;
-    }
-
-    if (!(await decisionCard.isVisible({ timeout: 5000 }).catch(() => false))) {
-      test.skip(true, 'Decision cards not visible');
-      return;
-    }
-
-    // Cards on the list open the decision modal; the delete control under test is on the full page
     await openFirstDecisionPage(page);
 
-    // Look for delete button - it should NOT be visible for regular users
-    const deleteButton = page.locator('button:has-text("Delete")');
-    const deleteButtonVisible = await deleteButton.isVisible({ timeout: 2000 }).catch(() => false);
-
-    // Assert that delete button is NOT visible
-    expect(deleteButtonVisible).toBe(false);
+    // More actions may still offer Supersede to a member; whatever it holds, Delete is not in it
+    const more = page.locator('[data-testid="more-actions-button"]');
+    if (await more.count() > 0) {
+      await more.click();
+      await expect(page.locator('[role="menu"]')).toBeVisible();
+    }
+    await expect(page.locator('[data-testid="delete-decision-button"]')).toHaveCount(0);
   });
 
-  test('admin-can-see-delete-button: Admin should see delete button on decision detail', async ({ page }) => {
+  test('admin-can-see-delete-button: Admin should see delete button on the decision page', async ({ page }) => {
     await loginAsUser(page, 'admin@test-org.com', 'TestPass123');
-
-    // Wait for page to load completely
-    await page.waitForLoadState('networkidle');
-    await page.waitForSelector('h1', { timeout: 10000 });
-    await page.waitForTimeout(2000);
-
-    // Check for decisions
-    const emptyState = page.locator('h2:has-text("No decisions yet")');
-    const decisionCard = page.locator('.decision-card').first();
-
-    if (await emptyState.isVisible({ timeout: 3000 }).catch(() => false)) {
-      test.skip(true, 'No decisions available to test deletion');
-      return;
-    }
-
-    if (!(await decisionCard.isVisible({ timeout: 5000 }).catch(() => false))) {
-      test.skip(true, 'Decision cards not visible');
-      return;
-    }
-
-    // Cards on the list open the decision modal; the delete control under test is on the full page
     await openFirstDecisionPage(page);
 
-    // Look for delete button - it SHOULD be visible for admins
-    const deleteButton = page.locator('button:has-text("Delete")');
-    await expect(deleteButton).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="more-actions-button"]').click();
+    await expect(page.locator('[data-testid="delete-decision-button"]')).toBeVisible({ timeout: 5000 });
   });
 
-  test('steward-can-see-delete-button: Steward should see delete button on decision detail', async ({ page }) => {
+  test('steward-can-see-delete-button: Steward should see delete button on the decision page', async ({ page }) => {
     await loginAsUser(page, 'steward@test-org.com', 'TestPass123');
-
-    // Wait for page to load completely
-    await page.waitForLoadState('networkidle');
-    await page.waitForSelector('h1', { timeout: 10000 });
-    await page.waitForTimeout(2000);
-
-    // Check for decisions
-    const emptyState = page.locator('h2:has-text("No decisions yet")');
-    const decisionCard = page.locator('.decision-card').first();
-
-    if (await emptyState.isVisible({ timeout: 3000 }).catch(() => false)) {
-      test.skip(true, 'No decisions available to test deletion');
-      return;
-    }
-
-    if (!(await decisionCard.isVisible({ timeout: 5000 }).catch(() => false))) {
-      test.skip(true, 'Decision cards not visible');
-      return;
-    }
-
-    // Cards on the list open the decision modal; the delete control under test is on the full page
     await openFirstDecisionPage(page);
 
-    // Look for delete button - it SHOULD be visible for stewards
-    const deleteButton = page.locator('button:has-text("Delete")');
-    await expect(deleteButton).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="more-actions-button"]').click();
+    await expect(page.locator('[data-testid="delete-decision-button"]')).toBeVisible({ timeout: 5000 });
   });
 
   test('delete-confirmation-shows-warning: When clicking delete, shows warning about 30-day retention', async ({ page }) => {
     await loginAsUser(page, 'admin@test-org.com', 'TestPass123');
+    await openFirstDecisionPage(page);
+    const displayId = ((await page.locator('[data-testid="decision-id"]').textContent()) || '').trim();
 
-    // Wait for page to load completely
-    await page.waitForLoadState('networkidle');
-    await page.waitForSelector('h1', { timeout: 10000 });
-    await page.waitForTimeout(2000);
+    await page.locator('[data-testid="more-actions-button"]').click();
+    await page.locator('[data-testid="delete-decision-button"]').click();
 
-    // The admin onboarding dialog opens a moment after the page loads and would
-    // cover the form; close it for good before going on.
-    const gotItButton = page.locator('button:has-text("Got it")');
-    const onboardingShown = await gotItButton
-      .waitFor({ state: 'visible', timeout: 5000 })
-      .then(() => true)
-      .catch(() => false);
-    if (onboardingShown) {
-      await gotItButton.click();
-      await expect(gotItButton).toBeHidden({ timeout: 3000 });
-    }
-
-    // Open the full-page form of an existing decision (cards on the list open the modal)
-    const decisionsResponse = await page.request.get('/api/decisions');
-    const decisions: Array<{ id: number }> = decisionsResponse.ok() ? await decisionsResponse.json() : [];
-    if (decisions.length === 0) {
-      test.skip(true, 'No decisions available to test deletion');
-      return;
-    }
-
-    await page.goto(`/test-org.com/decision/${decisions[0].id}`);
-    await page.waitForURL(/.*decision\/\d+.*/, { timeout: 10000 });
-    await page.waitForSelector('input[formcontrolname="title"]', { timeout: 10000 });
-    await page.waitForLoadState('networkidle');
-
-    // Look for delete button
-    const deleteButton = page.locator('button:has-text("Delete")');
-    if (!(await deleteButton.isVisible({ timeout: 5000 }).catch(() => false))) {
-      test.skip(true, 'Delete button not visible');
-      return;
-    }
-
-    // Dismiss any overlays before clicking delete button
-    await dismissOverlays(page);
-    await page.waitForTimeout(500);
-
-    // Click the delete button
-    await deleteButton.click();
-
-    // Wait for confirmation dialog to appear
-    await page.waitForTimeout(1000);
-
-    // Look for confirmation dialog with delete/retention warning
-    const dialogTitle = page.locator('h2:has-text("Delete Decision"), mat-dialog-container h2:has-text("Delete")');
-    await expect(dialogTitle).toBeVisible({ timeout: 5000 });
+    const dialog = page.locator('mat-dialog-container');
+    await expect(dialog.locator('h2')).toHaveText(`Delete ${displayId}?`, { timeout: 5000 });
 
     // The message must describe the soft delete truthfully: hidden now, erased after
     // the 30-day retention window, and no restore option in the app.
-    const dialogMessage = page.locator('mat-dialog-content, .mat-mdc-dialog-content');
-    const messageText = (await dialogMessage.textContent()) || '';
-
+    const messageText = (await dialog.locator('mat-dialog-content, .mat-mdc-dialog-content').textContent()) || '';
     expect(messageText).toContain('permanently erased after 30 days');
     expect(messageText).toContain('no restore option');
     expect(messageText.toLowerCase()).not.toContain('cannot be undone');
 
-    // Cancel the deletion (don't actually delete)
-    const cancelButton = page.locator('button:has-text("Cancel")');
-    if (await cancelButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await cancelButton.click();
-    } else {
-      // Alternative: press Escape to close dialog
-      await page.keyboard.press('Escape');
-    }
-
-    // Wait for dialog to close
-    await page.waitForTimeout(500);
+    // Cancel: nothing is deleted
+    await dialog.locator('button:has-text("Cancel")').click();
+    await expect(dialog).toHaveCount(0, { timeout: 5000 });
+    await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible();
   });
 });

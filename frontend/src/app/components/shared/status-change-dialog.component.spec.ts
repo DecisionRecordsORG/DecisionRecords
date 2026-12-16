@@ -140,7 +140,7 @@ describe('StatusChangeDialogComponent', () => {
       message: 'FZV-019 is no longer superseded; its status is accepted again.', previous_status: 'superseded',
       restored_status: 'accepted', removed_links: [{ id: 57, display_id: 'FZV-057' }], decision: decision(rules({ status: 'accepted' }))
     }));
-    expect(text()).toContain('superseded by FZV-057');
+    expect(text()).toContain('replaced by FZV-057');
     component.note = 'Linked by mistake';
 
     component.submit();

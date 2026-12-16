@@ -184,6 +184,52 @@ describe('DecisionListComponent', () => {
     expect(component.filteredDecisions.length).toBe(0);
   }));
 
+  it('labels the create buttons in sentence case', fakeAsync(() => {
+    loadPage([]);
+    tick();
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const newButton = root.querySelector('[data-testid="new-decision-button"]');
+    if (newButton) {
+      expect(newButton.textContent).toContain('New decision');
+    }
+    const first = root.querySelector('.create-btn');
+    if (first) {
+      expect(first.textContent).toContain('Create your first decision');
+    }
+    expect(root.textContent).not.toContain('New Decision');
+    expect(root.textContent).not.toContain('Create Your First Decision');
+  }));
+
+  it('finds "R&D" in a title stored as "R&amp;D"', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], title: 'R&amp;D budget' }]);
+    tick();
+    component.searchTerm = 'r&d';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(1);
+  }));
+
+  it('shows the preview as plain text, without the stored tags', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], context: '<p>We chose <b>Postgres</b> &amp; <code>psql</code></p><ul><li>one</li></ul>' }]);
+    tick();
+    fixture.detectChanges();
+    const preview = fixture.nativeElement.querySelector('[data-testid="decision-card-preview"]') as HTMLElement;
+    expect(preview.querySelector('b, code, li')).toBeNull();
+    expect(preview.textContent!.replace(/\s+/g, ' ').trim()).toBe('We chose Postgres & psql one');
+  }));
+
+  it('searches the words of formatted text, not its tags', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], title: 'Plain', context: 'Use <b>bold</b>ly', decision: '' }]);
+    tick();
+    component.searchTerm = 'boldly';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(1);
+    component.searchTerm = '<b>';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(0);
+  }));
+
   it('should show empty filtered state when no matches', fakeAsync(() => {
     loadPage(mockDecisions);
     tick();
@@ -315,7 +361,7 @@ describe('DecisionListComponent', () => {
       fixture.detectChanges();
       let empty: HTMLElement = fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]');
       expect(empty.querySelector('h2')?.textContent).toContain('No matching decisions');
-      expect(empty.textContent).not.toContain('Create Your First Decision');
+      expect(empty.textContent).not.toContain('Create your first decision');
 
       component.clearFilters();
       component.searchTerm = 'zebra';
@@ -572,19 +618,18 @@ describe('DecisionListComponent', () => {
       expect(chip.querySelector('mat-icon')?.textContent?.trim()).toBe('swap_horiz');
     }));
 
-    it('opens the decision from its title button, which is the card\'s one tab stop', fakeAsync(() => {
+    it('opens the decision page from its title link, which is the card\'s one tab stop', fakeAsync(() => {
       loadPage(cardDecisions);
       tick();
-      const open = spyOn(component, 'openDecisionModal');
       const [first] = cardEls();
-      const buttons = first.querySelectorAll('button');
 
-      expect(buttons.length).toBe(1);
-      const button = buttons[0] as HTMLButtonElement;
-      expect(button.getAttribute('type')).toBe('button');
-      expect(button.textContent?.trim()).toBe('Use Angular for Frontend');
-      button.click();
-      expect(open).toHaveBeenCalledWith(cardDecisions[0]);
+      expect(first.querySelectorAll('button').length).toBe(0);
+      const links = first.querySelectorAll('a');
+      expect(links.length).toBe(1);
+      const link = links[0] as HTMLAnchorElement;
+      expect(link.getAttribute('data-testid')).toBe('decision-card-open');
+      expect(link.textContent?.trim()).toBe('Use Angular for Frontend');
+      expect(link.getAttribute('href')).toBe(`/${component.userDomain}/decision/${cardDecisions[0].id}`);
     }));
   });
 });

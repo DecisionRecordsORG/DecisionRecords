@@ -244,8 +244,14 @@ export interface StatusRules {
   superseded_by: SupersedingDecisionRef[];
   superseded_without_link: boolean;
   can_undo_supersede: boolean;
-  /** Whether this user may record a decision that supersedes this one (show "Supersede" only then). */
+  /**
+   * Whether a decision that supersedes this one may be recorded by this user: false without
+   * authority, or when another decision already supersedes it. Offer "Replace with a new
+   * decision" only then.
+   */
   can_supersede?: boolean;
+  /** Why not, in words (null when can_supersede is true). */
+  cannot_supersede_reason?: string | null;
   /** False when the organisation's setting lets only some people change the owner and this user is not one of them. */
   can_change_owner?: boolean;
   cannot_change_owner_reason?: string | null;

@@ -31,7 +31,7 @@ import { StatusRules } from '../../models/decision.model';
             @if (canSupersede) {
               <button mat-stroked-button type="button" data-testid="lock-supersede-button" (click)="supersede.emit()">
                 <mat-icon>note_add</mat-icon>
-                Supersede
+                Replace with a new decision
               </button>
             }
           </div>
@@ -110,9 +110,9 @@ export class DecisionLockNoticeComponent {
     return this.canReopen || this.rules.status === 'accepted';
   }
 
-  /** Supersede only when the rules say this person may record a decision that supersedes this one. */
+  /** Offered only when the rules say a decision that supersedes this one may be recorded. */
   get canSupersede(): boolean {
-    return this.rules.can_supersede !== false;
+    return this.rules.can_supersede === true;
   }
 
   /** What can still be changed: the owner only when this person may change it. */

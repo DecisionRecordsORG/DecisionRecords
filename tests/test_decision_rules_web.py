@@ -266,6 +266,7 @@ class TestStatusRules:
             'superseded_without_link': False,
             'can_undo_supersede': False,
             'can_supersede': True,
+            'cannot_supersede_reason': None,
             'can_change_owner': True,
             'cannot_change_owner_reason': None,
             'settings': {'status_change_authority': 'members', 'status_change_note_required': False,

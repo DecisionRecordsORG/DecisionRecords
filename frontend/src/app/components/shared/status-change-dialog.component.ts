@@ -17,7 +17,7 @@ import { STATUS_EXPLANATIONS, statusIcon, statusLabel } from './decision-status'
 /**
  * What the dialog does:
  * - 'change': choose one of the statuses allowed from here, with a note.
- * - 'undo': undo the supersede (remove the link from the newer decision), with a note.
+ * - 'undo': undo the replacement (remove the supersedes link from the newer decision), with a note.
  */
 export type StatusDialogMode = 'change' | 'undo';
 
@@ -60,12 +60,12 @@ export function openStatusDialog(dialog: MatDialog, data: StatusChangeDialogData
   template: `
     <div class="dialog-header">
       <mat-icon>{{ isUndo ? 'undo' : 'published_with_changes' }}</mat-icon>
-      <h2 mat-dialog-title>{{ isUndo ? 'Undo the supersede' : 'Change status' }}</h2>
+      <h2 mat-dialog-title>{{ isUndo ? 'Undo the replacement' : 'Change status' }}</h2>
     </div>
     <mat-dialog-content data-testid="status-dialog">
       @if (isUndo) {
         <p class="intro">
-          {{ displayId }} is superseded by {{ supersededByText }}.
+          {{ displayId }} is replaced by {{ supersededByText }}.
           Undoing removes that link, and {{ displayId }} gets back the status it had before.
         </p>
       } @else {
@@ -120,7 +120,7 @@ export function openStatusDialog(dialog: MatDialog, data: StatusChangeDialogData
         @if (saving) {
           <mat-spinner diameter="18"></mat-spinner>
         }
-        {{ isUndo ? 'Undo supersede' : 'Change status' }}
+        {{ isUndo ? 'Undo the replacement' : 'Change status' }}
       </button>
     </mat-dialog-actions>
   `,

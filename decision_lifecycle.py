@@ -551,6 +551,22 @@ def check_supersedes_change(target, *, actor, channel, note=None, policy: Option
     _check_note(target, note, policy, channel, check_length=False)
 
 
+def supersede_refusal_for(decision, links, may) -> Optional[str]:
+    """Why another decision cannot be recorded as replacing `decision`, or None when it can.
+
+    A decision with a live supersedes link is already replaced: a second link is refused
+    when it is added, so the rules say so beforehand. A decision marked superseded without
+    a link can still be given one.
+    """
+    if links:
+        newer = links[0].source_decision
+        return (f"{display_id(decision)} is already replaced by {display_id(newer)}. "
+                "Undo that replacement before another decision can replace it.")
+    if not may:
+        return authority_refusal(decision)
+    return None
+
+
 def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
     """What `actor` may do with the decision's status and text, for a client to show.
 
@@ -575,6 +591,7 @@ def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
     # The owner counts for authority under the stricter settings (check_owner_change)
     may_change_owner = (not policy.use_tenant_settings
                         or settings['status_change_authority'] == AUTHORITY_MEMBERS or may)
+    supersede_refusal = supersede_refusal_for(decision, links, may)
     return {
         'status': decision.status,
         'can_change_status': bool(may and allowed),
@@ -592,8 +609,10 @@ def status_rules_for(decision, actor, channel=CHANNEL_WEB) -> dict:
         'superseded_without_link': decision.status == 'superseded' and not links,
         'can_undo_supersede': bool(links) and may,
         # Recording a decision that supersedes this one adds a supersedes link to it, which
-        # needs the same authority (check_supersedes_change)
-        'can_supersede': may,
+        # needs the same authority (check_supersedes_change) and no other live supersedes link
+        # (sync_decision_relationships refuses a second one)
+        'can_supersede': supersede_refusal is None,
+        'cannot_supersede_reason': supersede_refusal,
         'can_change_owner': may_change_owner,
         'cannot_change_owner_reason': None if may_change_owner else owner_change_refusal(decision),
         'settings': settings,

@@ -1,8 +1,8 @@
 /**
  * Labels, placeholder and helper text for the decision form fields.
  *
- * The decision modal and the full-page decision form are separate components
- * that must describe the fields in the same words. Both read this copy.
+ * The decision form (creating and editing) and the decision page, which uses
+ * the labels as its section headings, describe the fields in the same words.
  *
  * This is the General decision template: the wording for any team recording
  * any kind of decision (a pricing change, a supplier choice, a hiring policy),
