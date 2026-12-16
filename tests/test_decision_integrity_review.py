@@ -353,9 +353,12 @@ class TestEmailBuildersEscape:
         for email in sent:
             assert_no_live_markup(email['html'])
             assert 'onmouseover' not in email['html']
-        # The plain-text parts are not escaped
-        assert HOSTILE['context'] in sent[0]['text']
-        assert '<a href="https://evil.test/r">reason</a>' in sent[1]['text']
+        # The plain-text parts are not escaped: they read as the HTML part does, with tags
+        # removed and entities read as characters
+        for email in sent:
+            assert '&lt;' not in email['text'] and '&amp;' not in email['text']
+        assert 'context link' in sent[0]['text'] and '<a href' not in sent[0]['text']
+        assert 'reason' in sent[1]['text'] and 'evil.test/r' not in sent[1]['text']
 
     def test_sanitised_text_reads_as_text(self, session, setup):
         config, author = setup
