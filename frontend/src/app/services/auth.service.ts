@@ -138,7 +138,8 @@ export class AuthService {
     return this.http.get<Subscription>(`${this.apiUrl}/user/subscription`);
   }
 
-  updateSubscription(subscription: Subscription): Observable<Subscription> {
+  /** Save some or all of the preferences: fields left out are kept as they are. */
+  updateSubscription(subscription: Partial<Subscription>): Observable<Subscription> {
     return this.http.put<Subscription>(`${this.apiUrl}/user/subscription`, subscription);
   }
 

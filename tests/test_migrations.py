@@ -1188,3 +1188,177 @@ def test_welcome_column_and_stamps_are_committed_together_on_postgresql() -> Non
     assert events[0] == "ALTER TABLE users ADD COLUMN welcome_email_sent_at TIMESTAMP"
     assert events[1].startswith("UPDATE users SET welcome_email_sent_at")
     assert events[2:] == ["COMMIT"]
+
+
+# ==================== Decision emails by space (2.13.0) ====================
+
+def _undo_space_notifications_schema() -> None:
+    """As 2.11.0 left it: no subscriptions.space_scope, no subscription_spaces table."""
+    from models import SubscriptionSpace
+
+    db.session.remove()
+    SubscriptionSpace.__table__.drop(bind=db.engine, checkfirst=True)
+    with db.engine.connect() as conn:
+        conn.execute(db.text("ALTER TABLE subscriptions DROP COLUMN space_scope"))
+        conn.commit()
+
+
+def _insert_raw_subscription(user_id: int) -> None:
+    """A preferences row as an older version wrote it."""
+    with db.engine.connect() as conn:
+        conn.execute(db.text(
+            "INSERT INTO subscriptions (user_id, notify_on_create, notify_on_update, notify_on_status_change, "
+            "created_at, updated_at) VALUES (:user_id, :true, :false, :true, :now, :now)"
+        ), {"user_id": user_id, "true": True, "false": False, "now": datetime(2026, 11, 1, 9, 0, 0)})
+        conn.commit()
+
+
+def test_startup_adds_the_space_choice_and_keeps_everyone_on_all_spaces(tmp_path: Path) -> None:
+    from migrations import column_exists, run_migrations, table_exists
+    from models import Subscription, User
+
+    db_path = tmp_path / "space-notifications.db"
+    app_module, test_app = load_test_app(
+        secret_key="migration-space-notifications", database_url=f"sqlite:///{db_path}"
+    )
+
+    with test_app.app_context():
+        app_module._db_initialized = False
+        app_module.init_database()
+        assert column_exists(db, "subscriptions", "space_scope")
+        assert table_exists(db, "subscription_spaces")
+
+        _undo_space_notifications_schema()
+        with db.engine.connect() as conn:
+            conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.13.0'"))
+            conn.commit()
+        _insert_raw_user("saved@legacy.test")
+        user_id = db.session.execute(db.text("SELECT id FROM users WHERE email = 'saved@legacy.test'")).scalar()
+        _insert_raw_subscription(user_id)
+
+        app_module._db_initialized = False
+        app_module.init_database()
+
+        assert column_exists(db, "subscriptions", "space_scope")
+        assert table_exists(db, "subscription_spaces")
+        versions = {row[0] for row in db.session.execute(db.text("SELECT version FROM schema_migrations"))}
+        assert "2.13.0" in versions
+        assert run_migrations(db) == 0
+
+        # The existing row was not written, and reads as "All spaces"
+        db.session.expire_all()
+        row = Subscription.query.filter_by(user_id=user_id).one()
+        assert row.space_scope is None
+        assert row.to_dict()["space_scope"] == "all"
+        assert row.to_dict()["spaces_no_longer_exist"] is False
+        assert db.session.get(User, user_id).email == "saved@legacy.test"
+
+        db.session.remove()
+        db.drop_all()
+        app_module._db_initialized = False
+
+
+def test_space_choice_migration_runs_whichever_of_2_12_0_and_2_13_0_lands_first(tmp_path: Path) -> None:
+    """The runner applies every version not yet recorded, in list order. A database that
+    has 2.13.0 recorded but not an earlier version (the comments change merged second)
+    still gets the earlier one, and 2.13.0 is not run again."""
+    import migrations
+
+    db_path = tmp_path / "order.db"
+    app_module, test_app = load_test_app(secret_key="migration-order", database_url=f"sqlite:///{db_path}")
+    with test_app.app_context():
+        app_module._db_initialized = False
+        app_module.init_database()
+
+        ran = []
+        earlier = {"version": "2.12.0", "description": "a version merged after 2.13.0",
+                   "migrate": lambda db: ran.append("2.12.0") or 0}
+        later = next(m for m in migrations.MIGRATIONS if m["version"] == "2.13.0")
+        wrapped_later = dict(later, migrate=lambda db: ran.append("2.13.0") or later["migrate"](db))
+        with db.engine.connect() as conn:
+            conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.12.0'"))
+            conn.commit()
+        others = [m for m in migrations.MIGRATIONS if m["version"] not in ("2.12.0", "2.13.0")]
+        original = migrations.MIGRATIONS
+        migrations.MIGRATIONS = others + [earlier, wrapped_later]
+        try:
+            assert migrations.run_migrations(db) == 1
+            assert ran == ["2.12.0"]
+            assert migrations.run_migrations(db) == 0
+        finally:
+            migrations.MIGRATIONS = original
+
+        db.session.remove()
+        db.drop_all()
+        app_module._db_initialized = False
+
+
+def test_space_choice_migration_on_the_fixture_database(app) -> None:
+    """On the fixture database (PostgreSQL in CI): add, add again, and use the table."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from migrations import column_exists, migrate_2_13_0, table_exists
+    from models import Space, Subscription, SubscriptionSpace, Tenant, User
+
+    _undo_space_notifications_schema()
+    assert not column_exists(db, "subscriptions", "space_scope")
+    assert not table_exists(db, "subscription_spaces")
+
+    assert migrate_2_13_0(db) == 2
+    assert column_exists(db, "subscriptions", "space_scope")
+    assert table_exists(db, "subscription_spaces")
+    assert migrate_2_13_0(db) == 0
+
+    tenant = Tenant(domain="fixture.test", name="Fixture")
+    user = User(email="person@fixture.test", sso_domain="fixture.test", auth_type="local")
+    db.session.add_all([tenant, user])
+    db.session.flush()
+    space = Space(tenant_id=tenant.id, name="Finance")
+    db.session.add(space)
+    db.session.flush()
+    db.session.add_all([Subscription(user_id=user.id, space_scope="selected"),
+                        SubscriptionSpace(user_id=user.id, space_id=space.id)])
+    db.session.commit()
+    assert Subscription.chosen_space_ids(user.id) == [space.id]
+
+    db.session.add(SubscriptionSpace(user_id=user.id, space_id=space.id))
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+    db.session.rollback()
+
+
+def test_space_choice_migration_does_nothing_without_the_tables() -> None:
+    from unittest.mock import MagicMock, patch
+    from migrations import migrate_2_13_0
+
+    with patch("migrations.table_exists", return_value=False), patch("migrations.add_column") as add_column:
+        assert migrate_2_13_0(MagicMock()) == 0
+    add_column.assert_not_called()
+
+
+def test_space_choice_migration_sql_for_postgresql() -> None:
+    """The column is added with portable SQL and no default; the table comes from the model."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+    from migrations import migrate_2_13_0
+    from models import SubscriptionSpace
+
+    statements: list[str] = []
+    fake_db = SimpleNamespace(
+        engine=SimpleNamespace(dialect=SimpleNamespace(name="postgresql"),
+                               connect=lambda: _RecordingConnection(statements)),
+        text=lambda sql: sql,
+    )
+    with patch("migrations.table_exists", side_effect=lambda db, name: name != "subscription_spaces"), \
+            patch.object(SubscriptionSpace.__table__, "create") as create:
+        assert migrate_2_13_0(fake_db) == 2
+    create.assert_called_once()
+    assert "ALTER TABLE subscriptions ADD COLUMN space_scope VARCHAR(20)" in statements
+    assert not any("DEFAULT" in s for s in statements if s.startswith("ALTER"))
+
+    ddl = str(CreateTable(SubscriptionSpace.__table__).compile(dialect=postgresql.dialect()))
+    assert "SERIAL" in ddl
+    assert "UNIQUE (user_id, space_id)" in ddl
+    assert ddl.count("ON DELETE CASCADE") == 2

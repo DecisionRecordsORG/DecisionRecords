@@ -13,7 +13,7 @@ from flask import Flask, Response, render_template, request, jsonify, session, r
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, SubscriptionSpace, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
 import decision_lifecycle
 
 # EE:START - EE Model Imports
@@ -4550,8 +4550,41 @@ def api_get_subscription():
     if not subscription:
         # Never saved: the defaults, which are what decides their emails
         # (notifications.py chooses recipients with the same Subscription.DEFAULTS)
-        return jsonify(dict(Subscription.DEFAULTS))
+        return jsonify(Subscription.defaults_dict())
     return jsonify(subscription.to_dict())
+
+
+def _parse_subscription_spaces(data):
+    """Validate space_scope and space_ids of a preferences save.
+
+    Returns (scope, space_ids, error). scope is None when the save does not
+    touch the space choice. space_ids is a sorted list of distinct ids, all
+    spaces of the person's own organisation; an unknown id or one of another
+    organisation is refused, without saying which it was.
+    """
+    if 'space_scope' not in data and 'space_ids' not in data:
+        return None, None, None
+    scope = data.get('space_scope')
+    if scope not in Subscription.SPACE_SCOPES:
+        return None, None, "space_scope must be 'all' or 'selected'"
+    if scope == Subscription.SPACE_SCOPE_ALL:
+        return scope, [], None
+
+    raw_ids = data.get('space_ids')
+    if not isinstance(raw_ids, list) or not all(
+            isinstance(value, int) and not isinstance(value, bool) for value in raw_ids):
+        return None, None, 'space_ids must be a list of space ids'
+    space_ids = sorted(set(raw_ids))
+    if not space_ids:
+        return None, None, 'Choose at least one space, or choose all spaces'
+    if len(space_ids) > 500:
+        return None, None, 'Too many spaces'
+    tenant = get_current_tenant()
+    found = {row[0] for row in db.session.query(Space.id).filter(
+        Space.id.in_(space_ids), Space.tenant_id == tenant.id).all()} if tenant else set()
+    if found != set(space_ids):
+        return None, None, 'One or more of the chosen spaces do not exist in your organisation'
+    return scope, space_ids, None
 
 
 @app.route('/api/user/subscription', methods=['PUT'])
@@ -4563,6 +4596,12 @@ def api_update_subscription():
         return jsonify({'error': 'Master accounts do not support subscriptions'}), 400
 
     data = request.get_json() or {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Send the preferences as a JSON object'}), 400
+
+    scope, space_ids, error = _parse_subscription_spaces(data)
+    if error:
+        return jsonify({'error': error}), 400
 
     subscription = Subscription.query.filter_by(user_id=g.current_user.id).first()
 
@@ -4576,6 +4615,13 @@ def api_update_subscription():
         subscription.notify_on_update = bool(data['notify_on_update'])
     if 'notify_on_status_change' in data:
         subscription.notify_on_status_change = bool(data['notify_on_status_change'])
+
+    if scope is not None:
+        subscription.space_scope = scope
+        # The chosen spaces are replaced as a whole; with 'all' none are kept
+        SubscriptionSpace.query.filter_by(user_id=g.current_user.id).delete(synchronize_session=False)
+        for space_id in space_ids:
+            db.session.add(SubscriptionSpace(user_id=g.current_user.id, space_id=space_id))
 
     db.session.commit()
 

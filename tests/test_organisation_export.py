@@ -260,11 +260,18 @@ class TestContents:
 
     def test_spaces(self, files, world):
         spaces = {s['name']: s for s in json.loads(files['spaces.json'])['spaces']}
-        assert set(spaces) == {'General', 'Hiring'}
+        # Clinical governance comes from make_organisation; a member chose it for their emails
+        assert set(spaces) == {'General', 'Hiring', 'Clinical governance'}
+        assert spaces['Clinical governance']['decision_ids'] == []
         assert spaces['General']['is_default'] is True
         assert spaces['General']['created_by'] == {'id': world['admin_a'].id, 'name': 'Organisation Administrator'}
         # The deleted decision is in Hiring in the database, not in the export
         assert spaces['Hiring']['decision_ids'] == [world['rich'].id]
+
+    def test_nobody_s_notification_choices_are_in_it(self, files):
+        for name, content in files.items():
+            text = content if isinstance(content, str) else content.decode('utf-8', 'replace')
+            assert 'space_scope' not in text and 'notify_on_' not in text, name
 
     def test_template(self, files):
         templates = json.loads(files['templates.json'])

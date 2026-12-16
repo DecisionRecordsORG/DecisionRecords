@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, AuditLog,
     LoginHistory, Inquiry, UserConsent, SSOConfig, EmailConfig, AuthConfig, DomainApproval,
-    WebAuthnCredential, Subscription, ITInfrastructure, ArchitectureDecision,
+    WebAuthnCredential, Subscription, SubscriptionSpace, ITInfrastructure, ArchitectureDecision,
     DecisionRelationship, DecisionHistory, DecisionComment, AccessRequest, RoleRequest,
     RequestedRole, SetupToken, EmailVerification, SlackWorkspace, SlackUserMapping,
     TeamsWorkspace, TeamsUserMapping, TeamsConversationReference, AIApiKey, AIInteractionLog,
@@ -110,6 +110,7 @@ def make_full_tenant(domain, key):
     db.session.flush()
     db.session.add_all([
         DecisionSpace(decision_id=first.id, space_id=space.id, added_by_id=admin.id),
+        SubscriptionSpace(user_id=member.id, space_id=space.id),
         DecisionHistory(decision_id=first.id, title='Earlier title', context='c', decision_text='d',
                         status='proposed', consequences='q', changed_by_id=member.id),
         DecisionComment(decision_id=first.id, tenant_id=tenant.id, user_id=member.id, body='A comment'),

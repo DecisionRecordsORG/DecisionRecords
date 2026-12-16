@@ -762,6 +762,14 @@ def _decision_recipients(db, decision, wanted):
     anonymised, deleted or waiting for deletion, and not a Teams placeholder
     account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which no one reads). A member who never saved Notification preferences has
     no Subscription row and gets the defaults (`Subscription.DEFAULTS`).
+
+    The space choice is applied here too (`Subscription.space_matches`):
+    someone who chose "Only the spaces I choose" is included only when the
+    decision is in at least one of those spaces, read now, so a decision
+    moved between spaces is judged by where it is at the time of the event.
+    A decision in no space reaches only people with "All spaces". The query
+    gives one row per person, so a decision in several chosen spaces is one
+    email.
     The "Email notifications" switch and the actor are filtered by the callers.
     """
     from models import User, Subscription, PLACEHOLDER_EMAIL_SUFFIX
@@ -775,6 +783,7 @@ def _decision_recipients(db, decision, wanted):
         User.deletion_requested_at.is_(None),
         User.email.notilike(f'%{PLACEHOLDER_EMAIL_SUFFIX}'),
         wanted,
+        Subscription.space_matches(decision.id),
     ).order_by(User.id).all()
 
 

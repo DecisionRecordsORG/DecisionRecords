@@ -1571,6 +1571,14 @@ class Subscription(db.Model):
     decision emails are chosen in notifications.py with the same defaults
     (`Subscription.wants`), so a member who never saved anything is emailed
     exactly as the profile page shows them.
+
+    The space choice: `space_scope` 'all' (the default; NULL on rows saved
+    before 2.13.0 reads the same) means emails about decisions in any space
+    and in none. 'selected' means only decisions in at least one of the
+    spaces in `subscription_spaces` (SubscriptionSpace) for this person. A
+    space that is deleted takes its links with it; someone whose chosen
+    spaces are all gone gets no decision emails, and the profile says so
+    (`spaces_no_longer_exist` in `to_dict`).
     """
 
     __tablename__ = 'subscriptions'
@@ -1581,24 +1589,81 @@ class Subscription(db.Model):
         'notify_on_status_change': True,
     }
 
+    SPACE_SCOPE_ALL = 'all'
+    SPACE_SCOPE_SELECTED = 'selected'
+    SPACE_SCOPES = (SPACE_SCOPE_ALL, SPACE_SCOPE_SELECTED)
+
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
     notify_on_create = db.Column(db.Boolean, default=DEFAULTS['notify_on_create'])
     notify_on_update = db.Column(db.Boolean, default=DEFAULTS['notify_on_update'])
     notify_on_status_change = db.Column(db.Boolean, default=DEFAULTS['notify_on_status_change'])
+    # 'all' or 'selected'; NULL (rows from before 2.13.0) reads as 'all'
+    space_scope = db.Column(db.String(20), nullable=True, default=SPACE_SCOPE_ALL)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
-    def to_dict(self):
+    @property
+    def scope(self):
+        """'all' or 'selected', with NULL read as 'all'."""
+        return self.SPACE_SCOPE_SELECTED if self.space_scope == self.SPACE_SCOPE_SELECTED else self.SPACE_SCOPE_ALL
+
+    def to_dict(self, space_ids=None):
+        """The preferences as the profile reads them. `space_ids`: the person's
+        chosen spaces that still exist in their organisation (see
+        `chosen_space_ids`); read here when not given."""
+        if space_ids is None:
+            space_ids = self.chosen_space_ids(self.user_id) if self.scope == self.SPACE_SCOPE_SELECTED else []
         return {
             'id': self.id,
             'user_id': self.user_id,
             'notify_on_create': self.notify_on_create,
             'notify_on_update': self.notify_on_update,
             'notify_on_status_change': self.notify_on_status_change,
+            'space_scope': self.scope,
+            'space_ids': list(space_ids),
+            'spaces_no_longer_exist': self.scope == self.SPACE_SCOPE_SELECTED and not space_ids,
             'created_at': self.created_at.isoformat(),
             'updated_at': self.updated_at.isoformat(),
         }
+
+    @classmethod
+    def defaults_dict(cls):
+        """What someone who never saved preferences has, in the shape of `to_dict`."""
+        return dict(cls.DEFAULTS, space_scope=cls.SPACE_SCOPE_ALL, space_ids=[], spaces_no_longer_exist=False)
+
+    @staticmethod
+    def chosen_space_ids(user_id):
+        """Ids of the spaces this person chose that still exist and belong to the
+        organisation of their sign-in domain, by space name order."""
+        return [row[0] for row in db.session.query(Space.id).join(
+            SubscriptionSpace, SubscriptionSpace.space_id == Space.id
+        ).join(
+            Tenant, Tenant.id == Space.tenant_id
+        ).join(
+            User, User.id == SubscriptionSpace.user_id
+        ).filter(
+            SubscriptionSpace.user_id == user_id,
+            Tenant.domain == User.sso_domain,
+        ).order_by(Space.is_default.desc(), Space.name, Space.id).all()]
+
+    @classmethod
+    def space_matches(cls, decision_id):
+        """SQL condition, for a query outer-joined to subscriptions: the person's
+        space choice covers this decision. True for someone without a row or
+        with 'all' (also for a decision in no space); with 'selected', true only
+        when the decision is in at least one of their chosen spaces."""
+        chosen = db.session.query(SubscriptionSpace.id).join(
+            DecisionSpace, DecisionSpace.space_id == SubscriptionSpace.space_id
+        ).filter(
+            SubscriptionSpace.user_id == cls.user_id,
+            DecisionSpace.decision_id == decision_id,
+        ).exists()
+        return db.or_(
+            cls.id.is_(None),
+            db.func.coalesce(cls.space_scope, cls.SPACE_SCOPE_ALL) != cls.SPACE_SCOPE_SELECTED,
+            chosen,
+        )
 
     @classmethod
     def wants(cls, preference):
@@ -1618,6 +1683,32 @@ class Subscription(db.Model):
         if subscription is None:
             return cls.DEFAULTS[preference]
         return bool(getattr(subscription, preference))
+
+
+class SubscriptionSpace(db.Model):
+    """A space a person chose to get decision emails about.
+
+    Only read when their Subscription has space_scope 'selected'. One row per
+    (person, space). Deleting the space or the person deletes the row: by the
+    foreign keys where the database enforces them, and through the ORM
+    cascade on Space (the space routes delete through the ORM) and explicit
+    deletes in retention.py for erasure. A person can only choose spaces of
+    their own organisation; the route checks it when the choice is saved.
+    """
+
+    __tablename__ = 'subscription_spaces'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    space_id = db.Column(db.Integer, db.ForeignKey('spaces.id', ondelete='CASCADE'), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    space = db.relationship('Space', backref=db.backref(
+        'subscription_links', lazy='dynamic', cascade='all, delete-orphan'))
+
+    __table_args__ = (
+        db.UniqueConstraint('user_id', 'space_id', name='uq_subscription_spaces_user_space'),
+    )
 
 
 # Association table for many-to-many relationship between Decisions and Infrastructure

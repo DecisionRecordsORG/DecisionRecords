@@ -354,10 +354,19 @@ export interface EmailConfig {
   enabled: boolean;
 }
 
+/** Which spaces a person gets decision emails about. */
+export type SpaceScope = 'all' | 'selected';
+
 export interface Subscription {
   notify_on_create: boolean;
   notify_on_update: boolean;
   notify_on_status_change: boolean;
+  /** 'all' (the default) or 'selected': only decisions in space_ids. */
+  space_scope?: SpaceScope;
+  /** The chosen spaces that still exist; empty with 'all'. */
+  space_ids?: number[];
+  /** 'selected', and every chosen space has been deleted: no decision emails. */
+  spaces_no_longer_exist?: boolean;
 }
 
 export interface ApiError {
