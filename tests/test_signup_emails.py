@@ -159,8 +159,18 @@ def password_sign_in(test_app, email, password=PASSWORD):
     return client, status
 
 
+def visible_text(html_part):
+    """What a reader sees of an HTML part: no head, style, tags or declarations."""
+    import html as html_module
+    import re
+    body = re.sub(r'(?is)<head>.*?</head>|<!DOCTYPE[^>]*>', '', html_part)
+    return html_module.unescape(re.sub(r'<[^>]+>', ' ', body))
+
+
 def assert_plain(text):
     """Short and plain: no exclamation marks, British spelling."""
+    if '<html' in text:
+        text = visible_text(text)
     assert '!' not in text
     assert 'organization' not in text.lower()
 

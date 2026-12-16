@@ -5318,7 +5318,7 @@ def api_save_email_config():
 @admin_required
 def api_test_email():
     """Send a test email (admin only)."""
-    from notifications import send_email
+    from notifications import build_test_email, send_email
 
     # Master accounts need to specify domain
     if is_master_account():
@@ -5335,13 +5335,8 @@ def api_test_email():
     if not config:
         return jsonify({'error': 'Email configuration not found'}), 404
 
-    success = send_email(
-        config,
-        test_email,
-        'Decision Records - Test Email',
-        '<h1>Test Email</h1><p>This is a test email from Decision Records.</p>',
-        'Test Email\n\nThis is a test email from Decision Records.'
-    )
+    subject, html_body, text_body = build_test_email()
+    success = send_email(config, test_email, subject, html_body, text_body)
 
     if success:
         return jsonify({'message': 'Test email sent successfully'})
@@ -5429,7 +5424,7 @@ def api_save_system_email_config():
 @master_required
 def api_test_system_email():
     """Send a test email using system config (super admin only)."""
-    from notifications import send_email
+    from notifications import build_test_email, send_email
 
     config = EmailConfig.query.filter_by(domain='system').first()
     if not config:
@@ -5440,13 +5435,9 @@ def api_test_system_email():
     if not test_email:
         return jsonify({'error': 'Super admin email not configured. Please set notification email in Email Configuration.'}), 400
 
-    success = send_email(
-        config,
-        test_email,
-        'Decision Records - Test Email',
-        '<h1>Test Email</h1><p>This is a test email from Decision Records system config.</p>',
-        'Test Email\n\nThis is a test email from Decision Records system config.'
-    )
+    subject, html_body, text_body = build_test_email(
+        "This is a test email from the Decision Records system email settings.")
+    success = send_email(config, test_email, subject, html_body, text_body)
 
     if success:
         return jsonify({'message': f'Test email sent to {test_email}'})
@@ -6806,7 +6797,7 @@ def generate_verification_token():
 
 def send_verification_email(email, token, purpose, domain):
     """Send email verification message."""
-    from notifications import send_email
+    from notifications import build_verification_email, send_email
 
     # Get email config for this domain or a global one
     email_config = EmailConfig.query.filter_by(domain=domain, enabled=True).first()
@@ -6821,39 +6812,7 @@ def send_verification_email(email, token, purpose, domain):
     base_url = request.host_url.rstrip('/')
     verify_url = f"{base_url}/api/auth/verify-email/{token}"
 
-    if purpose == 'signup':
-        subject = 'Verify your email - Decision Records'
-        html_body = f"""
-        <h1>Welcome to Decision Records</h1>
-        <p>Please verify your email address by clicking the button below:</p>
-        <p><a href="{verify_url}" style="background-color: #3f51b5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 4px; display: inline-block;">Verify Email</a></p>
-        <p>Or copy and paste this link into your browser:</p>
-        <p>{verify_url}</p>
-        <p>This link will expire in 24 hours.</p>
-        <p>If you didn't request this, you can safely ignore this email.</p>
-        """
-        text_body = f"Welcome to Decision Records\n\nVerify your email by visiting: {verify_url}\n\nThis link expires in 24 hours."
-    elif purpose == 'access_request':
-        subject = 'Verify your email to request access - Decision Records'
-        html_body = f"""
-        <h1>Request Access to Decision Records</h1>
-        <p>Please verify your email address to submit your access request:</p>
-        <p><a href="{verify_url}" style="background-color: #3f51b5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 4px; display: inline-block;">Verify and Submit Request</a></p>
-        <p>Or copy and paste this link into your browser:</p>
-        <p>{verify_url}</p>
-        <p>This link will expire in 24 hours.</p>
-        <p>If you didn't request this, you can safely ignore this email.</p>
-        """
-        text_body = f"Request Access\n\nVerify your email by visiting: {verify_url}\n\nThis link expires in 24 hours."
-    else:
-        subject = 'Verify your email - Decision Records'
-        html_body = f"""
-        <h1>Email Verification</h1>
-        <p>Please verify your email address by clicking the link below:</p>
-        <p><a href="{verify_url}">{verify_url}</a></p>
-        <p>This link will expire in 24 hours.</p>
-        """
-        text_body = f"Verify your email by visiting: {verify_url}\n\nThis link expires in 24 hours."
+    subject, html_body, text_body = build_verification_email(verify_url, purpose)
 
     return send_email(email_config, email, subject, html_body, text_body)
 
