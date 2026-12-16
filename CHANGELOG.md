@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Account emails are reworded without exclamation marks and in sentence case: "Set up your Decision Records account", "Finish setting up your Decision Records account" and "Reset how you sign in to Decision Records" (before: "Set Up Your …", "Complete Your … Account Setup", "Reset Your … Credentials"). The verification and operator emails keep their subjects. The welcome email's wording is unchanged
 - The plain-text part of a decision email now reads like the HTML part: stored markup is removed and entities read as characters (before, it carried the stored text as it was, tags included)
 - Who gets which email, and when, is unchanged
+- `docs/emails.md` lists every email, what triggers it in each channel, who receives it and which email settings send it, and explains the layout and how to add an email. `scripts/preview_emails.py` writes every email, with invented data, to HTML files to look at in a browser
 
 ### Decision list: a tidier decision card
 

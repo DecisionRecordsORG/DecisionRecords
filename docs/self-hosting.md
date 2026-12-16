@@ -135,7 +135,7 @@ docker run -d \
 
 Email can also be configured through the admin UI after setup.
 
-Every email the app sends uses one layout (`render_email` in `notifications.py`): a single column about 600 px wide built from tables with inline styles, the system font, no images, web fonts or remote files, a hidden preview line, a plain-text part with the same facts, and colours for dark mode in clients that support it. Emails about a decision say what happened in one line, show the decision's id, title and status, the note given for the change, a button that opens the decision, and its three sections under the organisation's template headings. Each section shows its first 600 characters or so, with a link to read the rest.
+Every email the app sends uses one layout (`render_email` in `notifications.py`): a single column about 600 px wide built from tables with inline styles, the system font, no images, web fonts or remote files, a hidden preview line, a plain-text part with the same facts, and colours for dark mode in clients that support it. Emails about a decision say what happened in one line, show the decision's id, title and status, the note given for the change, a button that opens the decision, and its three sections under the organisation's template headings. Each section shows its first 600 characters or so, with a link to read the rest. [Emails](emails.md) lists every email, what triggers it, who receives it and which email settings send it, and shows how to preview them.
 
 ### Database URLs
 

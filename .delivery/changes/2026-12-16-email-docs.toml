@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-email-docs"
+title = "Document every email and the flows that send it, with a preview script"
+summary = "docs/emails.md: every email the app sends in one table (subject, recipient, trigger with route or function, builder, sender, which email settings send it), the call chain per flow and channel (web, Teams tab and bot, Slack, MCP, AI REST), inline or after the response, what happens without email settings, who gets decision emails, the shared layout and its rules, how to add an email, the tests and known limits. scripts/preview_emails.py renders every email with invented .example data on in-memory SQLite (no network, sends nothing) to HTML files and an index page. Linked from docs/decision-lifecycle.md and docs/self-hosting.md. Documentation and a developer script only: the shipped app does not change; it ships with the email redesign in 2026-12-15-email-design."
+change_type = "docs"
+surfaces = ["ops_docs_only"]
+
+[artifacts]
+enterprise_app = "none"
+community_release = "none"
+community_release_level = "none"
+marketing_website = "none"
