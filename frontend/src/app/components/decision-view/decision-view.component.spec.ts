@@ -752,7 +752,7 @@ describe('DecisionViewComponent', () => {
       expect(root.querySelector('aside [data-testid="decision-comments"]')).toBeNull();
       const sections = documentColumn.querySelectorAll('.document-section');
       expect(sections[sections.length - 1].compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(text(byTestId(root, 'comments-count'))).toBe('1 comment');
+      expect(text(byTestId(root, 'comments-count'))).toBe('1');
       expect(text(byTestId(root, 'comment-author'))).toBe('Rosa Lindqvist');
     });
 

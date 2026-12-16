@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET/POST /api/decisions/<id>/comments` and `DELETE /api/decisions/<id>/comments/<comment_id>` (they existed without a page) now go through one module, `decision_comments.py`, which the MCP server uses too: one limit, counted on what was written and refused rather than cut (both used to cut longer text silently, after escaping), one sanitiser, one delete rule. The list gives each comment `channel` and `can_delete`, names the author without falling back to an email address, and reads the authors in the same query instead of one query per comment. Refusals have a `code` (`comment_empty`, `comment_invalid`, `comment_too_long`, `not_permitted`)
 - Each comment records where it was written (`decision_comments.channel`, added by the start-up migration `2.12.0`; older comments have none). The organisation export and the personal data export include it
 - Adding or deleting a comment writes no history entry and notifies nobody
+- The Teams tab's decision no longer carries the comments it never showed (`to_dict_with_history` has no comments; `DecisionComment.to_dict`, which named an author by email address when there was no name, is gone)
+- Every test-only route (`/api/test/*`) is checked to answer 403 and write nothing outside `FLASK_ENV=testing`, by one test that covers each route the app registers
 
 ### The decision page: a page to read, with editing as a second step
 

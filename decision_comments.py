@@ -6,9 +6,13 @@ Every channel that writes or reads comments calls it: the web routes in app.py
 (`add_decision_comment`, `list_decision_comments`). The same rules therefore
 apply everywhere:
 
-- A comment is plain text of at most MAX_LENGTH characters, sanitised as a
-  decision's text is (stored escaped; clients decode it for display and never
-  render it as HTML). Longer text is refused, not cut.
+- A comment is text of at most MAX_LENGTH characters (code points, counted on
+  what was written, after line endings are normalised and the ends trimmed).
+  Longer text is refused, not cut. It is sanitised as a decision's text is:
+  the few formatting tags the sanitiser allows are kept, other tags are
+  removed, and characters such as "&" and "<" outside them are stored as
+  entities. Clients decode those entities for display and show the result as
+  text, never as HTML.
 - Anyone who can open the decision may comment, whatever its status
   (proposed, accepted, archived or superseded). A deleted decision cannot be
   opened, so it takes no comments.
@@ -138,8 +142,9 @@ def add_comment(decision, *, author, body, channel):
 
 
 def may_moderate(user, decision):
-    """Whether `user` may delete anyone's comment on the decision (admins and stewards)."""
-    return _is_steward(user, decision.tenant_id)
+    """Whether `user` may delete anyone's comment on the decision (admins and stewards). A
+    decision without a tenant_id (older rows) is judged by the organisation of its domain."""
+    return _is_steward(user, _tenant_id_for(decision))
 
 
 def may_delete(comment, user, decision, moderator=None):

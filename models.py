@@ -1798,19 +1798,13 @@ class ArchitectureDecision(db.Model):
             ]
         return result
 
-    def to_dict_with_history(self, include_comments=True):
+    def to_dict_with_history(self):
+        """The decision with its history. Comments are not included: the web decision page adds
+        them through decision_comments.comments_payload, the one place that lists them."""
         import decision_lifecycle
         data = self.to_dict(include_spaces=True, include_relationships=True)
         events = decision_lifecycle.describe_history(self, self.history)
         data['history'] = [h.to_dict(events.get(h.id)) for h in self.history]
-        if not include_comments:
-            # The caller adds them (the web decision page: decision_comments.comments_payload)
-            return data
-        data['comments'] = [
-            c.to_dict() for c in self.comments.filter(
-                DecisionComment.deleted_at == None
-            ).order_by(DecisionComment.created_at.asc()).all()
-        ]
         return data
 
 
@@ -2360,24 +2354,8 @@ class DecisionComment(db.Model):
     deleted_by = db.relationship('User', foreign_keys=[deleted_by_id])
     tenant = db.relationship('Tenant', backref=db.backref('decision_comments', lazy='dynamic'))
 
-    def get_author_name(self):
-        """Return the best display name for the comment author."""
-        if self.user:
-            return self.user.get_full_name() or self.user.email
-        return self.author_display or 'Unknown'
-
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'decision_id': self.decision_id,
-            'tenant_id': self.tenant_id,
-            'body': self.body,
-            'author': self.get_author_name(),
-            'user_id': self.user_id,
-            'channel': self.channel,
-            'created_at': self.created_at.isoformat() if self.created_at else None,
-            'updated_at': self.updated_at.isoformat() if self.updated_at else None,
-        }
+    # No to_dict or author helper here: comments are listed and named only through
+    # decision_comments.py (comment_payload, author_name), which never shows an email address.
 
 
 class AccessRequest(db.Model):

@@ -6,7 +6,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import { of, throwError, Subject } from 'rxjs';
 
 import {
-  COMMENT_COUNTER_FROM, COMMENT_MAX_LENGTH, DecisionCommentsComponent, commentChannelText
+  COMMENT_COUNTER_FROM, COMMENT_MAX_LENGTH, DecisionCommentsComponent, commentChannelText, commentLength
 } from './decision-comments.component';
 import { DecisionService } from '../../services/decision.service';
 import { DecisionComment } from '../../models/decision.model';
@@ -103,7 +103,12 @@ describe('DecisionCommentsComponent', () => {
     expect(text(byTestId(items[0], 'comment-date'))).toBe('3 December 2026');
     expect(byTestId(items[0], 'comment-date')!.getAttribute('datetime')).toBe('2026-12-03T09:30:00Z');
     expect(text(byTestId(items[1], 'comment-text'))).toBe('Second');
-    expect(text(byTestId(root, 'comments-count'))).toBe('2 comments');
+    expect(text(byTestId(root, 'comments-count'))).toBe('2');
+    expect(byTestId(root, 'comments-count')!.getAttribute('aria-hidden')).toBe('true');
+    // Read as "Comments, 2": the visible number is hidden from screen readers, the text is not
+    const heard = root.querySelector('h2')!.cloneNode(true) as HTMLElement;
+    heard.querySelectorAll('[aria-hidden="true"]').forEach((element) => element.remove());
+    expect(text(heard)).toBe('Comments, 2');
     expect(byTestId(root, 'comments-empty')).toBeNull();
   });
 
@@ -128,7 +133,6 @@ describe('DecisionCommentsComponent', () => {
     expect(byTestId(items[2], 'comment-channel')).toBeNull();
     expect(text(byTestId(items[3], 'comment-channel'))).toBe('via Slack');
     expect(commentChannelText('teams')).toBe('via Teams');
-    expect(commentChannelText('system')).toBe('');
   });
 
   it('offers Delete only where the server allows it, with a label that names the comment', () => {
@@ -165,7 +169,7 @@ describe('DecisionCommentsComponent', () => {
     expect(input.value).toBe('');
     expect(document.activeElement).toBe(input);
     expect(text(byTestId(root, 'comments-announcement'))).toBe('Comment posted.');
-    expect(text(byTestId(root, 'comments-count'))).toBe('2 comments');
+    expect(text(byTestId(root, 'comments-count'))).toBe('2');
     expect(emitted.length).toBe(1);
     expect(emitted[0].length).toBe(2);
   });
@@ -193,6 +197,18 @@ describe('DecisionCommentsComponent', () => {
     submit(root);
     expect(decisionService.addComment).not.toHaveBeenCalled();
     expect(text(byTestId(root, 'comment-error'))).toContain('up to 10,000 characters');
+  });
+
+  it('counts characters as the server does: code points, one per line ending, ends trimmed', () => {
+    expect(commentLength('  héllo  ')).toBe(5);
+    expect(commentLength('👍🏽 ok')).toBe(5, 'an emoji with a skin tone is two code points, as in Python');
+    expect(commentLength('a\r\nb\rc')).toBe(5);
+    const root = render([]);
+    // 9,999 emoji are 9,999 code points (19,998 UTF-16 units): under the limit, one left
+    type(root, '😀'.repeat(COMMENT_MAX_LENGTH - 1));
+    expect(text(byTestId(root, 'comment-counter'))).toBe('1 character left');
+    type(root, '😀'.repeat(COMMENT_MAX_LENGTH + 1));
+    expect(text(byTestId(root, 'comment-counter'))).toBe('1 character too many');
   });
 
   it('shows the server refusal under the box and keeps the text', () => {

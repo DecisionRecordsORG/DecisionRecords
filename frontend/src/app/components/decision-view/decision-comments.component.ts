@@ -11,6 +11,7 @@ import { DecisionService } from '../../services/decision.service';
 import { CommentChannel, DecisionComment } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { channelText } from '../shared/decision-status';
 
 /** The server's limit (decision_comments.MAX_LENGTH), counted on what was written. */
 export const COMMENT_MAX_LENGTH = 10000;
@@ -19,19 +20,14 @@ export const COMMENT_COUNTER_FROM = 9000;
 
 const EMPTY_MESSAGE = 'Write something before posting the comment.';
 
-/** "via Slack" and the like, worded as the history says it; nothing for the web app or an older comment. */
+/** "via an AI client" and the like, worded as the history says it; nothing for the web app or an older comment. */
 export function commentChannelText(channel: CommentChannel | null | undefined): string {
-  switch (channel) {
-    case 'slack':
-      return 'via Slack';
-    case 'teams':
-      return 'via Teams';
-    case 'mcp':
-    case 'api':
-      return 'via an AI client';
-    default:
-      return '';
-  }
+  return channelText(channel);
+}
+
+/** Characters as the server counts them: code points, line endings as one, ends trimmed. */
+export function commentLength(text: string): number {
+  return [...text.replace(/\r\n?/g, '\n').trim()].length;
 }
 
 /**
@@ -47,12 +43,8 @@ export function commentChannelText(channel: CommentChannel | null | undefined): 
             DecodeEntitiesPipe],
   template: `
     <section class="comments" aria-labelledby="comments-heading" data-testid="decision-comments">
-      <h2 class="comments-heading" id="comments-heading" tabindex="-1" #heading>
-        Comments
-        @if (list.length > 0) {
-          <span class="count" data-testid="comments-count">{{ list.length }}<span class="visually-hidden"> {{ list.length === 1 ? 'comment' : 'comments' }}</span></span>
-        }
-      </h2>
+      <!-- Read as "Comments, 5": the visible number is hidden from screen readers, the text is not -->
+      <h2 class="comments-heading" id="comments-heading" tabindex="-1" #heading>Comments@if (list.length > 0) {<span class="visually-hidden">, {{ list.length }}</span><span class="count" data-testid="comments-count" aria-hidden="true">{{ list.length }}</span>}</h2>
 
       @if (list.length === 0) {
         <p class="comments-empty" data-testid="comments-empty">No comments yet.</p>
@@ -61,14 +53,14 @@ export function commentChannelText(channel: CommentChannel | null | undefined): 
           @for (comment of list; track comment.id) {
             <li class="comment" data-testid="comment" [attr.data-comment-id]="comment.id">
               <div class="comment-meta">
-                <span class="comment-facts">
+                <span class="comment-facts-clip"><span class="comment-facts">
                   <span class="comment-author" data-testid="comment-author">{{ comment.author | decodeEntities }}</span>
                   <time class="comment-date" data-testid="comment-date" [attr.datetime]="comment.created_at"
                         [attr.title]="comment.created_at | date:'d MMMM y, HH:mm'">{{ comment.created_at | date:'d MMMM y' }}</time>
                   @if (channelText(comment); as via) {
                     <span class="comment-channel" data-testid="comment-channel">{{ via }}</span>
                   }
-                </span>
+                </span></span>
                 @if (comment.can_delete && !readOnly) {
                   <button mat-button type="button" class="comment-delete" data-testid="comment-delete"
                           [disabled]="deletingId === comment.id"
@@ -189,19 +181,36 @@ export function commentChannelText(channel: CommentChannel | null | undefined): 
       line-height: 20px;
     }
 
-    .comment-facts {
+    /*
+     * Author, date and channel wrap as needed. Every item has the same left margin and the
+     * row is pulled back by it inside a clipping box, so an item that starts a line starts at
+     * the edge; the dot before the channel sits in that margin, so on a new line it falls
+     * outside the box, is clipped away and never starts the line on its own.
+     */
+    .comment-facts-clip {
       flex: 1 1 auto;
       min-width: 0;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 2px 10px;
+      overflow: hidden;
       padding: 6px 0;
     }
 
-    .comment-author { font-weight: 600; overflow-wrap: anywhere; }
+    .comment-facts {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      row-gap: 2px;
+      margin-left: -18px;
+    }
+
+    .comment-facts > * { margin-left: 18px; }
+    .comment-author { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
     .comment-date, .comment-channel { color: var(--page-ink-secondary, #5f6368); }
-    .comment-channel::before { content: '·' / ''; margin-right: 10px; }
+    .comment-channel { position: relative; }
+    .comment-channel::before {
+      content: '·' / '';
+      position: absolute;
+      left: -11px;
+    }
 
     .comment-delete {
       flex: 0 0 auto;
@@ -268,7 +277,7 @@ export function commentChannelText(channel: CommentChannel | null | undefined): 
 
     @media (pointer: coarse) {
       .comment-delete { height: 44px; min-width: 64px; }
-      .comment-facts { padding: 12px 0; }
+      .comment-facts-clip { padding: 12px 0; }
     }
 
     @media (max-width: 600px) {
@@ -328,9 +337,9 @@ export class DecisionCommentsComponent implements OnChanges {
     return commentChannelText(comment.channel);
   }
 
-  /** What was written, as the server counts it (line endings as one, ends trimmed). */
+  /** What was written, as the server counts it. */
   get length(): number {
-    return this.draft.trim().length;
+    return commentLength(this.draft);
   }
 
   get remaining(): number {
@@ -350,7 +359,7 @@ export class DecisionCommentsComponent implements OnChanges {
     if (this.posting || this.readOnly) {
       return;
     }
-    if (!this.draft.trim()) {
+    if (commentLength(this.draft) === 0) {
       this.error = EMPTY_MESSAGE;
       this.input?.nativeElement.focus();
       return;

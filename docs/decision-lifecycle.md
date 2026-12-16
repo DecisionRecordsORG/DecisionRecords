@@ -86,14 +86,14 @@ After the change is saved, creating a decision and every status change email the
 People can comment on a decision. On the decision page the comments sit under the three text sections, oldest first, each with its author, its date and, when it was not written in the web app, where it came from ("via an AI client"); the text keeps its line breaks. The MCP server adds and lists comments too (`add_decision_comment`, `list_decision_comments`); Slack, Teams and the AI REST API do not handle comments.
 
 - Anyone who can open the decision may comment, whatever its status: proposed, accepted, archived or superseded, locked or not. A deleted decision takes no comments. A super admin cannot comment.
-- A comment is plain text of at most 10,000 characters, counted on what was written. Longer text is refused, not cut. It is sanitised and stored escaped like a decision's text, and the web app shows it as text, never as HTML.
+- A comment is text of at most 10,000 characters, counted as code points on what was written (the web app counts the same way, emoji included). Longer text is refused, not cut. It is sanitised like a decision's text: the few formatting tags the sanitiser allows are kept, other tags are removed, and characters such as `&` and `<` are stored as entities. The web app decodes those and shows the result as text, never as HTML.
 - Comments cannot be edited. The author may delete their own comment; the organisation's admins and stewards (a provisional admin while the organisation is new) may delete anyone's: the same people who may delete a decision. Deleting is a soft delete (`deleted_at`, `deleted_by_id`): the comment disappears everywhere and there is no way back in the app. Deleting another person's comment writes an audit log entry (`delete`, target `decision_comment`, with the decision and the author's user id, not the text).
 - A comment is not part of the decision. Adding or deleting one writes no history entry and does not change the decision's "Last changed".
 - Each comment records the channel it was written through (`channel`: `web`, `mcp`, ...; migration `2.12.0`). Comments written before that have none and show no channel.
 - Nobody is notified about comments, in any channel.
 - Comments are in the organisation export (not deleted ones) and, for their author, in the personal data export (deleted ones too, with `deleted_at`). Account deletion keeps a person's comments and shows them as "Former Member"; the daily retention run removes them with their decision, and erasing an organisation removes them all.
 
-`decision_comments.py` is the one module that lists, adds and deletes comments; the web routes and the MCP server call it. `tests/test_decision_comments_static.py` fails when another application file constructs `DecisionComment(`.
+`decision_comments.py` is the one module that lists, adds and deletes comments; the web routes and the MCP server call it. The model has no serialiser of its own, and `to_dict_with_history` carries no comments (so the Teams tab, which does not show them, does not receive them). `tests/test_decision_comments_static.py` fails when another application file constructs `DecisionComment(` or reads comment rows, except the exports, retention and the name update named there.
 
 ## The history trail
 

@@ -686,6 +686,18 @@ class TestMCPToolHandlerExecuteTool:
         success, listed = handler_with_write.execute_tool('list_decision_comments', {'id': str(sample_decision.id)})
         assert success is True and listed['comments'][0]['channel'] == 'mcp'
 
+    def test_execute_add_decision_comment_says_nothing_was_posted_when_refused(
+            self, app, session, handler_with_write, sample_decision, monkeypatch):
+        """A refusal from decision_comments ends with "Nothing was posted." (The tool's input schema
+        stops text over 10,000 characters first; a lower limit shows the module's own refusal.)"""
+        import decision_comments
+        monkeypatch.setattr(decision_comments, 'MAX_LENGTH', 5)
+        success, result = handler_with_write.execute_tool('add_decision_comment', {
+            'id': str(sample_decision.id), 'body': 'longer than five'})
+        assert success is False
+        assert result['error'].endswith('Nothing was posted.')
+        assert DecisionComment.query.filter_by(decision_id=sample_decision.id).count() == 0
+
     def test_execute_add_decision_comment_limit_counts_what_was_written(self, app, session, handler_with_write,
                                                                       sample_decision):
         """The same limit as the web app, counted on what was written (escaping makes "<" longer)."""

@@ -311,6 +311,33 @@ class TestDelete:
         assert client.delete(f"/api/decisions/{decision['id']}/comments/{second['id']}").status_code == 403
 
 
+class TestOlderDecisionsWithoutTenantId:
+    """Decisions from before tenant_id was filled in are tied to their organisation by domain."""
+
+    def _orphan(self, client):
+        decision = _create(client)
+        db.session.get(ArchitectureDecision, decision['id']).tenant_id = None
+        db.session.commit()
+        return decision
+
+    def test_an_admin_still_deletes_anyones_comment(self, mature_tenant, user_client, admin_client, admin_user):
+        decision = self._orphan(user_client)
+        comment = _comment(user_client, decision['id']).get_json()
+        listed = admin_client.get(f"/api/decisions/{decision['id']}/comments").get_json()
+        assert listed[0]['can_delete'] is True
+        response = admin_client.delete(f"/api/decisions/{decision['id']}/comments/{comment['id']}")
+        assert response.status_code == 200
+        assert db.session.get(DecisionComment, comment['id']).deleted_by_id == admin_user.id
+        stored = db.session.get(DecisionComment, comment['id'])
+        assert stored.tenant_id == mature_tenant.id
+
+    def test_a_member_still_cannot(self, mature_tenant, user_client, colleague_client):
+        decision = self._orphan(user_client)
+        comment = _comment(user_client, decision['id']).get_json()
+        assert colleague_client.delete(
+            f"/api/decisions/{decision['id']}/comments/{comment['id']}").status_code == 403
+
+
 class TestQueries:
 
     def _count_queries(self, client, url):

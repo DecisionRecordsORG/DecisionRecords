@@ -27,6 +27,7 @@ import sqlalchemy as sa
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import decision_comments
 import retention
 from models import (
     db, User, TenantMembership, AuditLog, LoginHistory, Inquiry, UserConsent, DomainApproval,
@@ -172,7 +173,7 @@ class TestContributionsAreKeptAsFormerMember:
 
         assert [comment.body for comment in comments] == ['Comment body alpha', 'Second comment body alpha']
         assert [comment.author_display for comment in comments] == ['Former Member', 'Former Member']
-        assert [comment.to_dict()['author'] for comment in comments] == ['Former Member', 'Former Member']
+        assert [decision_comments.author_name(comment) for comment in comments] == ['Former Member', 'Former Member']
         assert after['counts']['comments_reattributed'] == 3
 
     def test_comment_recorded_by_address_without_an_account_is_reattributed_too(self, after):
@@ -186,7 +187,7 @@ class TestContributionsAreKeptAsFormerMember:
         comment = DecisionComment.query.filter_by(body='Comment body bravo').one()
 
         assert comment.author_display == ottoline.full_name
-        assert comment.to_dict()['author'] == ottoline.full_name
+        assert decision_comments.author_name(comment) == ottoline.full_name
 
     def test_decisions_and_their_history_stay(self, after):
         own = ArchitectureDecision.query.filter_by(title='Decision written by alpha').one()

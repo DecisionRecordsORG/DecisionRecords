@@ -3722,7 +3722,7 @@ def lifecycle_error_response(exc):
 
 def _decision_payload(decision, user):
     """A decision with its history and comments, and what this user may do with its status and text."""
-    payload = decision.to_dict_with_history(include_comments=False)
+    payload = decision.to_dict_with_history()
     payload['comments'] = decision_comments.comments_payload(decision, user)
     payload['status_rules'] = decision_lifecycle.status_rules_for(decision, user)
     return payload
@@ -4316,6 +4316,7 @@ def api_get_decision_history(decision_id):
 
 @app.route('/api/decisions/<int:decision_id>/comments', methods=['GET'])
 @login_required
+@track_endpoint('api_decisions_comments_list')
 def api_get_decision_comments(decision_id):
     """The decision's comments, oldest first, each with `can_delete` for the signed-in user."""
     if is_master_account():
@@ -4337,6 +4338,7 @@ def _comment_error_response(exc):
 
 @app.route('/api/decisions/<int:decision_id>/comments', methods=['POST'])
 @login_required
+@track_endpoint('api_decisions_comments_create')
 def api_add_decision_comment(decision_id):
     """Add a comment to a decision: {"body": "..."}. Any status; not a deleted decision."""
     if is_master_account():
@@ -4365,6 +4367,7 @@ def api_add_decision_comment(decision_id):
 
 @app.route('/api/decisions/<int:decision_id>/comments/<int:comment_id>', methods=['DELETE'])
 @login_required
+@track_endpoint('api_decisions_comments_delete')
 def api_delete_decision_comment(decision_id, comment_id):
     """Delete a comment: its author, or an admin or steward of the organisation."""
     if is_master_account():
