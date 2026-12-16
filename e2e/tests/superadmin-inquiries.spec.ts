@@ -2,7 +2,7 @@ import { test, expect, APIRequestContext, Page } from '@playwright/test';
 import { loginAsSuperAdmin, loginAsUser } from '../fixtures/auth';
 
 // E2E tests use port 5002 to avoid conflicts with development backend on 5001
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 
 /**
  * Super admin > Inquiries: messages from the contact, "Get in touch" and

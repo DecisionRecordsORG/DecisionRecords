@@ -18,7 +18,6 @@ import { AuthService } from '../../services/auth.service';
 import { AdminService } from '../../services/admin.service';
 import { DecisionService } from '../../services/decision.service';
 import { User, MasterAccount } from '../../models/decision.model';
-import { DecisionModalComponent, DecisionModalResult } from '../decision-modal/decision-modal.component';
 
 @Component({
   selector: 'app-navbar',
@@ -37,8 +36,7 @@ import { DecisionModalComponent, DecisionModalResult } from '../decision-modal/d
     MatFormFieldModule,
     MatInputModule,
     MatCheckboxModule,
-    MatProgressSpinnerModule,
-    DecisionModalComponent
+    MatProgressSpinnerModule
   ],
   template: `
     <mat-toolbar class="navbar">
@@ -68,10 +66,10 @@ import { DecisionModalComponent, DecisionModalResult } from '../decision-modal/d
             Decisions
           </a>
           @if (!authService.isMasterAccount) {
-            <button mat-button (click)="openCreateModal()">
+            <a mat-button [routerLink]="newDecisionLink" data-testid="nav-new-decision">
               <mat-icon>add</mat-icon>
               New
-            </button>
+            </a>
           }
         </nav>
 
@@ -594,34 +592,6 @@ export class NavbarComponent {
 
   get newDecisionLink(): string {
     return `/${this.userDomain}/decision/new`;
-  }
-
-  openCreateModal(): void {
-    const dialogRef = this.dialog.open(DecisionModalComponent, {
-      width: '1200px',
-      maxWidth: '90vw',
-      height: '85vh',
-      maxHeight: '90vh',
-      panelClass: 'decision-modal-panel',
-      data: {
-        mode: 'create',
-        tenant: this.userDomain
-      }
-    });
-
-    dialogRef.afterClosed().subscribe((result: DecisionModalResult) => {
-      if (result?.action === 'saved') {
-        const targetUrl = `/${this.userDomain}`;
-        // Check if we're already on the decisions list page
-        if (this.router.url === targetUrl || this.router.url.startsWith(targetUrl + '?')) {
-          // Notify decision-list component to refresh via service
-          this.decisionService.notifyRefreshNeeded();
-        } else {
-          // Navigate to decisions list
-          this.router.navigate([targetUrl]);
-        }
-      }
-    });
   }
 
   get profileLink(): string {

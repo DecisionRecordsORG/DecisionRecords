@@ -5,25 +5,61 @@
 html, body { height: 100%; }
 body { margin: 0; font-family: Roboto, "Helvetica Neue", sans-serif; }
 
-/* Decision Modal Panel - Glass Effect */
-.decision-modal-panel {
-  .mat-mdc-dialog-container {
-    background: rgba(255, 255, 255, 0.98) !important;
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border-radius: 16px !important;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-    overflow: hidden;
-  }
-
-  .mat-mdc-dialog-surface {
-    background: transparent !important;
-    border-radius: 16px !important;
-  }
-}
-
-/* Backdrop overlay for decision modal */
+/* Backdrop overlay for dialogs */
 .cdk-overlay-backdrop.cdk-overlay-dark-backdrop {
   background: rgba(0, 0, 0, 0.5);
+}
+
+/*
+ * Decision text rendered from the stored formatting (decision-text.ts). It is bound with
+ * [innerHTML], so component styles do not reach it: the rules live here. Each place that
+ * shows it sets the size and line height on the .decision-text element itself.
+ */
+.decision-text {
+  overflow-wrap: anywhere;
+  min-width: 0;
+
+  p { margin: 0 0 0.85em; }
+  ul, ol { margin: 0 0 0.85em; padding-left: 1.5em; }
+  li { margin: 0.2em 0; }
+  li > ul, li > ol { margin: 0.2em 0 0; }
+  > :last-child { margin-bottom: 0; }
+  a { color: #1a56db; text-decoration: underline; text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid #3f51b5; outline-offset: 2px; border-radius: 2px; }
+  code {
+    font-family: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+    font-size: 0.9em;
+    background: #f1f3f5;
+    border-radius: 4px;
+    padding: 0.1em 0.35em;
+    overflow-wrap: anywhere;
+  }
+  pre {
+    margin: 0 0 0.85em;
+    padding: 12px 14px;
+    background: #f6f8fa;
+    border: 1px solid #e3e6ea;
+    border-radius: 6px;
+    overflow-x: auto;
+    max-width: 100%;
+    white-space: pre;
+    overflow-wrap: normal;
+    font-family: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+    font-size: 0.875em;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+}
+
+/* Words for screen readers only, inside rendered decision text ("(opens in a new tab)") */
+.decision-text .visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

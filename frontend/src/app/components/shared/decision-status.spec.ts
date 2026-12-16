@@ -1,10 +1,13 @@
-import { DecisionHistory } from '../../models/decision.model';
+import { DecisionHistory, GovernanceSettings, StatusRules } from '../../models/decision.model';
 import { DECISION_FORM_COPY } from './decision-form-copy';
 import {
   changedFieldsText,
+  historyChannelName,
   historyChannelText,
+  historyHeadline,
   historyNote,
-  historySummary
+  historySummary,
+  undoSupersedeWhoText
 } from './decision-status';
 
 function entry(fields: Partial<DecisionHistory>): DecisionHistory {
@@ -38,9 +41,9 @@ describe('decision status helpers', () => {
         event_type: 'superseded', previous_status: 'accepted', new_status: 'superseded',
         related_decision: { id: 57, display_id: 'FZV-057' }
       }));
-      expect(superseded.label).toBe('Superseded by');
+      expect(superseded.label).toBe('Replaced by');
       expect(superseded.related).toEqual({ id: 57, display_id: 'FZV-057' });
-      expect(historySummary(entry({ event_type: 'supersede_undone' })).label).toBe('Supersede undone');
+      expect(historySummary(entry({ event_type: 'supersede_undone' })).label).toBe('Replacement undone');
     });
 
     it('names creation, deletion and restoring', () => {
@@ -48,6 +51,36 @@ describe('decision status helpers', () => {
         .toEqual({ label: 'Created', to: 'proposed' });
       expect(historySummary(entry({ event_type: 'deleted' })).label).toBe('Deleted');
       expect(historySummary(entry({ event_type: 'restored' })).label).toBe('Restored');
+    });
+  });
+
+  describe('historyHeadline', () => {
+    it('says what happened in a few words', () => {
+      expect(historyHeadline(entry({ event_type: 'created', new_status: 'accepted' }))).toEqual({ text: 'Recorded as Accepted' });
+      expect(historyHeadline(entry({ event_type: 'status_changed', previous_status: 'proposed', new_status: 'accepted' })))
+        .toEqual({ text: '', from: 'proposed', to: 'accepted' });
+      expect(historyHeadline(entry({ event_type: 'edited', changed_fields: ['context'] }))).toEqual({ text: 'Edited' });
+      expect(historyHeadline(entry({ event_type: 'superseded', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Replaced by CVN-004');
+      expect(historyHeadline(entry({ event_type: 'superseded', related_decision: { id: 4, display_id: null } })).text)
+        .toBe('Replaced by a deleted decision');
+      expect(historyHeadline(entry({ event_type: 'supersede_undone', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Replacement by CVN-004 undone');
+      expect(historyHeadline(entry({ event_type: 'relationship_changed', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Links changed: CVN-004');
+      expect(historyHeadline(entry({ event_type: 'deleted' })).text).toBe('Deleted');
+      expect(historyHeadline(entry({ event_type: 'restored' })).text).toBe('Restored');
+    });
+  });
+
+  describe('historyChannelName', () => {
+    it('names each channel, and nothing for an entry that does not say', () => {
+      expect(historyChannelName(entry({ channel: 'web' }))).toBe('Web app');
+      expect(historyChannelName(entry({ channel: 'slack' }))).toBe('Slack');
+      expect(historyChannelName(entry({ channel: 'teams' }))).toBe('Microsoft Teams');
+      expect(historyChannelName(entry({ channel: 'mcp', client: { kind: 'oauth', id: 3, name: 'Claude' } }))).toBe('AI client (Claude)');
+      expect(historyChannelName(entry({ channel: 'system' }))).toBe('Automatic');
+      expect(historyChannelName(entry({ channel: null }))).toBe('');
     });
   });
 
@@ -94,6 +127,35 @@ describe('decision status helpers', () => {
     it('is empty for no fields', () => {
       expect(changedFieldsText(null)).toBe('');
       expect(changedFieldsText([])).toBe('');
+    });
+  });
+  describe('undoSupersedeWhoText', () => {
+    function rules(authority: GovernanceSettings['status_change_authority'], superseded = true): StatusRules {
+      return {
+        status: 'superseded', can_change_status: false, allowed_statuses: [], cannot_change_status_reason: null,
+        note_required: false, note_max_length: 500, text_locked: false, text_locked_reason: null,
+        superseded_by: superseded ? [{ id: 57, display_id: 'FZV-057', title: 'Newer', relationship_id: 9 }] : [],
+        superseded_without_link: false, can_undo_supersede: false,
+        settings: { status_change_authority: authority, status_change_note_required: false, accepted_text_policy: 'editable' }
+      };
+    }
+
+    it('names admins and stewards, and the decision to remove the link from', () => {
+      expect(undoSupersedeWhoText(rules('stewards')))
+        .toBe('Only an admin or a steward can undo this by removing the link from FZV-057.');
+      expect(undoSupersedeWhoText(rules('members')))
+        .toBe('Only an admin or a steward can undo this by removing the link from FZV-057.');
+    });
+
+    it('names the owner too under owner and stewards', () => {
+      expect(undoSupersedeWhoText(rules('owner_and_stewards')))
+        .toBe("Only this decision's owner, an admin or a steward can undo this by removing the link from FZV-057.");
+    });
+
+    it('leaves out the link when no superseding decision is given', () => {
+      expect(undoSupersedeWhoText(rules('stewards', false))).toBe('Only an admin or a steward can undo this.');
+      expect(undoSupersedeWhoText(rules('owner_and_stewards', false)))
+        .toBe("Only this decision's owner, an admin or a steward can undo this.");
     });
   });
 });

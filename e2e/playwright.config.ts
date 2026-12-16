@@ -24,7 +24,8 @@ export default defineConfig({
   ],
 
   use: {
-    baseURL: 'http://localhost:4200',
+    // E2E_BASE_URL / E2E_API_URL: other ports for the frontend and backend (both default to the usual ones)
+    baseURL: process.env.E2E_BASE_URL || 'http://localhost:4200',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',

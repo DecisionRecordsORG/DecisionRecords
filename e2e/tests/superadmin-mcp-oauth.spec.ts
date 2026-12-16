@@ -12,7 +12,7 @@ import * as fs from 'fs';
  * Set OAUTH_SHOTS_DIR to a folder to keep screenshots of the page.
  */
 
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const SHOTS = process.env.OAUTH_SHOTS_DIR;
 
 let available = false;

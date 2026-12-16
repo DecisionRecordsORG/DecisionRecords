@@ -201,6 +201,36 @@ class TestCanSupersede:
         if not expected:
             assert response.status_code == 403
 
+    def test_a_decision_already_replaced_cannot_be_replaced_again(self, admin_client):
+        """The rules refuse what creating a second superseding decision is refused for."""
+        older = admin_client.post('/api/decisions', json={'title': 'Older', 'status': 'accepted'}).get_json()
+        newer = admin_client.post('/api/decisions', json={
+            'title': 'Newer', 'relationships': [{'relationship_type': 'supersedes',
+                                                 'target_decision_id': older['id']}]}).get_json()
+        rules = admin_client.get(f"/api/decisions/{older['id']}/status-rules").get_json()
+        assert rules['status'] == 'superseded'
+        assert rules['can_supersede'] is False
+        assert rules['cannot_supersede_reason'] == (
+            f"{older['display_id']} is already replaced by {newer['display_id']}. "
+            "Undo that replacement before another decision can replace it.")
+        response = admin_client.post('/api/decisions', json={
+            'title': 'Third', 'relationships': [{'relationship_type': 'supersedes',
+                                                 'target_decision_id': older['id']}]})
+        assert response.status_code == 400, response.get_json()
+
+        # Once the replacement is undone, another decision may replace it
+        admin_client.post(f"/api/decisions/{older['id']}/undo-supersede", json={})
+        rules = admin_client.get(f"/api/decisions/{older['id']}/status-rules").get_json()
+        assert rules['can_supersede'] is True
+        assert rules['cannot_supersede_reason'] is None
+
+    def test_refusal_for_authority_gives_the_reason(self, admin_client, user_client, test_tenant, admin_user):
+        created = admin_client.post('/api/decisions', json={'title': 'Older', 'owner_id': admin_user.id}).get_json()
+        _settings(test_tenant, status_change_authority='stewards')
+        rules = user_client.get(f"/api/decisions/{created['id']}/status-rules").get_json()
+        assert rules['can_supersede'] is False
+        assert 'only admins and stewards may' in rules['cannot_supersede_reason']
+
     def test_admin_may(self, admin_client, test_tenant):
         _settings(test_tenant, status_change_authority='stewards')
         created = admin_client.post('/api/decisions', json={'title': 'Admin older'}).get_json()

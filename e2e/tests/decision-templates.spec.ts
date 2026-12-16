@@ -38,8 +38,44 @@ function onboardingDialog(page: Page): Locator {
   return page.locator('mat-dialog-container', { hasText: 'Provisional Admin' });
 }
 
-function decisionModal(page: Page): Locator {
-  return page.locator('mat-dialog-container', { has: page.locator('input[formcontrolname="title"]') });
+/** The decision form (new or edit), once its fields are on the page. */
+function decisionForm(page: Page): Locator {
+  return page.locator('form.decision-form', { has: page.locator('[data-testid="title-input"]') });
+}
+
+/** Answer the usage statistics question if it is shown: it sits over the bottom of the page. */
+async function answerConsent(page: Page): Promise<void> {
+  const reject = page.locator('[data-testid="analytics-notice-reject"]');
+  if (await reject.isVisible().catch(() => false)) {
+    await reject.click();
+    await expect(reject).toBeHidden();
+  }
+}
+
+/** From the list, New decision opens the empty form. */
+async function openNewForm(page: Page): Promise<Locator> {
+  await page.locator('[data-testid="new-decision-button"]').click();
+  await page.waitForURL(/\/decision\/new$/, { timeout: 10000 });
+  const form = decisionForm(page);
+  await expect(form).toBeVisible({ timeout: 20000 });
+  await answerConsent(page);
+  return form;
+}
+
+/** From the list, a card opens the decision page. */
+async function openDecisionPage(page: Page, title: string): Promise<void> {
+  await page.locator('.decision-card', { hasText: title }).locator('[data-testid="decision-card-open"]').click();
+  await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+  await expect(page.locator('[data-testid="decision-title"]')).toHaveText(title, { timeout: 20000 });
+}
+
+/** The headings of the three sections on the decision page. */
+async function pageHeadings(page: Page): Promise<string[]> {
+  const headings: string[] = [];
+  for (const key of ['context', 'decision', 'consequences']) {
+    headings.push(((await page.locator(`[data-testid="section-${key}"] h2`).textContent()) || '').trim());
+  }
+  return headings;
 }
 
 async function tenantTemplate(page: Page) {
@@ -60,7 +96,7 @@ async function signInAndSkipOnboarding(page: Page, admin: { email: string; domai
 
 async function openTemplateTab(page: Page, domain: string): Promise<void> {
   await page.goto(`/${domain}/admin`);
-  await expect(page.locator('h1')).toContainText('Organization Settings');
+  await expect(page.locator('h1')).toContainText('Organization Settings', { timeout: 20000 });
   await page.locator('div.mat-mdc-tab', { hasText: 'Decision template' }).click();
   await expect(page.locator('[data-testid="decision-template-card"]')).toBeVisible();
   await expect(page.locator('[data-testid="decision-template-save"]')).toBeVisible();
@@ -79,11 +115,11 @@ async function chooseTemplate(page: Page, templateId: string): Promise<void> {
   expect((await saved).status()).toBe(200);
 }
 
-/** The labels of the three text sections of the open decision modal. */
-async function sectionLabels(modal: Locator): Promise<string[]> {
+/** The labels of the three text sections of the decision form. */
+async function sectionLabels(form: Locator): Promise<string[]> {
   const labels: string[] = [];
   for (const control of ['context', 'decision', 'consequences']) {
-    const field = modal.locator('mat-form-field', { has: modal.page().locator(`textarea[formcontrolname="${control}"]`) });
+    const field = form.locator('mat-form-field', { has: form.page().locator(`[data-testid="${control}-input"]`) });
     labels.push(((await field.locator('mat-label').first().textContent()) || '').trim());
   }
   return labels;
@@ -91,24 +127,25 @@ async function sectionLabels(modal: Locator): Promise<string[]> {
 
 async function openList(page: Page, domain: string): Promise<void> {
   await page.goto(`/${domain}`);
-  await expect(page.locator('[data-testid="decision-list-toolbar"]')).toBeVisible();
+  await expect(page.locator('[data-testid="decision-list-toolbar"]')).toBeVisible({ timeout: 20000 });
 }
 
+/** Create a decision from the list on the form, and come back to the list. */
 async function createDecision(page: Page, title: string, type?: string): Promise<void> {
-  await page.locator('button:has-text("New Decision"), button:has-text("Create Your First Decision")').first().click();
-  const modal = decisionModal(page);
-  await expect(modal).toBeVisible();
-  await modal.locator('input[formcontrolname="title"]').fill(title);
-  await modal.locator('textarea[formcontrolname="context"]').fill(`Context of ${title}`);
-  await modal.locator('textarea[formcontrolname="decision"]').fill(`Decision of ${title}`);
-  await modal.locator('textarea[formcontrolname="consequences"]').fill(`Consequences of ${title}`);
+  const form = await openNewForm(page);
+  await form.locator('[data-testid="title-input"]').fill(title);
+  await form.locator('[data-testid="context-input"]').fill(`Context of ${title}`);
+  await form.locator('[data-testid="decision-input"]').fill(`Decision of ${title}`);
+  await form.locator('[data-testid="consequences-input"]').fill(`Consequences of ${title}`);
   if (type) {
     await openSelect(page, 'decision-type-select');
     await page.locator('mat-option', { hasText: new RegExp(`^\\s*${type}\\s*$`) }).click();
   }
-  await modal.locator('button:has-text("Create Decision")').click();
-  await expect(modal).toBeHidden({ timeout: 10000 });
-  await expect(page.locator('.decision-card', { hasText: title })).toBeVisible();
+  await form.locator('[data-testid="save-decision-button"]').click();
+  await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+  await expect(page.locator('[data-testid="decision-title"]')).toHaveText(title, { timeout: 20000 });
+  await page.locator('[data-testid="back-to-decisions"]').click();
+  await expect(page.locator('.decision-card', { hasText: title })).toBeVisible({ timeout: 10000 });
 }
 
 /**
@@ -131,13 +168,11 @@ test.describe('Decision templates', () => {
     await signInAndSkipOnboarding(page, admin);
 
     // Nothing chosen: the General headings, exactly as before templates existed
-    await page.locator('button:has-text("New Decision"), button:has-text("Create Your First Decision")').first().click();
-    let modal = decisionModal(page);
-    await expect(modal).toBeVisible();
-    expect(await sectionLabels(modal)).toEqual(GENERAL_HEADINGS);
-    await expect(modal.locator('[data-testid="template-caution"]')).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
+    let form = await openNewForm(page);
+    expect(await sectionLabels(form)).toEqual(GENERAL_HEADINGS);
+    await expect(form.locator('[data-testid="template-caution"]')).toHaveCount(0);
+    await form.locator('[data-testid="cancel-edit-button"]').click();
+    await expect(page.locator('[data-testid="decision-list-toolbar"]')).toBeVisible({ timeout: 10000 });
     await createDecision(page, 'Adopt the travel policy');
 
     // Choose a template in organisation settings
@@ -162,38 +197,42 @@ test.describe('Decision templates', () => {
     expect(saved.template_id).toBe('governance');
     expect(saved.industry).toBe('Q');
 
-    // The existing decision shows the new headings over its unchanged text
+    // The existing decision shows the new headings over its unchanged text, on its page and on its form
     await openList(page, admin.domain);
-    await page.locator('.decision-card', { hasText: 'Adopt the travel policy' }).click();
-    modal = decisionModal(page);
-    await expect(modal).toBeVisible();
-    await expect(modal.locator('textarea[formcontrolname="context"]')).toHaveValue('Context of Adopt the travel policy');
-    expect(await sectionLabels(modal)).toEqual(GOVERNANCE_HEADINGS);
-    await expect(modal.locator('textarea[formcontrolname="decision"]')).toHaveValue('Decision of Adopt the travel policy');
-    await expect(modal.locator('textarea[formcontrolname="consequences"]')).toHaveValue('Consequences of Adopt the travel policy');
-    await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
+    await openDecisionPage(page, 'Adopt the travel policy');
+    await expect(page.locator('[data-testid="section-context"] h2')).toHaveText(GOVERNANCE_HEADINGS[0]);
+    expect(await pageHeadings(page)).toEqual(GOVERNANCE_HEADINGS);
+    await expect(page.locator('[data-testid="section-context"]')).toContainText('Context of Adopt the travel policy');
+    await expect(page.locator('[data-testid="section-decision"]')).toContainText('Decision of Adopt the travel policy');
+    await expect(page.locator('[data-testid="section-consequences"]')).toContainText('Consequences of Adopt the travel policy');
+    await page.locator('[data-testid="edit-decision-button"]').click();
+    form = decisionForm(page);
+    await expect(form.locator('[data-testid="context-input"]')).toHaveValue('Context of Adopt the travel policy', { timeout: 20000 });
+    await expect(form.locator('mat-form-field', { has: page.locator('[data-testid="context-input"]') }).locator('mat-label'))
+      .toHaveText(GOVERNANCE_HEADINGS[0]);
+    expect(await sectionLabels(form)).toEqual(GOVERNANCE_HEADINGS);
+    await expect(form.locator('[data-testid="decision-input"]')).toHaveValue('Decision of Adopt the travel policy');
+    await expect(form.locator('[data-testid="consequences-input"]')).toHaveValue('Consequences of Adopt the travel policy');
 
     // A new decision uses the template's headings, prompts and caution
-    await page.locator('button:has-text("New Decision")').first().click();
-    modal = decisionModal(page);
-    await expect(modal).toBeVisible();
-    expect(await sectionLabels(modal)).toEqual(GOVERNANCE_HEADINGS);
-    await expect(modal.locator('input[formcontrolname="title"]')).toHaveAttribute(
+    await openList(page, admin.domain);
+    form = await openNewForm(page);
+    // The template's headings arrive after the form is drawn
+    await expect(form.locator('mat-form-field', { has: page.locator('[data-testid="context-input"]') }).locator('mat-label'))
+      .toHaveText(GOVERNANCE_HEADINGS[0]);
+    expect(await sectionLabels(form)).toEqual(GOVERNANCE_HEADINGS);
+    await expect(form.locator('[data-testid="title-input"]')).toHaveAttribute(
       'placeholder', 'For example: Adopt the revised safeguarding policy from 1 September');
-    await expect(modal.locator('[data-testid="template-caution"]')).toContainText('Do not record decisions about identifiable');
-    await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
+    await expect(form.locator('[data-testid="template-caution"]')).toContainText('Do not record decisions about identifiable');
 
     // Switch back: the original headings return and the text is still the same
     await openTemplateTab(page, admin.domain);
     await chooseTemplate(page, 'general');
     await openList(page, admin.domain);
-    await page.locator('.decision-card', { hasText: 'Adopt the travel policy' }).click();
-    modal = decisionModal(page);
-    await expect(modal).toBeVisible();
-    await expect(modal.locator('textarea[formcontrolname="context"]')).toHaveValue('Context of Adopt the travel policy');
-    expect(await sectionLabels(modal)).toEqual(GENERAL_HEADINGS);
+    await openDecisionPage(page, 'Adopt the travel policy');
+    await expect(page.locator('[data-testid="section-context"] h2')).toHaveText(GENERAL_HEADINGS[0]);
+    expect(await pageHeadings(page)).toEqual(GENERAL_HEADINGS);
+    await expect(page.locator('[data-testid="section-context"]')).toContainText('Context of Adopt the travel policy');
   });
 
   test('decision-type: a decision gets a type from the template and keeps it when the template changes', async ({ page, request }) => {
@@ -210,22 +249,24 @@ test.describe('Decision templates', () => {
     // The stored type is kept and shown as it is, although Governance does not list it
     await openList(page, admin.domain);
     await expect(card.locator('[data-testid="decision-card-type"]')).toHaveText('Spending');
-    await card.click();
-    const modal = decisionModal(page);
-    await expect(modal).toBeVisible();
-    await expect(modal.locator('[data-testid="decision-type-value"]')).toHaveText('Spending');
+    await openDecisionPage(page, 'Raise the travel budget');
+    await expect(page.locator('[data-testid="decision-type-value"]')).toHaveText('Spending');
 
     // Editing offers the new template's types and still the one the decision has
-    await modal.locator('button[mattooltip="Edit Decision"]').click();
+    await page.locator('[data-testid="edit-decision-button"]').click();
+    await expect(decisionForm(page)).toBeVisible({ timeout: 20000 });
+    await answerConsent(page);
     await openSelect(page, 'decision-type-select');
     await expect(page.locator('mat-option', { hasText: /^\s*Spending\s*$/ })).toBeVisible();
     await expect(page.locator('mat-option', { hasText: /^\s*Policy\s*$/ })).toHaveCount(0);
     await page.locator('mat-option', { hasText: /^\s*Appointment\s*$/ }).click();
     const updated = page.waitForResponse(response =>
       /\/api\/decisions\/\d+$/.test(response.url()) && response.request().method() === 'PUT');
-    await modal.locator('button:has-text("Save Changes"), button:has-text("Update Decision"), button:has-text("Save")').first().click();
+    await page.locator('[data-testid="save-decision-button"]').click();
     expect((await updated).status()).toBe(200);
-    await expect(modal).toBeHidden({ timeout: 10000 });
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+    await expect(page.locator('[data-testid="decision-type-value"]')).toHaveText('Appointment');
+    await page.locator('[data-testid="back-to-decisions"]').click();
     await expect(card.locator('[data-testid="decision-card-type"]')).toHaveText('Appointment');
   });
 

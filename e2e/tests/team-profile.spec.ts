@@ -2,7 +2,7 @@ import { test, expect, APIRequestContext, Page } from '@playwright/test';
 import { fillFormUntilReady, loginAsSuperAdmin, loginAsUser } from '../fixtures/auth';
 
 // E2E tests use port 5002 to avoid conflicts with development backend on 5001
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const PASSWORD = 'TestPass123';
 
 /**
@@ -109,11 +109,11 @@ test.describe('Team profile', () => {
     await expect(page.locator('[data-testid="team-profile-answered"]')).toContainText('Last answered by Profile Admin');
   });
 
-  test('onboarding-not-over-decision: the dialog waits while a decision is being written and keeps out of the way', async ({ page, request }) => {
+  test('onboarding-not-over-decision: the dialog keeps out of the way while a decision is being written and comes back on the list', async ({ page, request }) => {
     const admin = await createAdmin(request, 'typing');
 
     // The dialog normally opens half a second after the list loads. Once the
-    // sign-in form is filled in, stretch that delay so the decision dialog is
+    // sign-in form is filled in, stretch that delay so the decision form is
     // reliably open first.
     await page.addInitScript(() => {
       const originalSetTimeout = window.setTimeout;
@@ -131,32 +131,38 @@ test.describe('Team profile', () => {
     await page.locator('[data-testid="login-button"]').click();
 
     // Start a decision straight away, before the onboarding dialog is due
-    const newDecision = page.locator('button:has-text("New Decision"), button:has-text("Create Your First Decision")').first();
+    const newDecision = page.locator('[data-testid="new-decision-button"]');
     await newDecision.click({ timeout: 20000 });
+    await page.waitForURL(`**/${admin.domain}/decision/new`, { timeout: 10000 });
 
-    const decisionDialog = page.locator('mat-dialog-container', { hasText: 'New Decision' });
-    await expect(decisionDialog).toBeVisible();
-    const title = decisionDialog.locator('input[formcontrolname="title"]');
+    const title = page.locator('[data-testid="title-input"]');
     await title.click();
     await page.keyboard.type('Adopt a four day ');
 
-    // Well past the (stretched) delay: the onboarding dialog must not have opened
+    // Well past the (stretched) delay: the onboarding dialog must not have opened over the form
     await page.waitForTimeout(4000);
     await expect(onboardingDialog(page)).toHaveCount(0);
-    await expect(page.locator('mat-dialog-container')).toHaveCount(1);
+    await expect(page.locator('mat-dialog-container')).toHaveCount(0);
 
     // Typing carries on in the same field: focus was never taken away
     await page.keyboard.type('week');
     await expect(title).toHaveValue('Adopt a four day week');
     await expect(title).toBeFocused();
 
-    await decisionDialog.locator('textarea[formcontrolname="context"]').fill('The team asked for it.');
-    await decisionDialog.locator('textarea[formcontrolname="decision"]').fill('We will trial it for a quarter.');
-    await decisionDialog.locator('textarea[formcontrolname="consequences"]').fill('Support cover needs a rota.');
-    await decisionDialog.locator('button:has-text("Create Decision")').click();
-    await expect(decisionDialog).toBeHidden({ timeout: 10000 });
+    await page.locator('[data-testid="context-input"]').fill('The team asked for it.');
+    await page.locator('[data-testid="decision-input"]').fill('We will trial it for a quarter.');
+    await page.locator('[data-testid="consequences-input"]').fill('Support cover needs a rota.');
+    const reject = page.locator('[data-testid="analytics-notice-reject"]');
+    if (await reject.isVisible().catch(() => false)) {
+      await reject.click();
+    }
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+    await expect(page.locator('[data-testid="decision-title"]')).toHaveText('Adopt a four day week', { timeout: 20000 });
+    await expect(onboardingDialog(page)).toHaveCount(0);
 
-    // Once the decision is saved the onboarding dialog appears
+    // Back on the list, the onboarding dialog appears
+    await page.locator('[data-testid="back-to-decisions"]').click();
     await expect(onboardingDialog(page)).toBeVisible({ timeout: 10000 });
     await expect(page.locator('.decision-card', { hasText: 'Adopt a four day week' })).toHaveCount(1);
   });

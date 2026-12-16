@@ -21,7 +21,6 @@ import { DecisionService } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { SpaceService } from '../../services/space.service';
 import { Decision, User, Space } from '../../models/decision.model';
-import { DecisionModalComponent, DecisionModalResult } from '../decision-modal/decision-modal.component';
 import {
   TEAM_FOCUS_MAX_LENGTH,
   TEAM_FOCUS_PLACEHOLDER,
@@ -36,6 +35,8 @@ import {
   IndustrySection,
   TenantDecisionTemplate
 } from '../../services/decision-template.service';
+import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecisionPlainTextPipe, decisionTextPlain } from '../shared/decision-text';
 
 /** Space filter value for "decisions in no space". */
 export const NO_SPACE_FILTER = 'none';
@@ -60,17 +61,19 @@ export const NO_SPACE_FILTER = 'none';
     MatFormFieldModule,
     MatSelectModule,
     MatDialogModule,
-    DecisionModalComponent
+    DecodeEntitiesPipe,
+    DecisionPlainTextPipe
   ],
   template: `
     <div class="decision-list-container">
       <div class="header">
         <h1 class="list-title" data-testid="decision-list-title">{{ organisationName }}</h1>
         @if (!authService.isMasterAccount && userDomain) {
-          <button mat-flat-button color="primary" class="new-decision-btn" (click)="openCreateModal()">
+          <a mat-flat-button color="primary" class="new-decision-btn" data-testid="new-decision-button"
+             [routerLink]="['/', userDomain, 'decision', 'new']">
             <mat-icon>add</mat-icon>
-            New Decision
-          </button>
+            New decision
+          </a>
         }
       </div>
 
@@ -259,10 +262,10 @@ export const NO_SPACE_FILTER = 'none';
             <h2>{{ hasActiveFilters() ? 'No matching decisions' : 'No decisions yet' }}</h2>
             <p>{{ hasActiveFilters() ? emptyFilteredMessage : 'Create your first decision record to start documenting choices that matter' }}</p>
             @if (!hasActiveFilters() && !authService.isMasterAccount && userDomain) {
-              <button mat-flat-button color="primary" class="create-btn" (click)="openCreateModal()">
+              <a mat-flat-button color="primary" class="create-btn" [routerLink]="['/', userDomain, 'decision', 'new']">
                 <mat-icon>add</mat-icon>
-                Create Your First Decision
-              </button>
+                Create your first decision
+              </a>
             }
             @if (hasActiveFilters()) {
               <button mat-stroked-button color="primary" data-testid="empty-clear-filters" (click)="clearFilters()">
@@ -276,7 +279,7 @@ export const NO_SPACE_FILTER = 'none';
           @for (decision of filteredDecisions; track decision.id) {
             <!--
               One card per decision: what it is (id and type), the title, a short preview,
-              then one line of facts. The title is the button that opens the decision; it
+              then one line of facts. The title is the link to the decision page; it
               stretches over the whole card, so the card is one click target and one tab stop.
             -->
             <mat-card class="decision-card" appearance="outlined" [attr.data-status]="decision.status">
@@ -287,11 +290,11 @@ export const NO_SPACE_FILTER = 'none';
                 }
               </div>
               <h2 class="card-title">
-                <button type="button" class="card-open" data-testid="decision-card-open"
-                        (click)="openDecisionModal(decision)">{{ decision.title }}</button>
+                <a class="card-open" data-testid="decision-card-open"
+                   [routerLink]="['/', userDomain, 'decision', decision.id]">{{ decision.title | decodeEntities }}</a>
               </h2>
-              @if (decision.context) {
-                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | slice:0:400 }}</p>
+              @if (decision.context | decisionPlainText) {
+                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decisionPlainText | slice:0:400 }}</p>
               }
               @if (decision.infrastructure && decision.infrastructure.length > 0) {
                 <div class="infrastructure-tags">
@@ -1094,6 +1097,7 @@ export const NO_SPACE_FILTER = 'none';
       font: inherit;
       color: inherit;
       text-align: left;
+      text-decoration: none;
       cursor: pointer;
     }
 
@@ -1893,14 +1897,34 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * The words a decision is searched by (title, and the two texts without tags), lower case.
+   * Worked out once per decision and kept while its stored text is the same, so typing in the
+   * search box does not read every decision's text again on each key.
+   */
+  private searchTextOf(decision: Decision): string {
+    const cached = this.searchTextCache.get(decision);
+    if (cached && cached.title === decision.title && cached.context === decision.context && cached.decision === decision.decision) {
+      return cached.text;
+    }
+    const text = [
+      decodeEntities(decision.title),
+      decisionTextPlain(decision.context),
+      decisionTextPlain(decision.decision)
+    ].join('\n').toLowerCase();
+    this.searchTextCache.set(decision, { title: decision.title, context: decision.context, decision: decision.decision, text });
+    return text;
+  }
+
+  private readonly searchTextCache = new WeakMap<Decision, { title: string; context: string; decision: string; text: string }>();
+
   filterDecisions(): void {
     const currentUserId = this.authService.currentUser?.user?.id;
 
     this.filteredDecisions = this.decisions.filter(d => {
-      const matchesSearch = !this.searchTerm ||
-        d.title.toLowerCase().includes(this.searchTerm.toLowerCase()) ||
-        d.context.toLowerCase().includes(this.searchTerm.toLowerCase()) ||
-        d.decision.toLowerCase().includes(this.searchTerm.toLowerCase());
+      // Search the text as people read it ("R&D", not the stored "R&amp;D")
+      const term = this.searchTerm.toLowerCase();
+      const matchesSearch = !this.searchTerm || this.searchTextOf(d).includes(term);
 
       const matchesStatus = !this.statusFilter || d.status === this.statusFilter;
 
@@ -2043,47 +2067,5 @@ export class DecisionListComponent implements OnInit, OnDestroy {
   hasActiveFilters(): boolean {
     return !!this.searchTerm || !!this.statusFilter || this.spaceFilter !== null ||
       this.typeFilter !== null || this.showMyDecisionsOnly;
-  }
-
-  // Decision Modal Methods
-  openCreateModal(): void {
-    const dialogRef = this.dialog.open(DecisionModalComponent, {
-      width: '1200px',
-      maxWidth: '90vw',
-      height: '85vh',
-      maxHeight: '90vh',
-      panelClass: 'decision-modal-panel',
-      data: {
-        mode: 'create',
-        tenant: this.userDomain
-      }
-    });
-
-    dialogRef.afterClosed().subscribe((result: DecisionModalResult) => {
-      if (result?.action === 'saved') {
-        this.loadDecisions();
-      }
-    });
-  }
-
-  openDecisionModal(decision: Decision): void {
-    const dialogRef = this.dialog.open(DecisionModalComponent, {
-      width: '1200px',
-      maxWidth: '90vw',
-      height: '85vh',
-      maxHeight: '90vh',
-      panelClass: 'decision-modal-panel',
-      data: {
-        mode: 'view',
-        decisionId: decision.id,
-        tenant: this.userDomain
-      }
-    });
-
-    dialogRef.afterClosed().subscribe((result: DecisionModalResult) => {
-      if (result?.action === 'saved' || result?.action === 'deleted') {
-        this.loadDecisions();
-      }
-    });
   }
 }

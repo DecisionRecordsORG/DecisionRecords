@@ -2,15 +2,17 @@ import { test, expect, request, APIRequestContext, Page, Locator } from '@playwr
 import { loginAsUser, dismissOverlays, fillFormUntilReady } from '../fixtures/auth';
 
 /**
- * Decision integrity in the web app: Change status, the superseded line with
- * Undo, the lock line on agreed decisions, the Change History summaries, the
- * duplicate dialog, and the Governance settings that switch the rules on.
+ * Decision integrity in the web app: Change status on the decision page, the
+ * superseded line with Undo, the lock line on agreed decisions, the history
+ * summaries, the duplicate dialog, and the Governance settings that switch the
+ * rules on. The decision page (/:tenant/decision/:id) is a read view; its text,
+ * owner and spaces are edited on the form behind Edit (/:tenant/decision/:id/edit).
  *
  * Decisions and settings are prepared through the API as the test admin; every
  * test that changes the organisation's rules puts the defaults back afterwards.
  */
 
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const TENANT = 'test-org.com';
 const PASSWORD = 'TestPass123';
 const ADMIN = 'admin@test-org.com';
@@ -78,10 +80,19 @@ async function setRules(context: APIRequestContext, rules: Record<string, unknow
   expect(response.ok(), `governance: ${await response.text()}`).toBeTruthy();
 }
 
-/** Open the full decision page and wait until the app shows its status. */
+/** Open the decision page and wait until the app shows the decision. */
 async function openDecisionPage(page: Page, id: number): Promise<void> {
   await page.goto(`/${TENANT}/decision/${id}`, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('[data-testid="status-panel"]')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('[data-testid="decision-status"]')).toBeVisible();
+}
+
+/** From the decision page, Edit opens the form. */
+async function openEditForm(page: Page, id: number): Promise<void> {
+  await page.locator('[data-testid="edit-decision-button"]').click();
+  await page.waitForURL(`**/${TENANT}/decision/${id}/edit`, { timeout: 10000 });
+  await expect(page.locator('[data-testid="form-title"]')).toHaveText('Edit decision', { timeout: 20000 });
+  await answerConsent(page);
 }
 
 function historyEntries(page: Page): Locator {
@@ -106,20 +117,18 @@ async function words(locator: Locator): Promise<string> {
 /** Fill the title on the full-page form once the app runs (it is rendered on the server first), then create. */
 async function fillTitleAndCreate(page: Page, title: string): Promise<void> {
   // The usage statistics question sits over the bottom of the page until it is answered
-  const consent = page.locator('.cookie-consent-banner button:has-text("Reject")');
-  if (await consent.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await consent.click();
-  }
-  const createButton = page.locator('button:has-text("Create Decision")');
-  await fillFormUntilReady([[page.locator('input[formcontrolname="title"]'), title]], createButton);
+  await answerConsent(page);
+  const createButton = page.locator('[data-testid="save-decision-button"]');
+  await fillFormUntilReady([[page.locator('[data-testid="title-input"]'), title]], createButton);
   await createButton.click();
 }
 
 /** Answer the usage statistics question if it is shown: it sits over the bottom of the page. */
 async function answerConsent(page: Page): Promise<void> {
-  const consent = page.locator('.cookie-consent-banner button:has-text("Reject")');
-  if (await consent.isVisible({ timeout: 2000 }).catch(() => false)) {
+  const consent = page.locator('[data-testid="analytics-notice-reject"]');
+  if (await consent.isVisible().catch(() => false)) {
     await consent.click();
+    await expect(consent).toBeHidden();
   }
 }
 
@@ -152,8 +161,8 @@ test.describe('Decision integrity', () => {
     await openDecisionPage(page, created.id);
 
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Proposed');
-    // The status is no longer part of the edit form
-    await expect(page.locator('mat-select[formcontrolname="status"]')).toHaveCount(0);
+    // The decision page has no form fields: the status changes in its own dialog
+    await expect(page.locator('app-decision-view').locator('input, textarea, mat-select')).toHaveCount(0);
 
     const dialog = await openStatusDialog(page);
     await expect(dialog.locator('mat-radio-button')).toHaveCount(2);
@@ -169,9 +178,13 @@ test.describe('Decision integrity', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Accepted');
     const newest = historyEntries(page).first();
-    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
     await expect(newest.locator('[data-testid="history-who"]')).toContainText('Test User');
-    await expect(newest.locator('[data-testid="history-note"]')).toHaveText('“Agreed at the review on 28 November”');
+    // The note is marked, and shown when the entry is opened
+    await expect(newest.locator('[data-testid="history-note-hint"]')).toBeVisible();
+    await expect(newest.locator('[data-testid="history-note"]')).toHaveCount(0);
+    await newest.locator('[data-testid="history-toggle"]').click();
+    await expect(newest.locator('[data-testid="history-note"]')).toContainText('Agreed at the review on 28 November');
   });
 
   test('change-status-without-note: a status can be changed without a note by default', async ({ page }) => {
@@ -187,8 +200,8 @@ test.describe('Decision integrity', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Archived');
     const newest = historyEntries(page).first();
-    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Archived');
-    await expect(newest.locator('[data-testid="history-note"]')).toHaveCount(0);
+    expect(await words(newest.locator('[data-testid="history-summary"]'))).toBe('Proposed → to Archived');
+    await expect(newest.locator('[data-testid="history-note-hint"]')).toHaveCount(0);
   });
 
   test('refused-change-shows-message: a refusal by the server is shown in the dialog', async ({ page }) => {
@@ -221,23 +234,25 @@ test.describe('Decision integrity', () => {
 
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Superseded');
     const line = page.locator('[data-testid="superseded-line"]');
-    await expect(line).toContainText(`Superseded by ${newer.display_id}`);
+    await expect(line).toContainText(`Replaced by ${newer.display_id}`);
     await expect(line.locator('[data-testid="superseded-by-link"]')).toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
     // Behind a link, the status is changed by removing the link (Undo), not with Change status;
     // the Undo button says so, so the sentence is not repeated
-    await expect(page.locator('[data-testid="change-status-button"]')).toBeDisabled();
+    await expect(page.locator('[data-testid="change-status-button"]')).toHaveCount(0);
     await expect(line.locator('[data-testid="undo-supersede-button"]')).toBeVisible();
     await expect(page.locator('[data-testid="change-status-reason"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="status-panel"]')).not.toContainText('Remove that link');
+    await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('Remove that link');
     const supersededEntry = historyEntries(page).first();
     expect(await words(supersededEntry.locator('[data-testid="history-summary"]')))
-      .toBe(`Superseded by ${newer.display_id} Accepted → Superseded`);
+      .toBe(`Replaced by ${newer.display_id}`);
+    await supersededEntry.locator('[data-testid="history-toggle"]').click();
     await expect(supersededEntry.locator('[data-testid="history-related-link"]'))
       .toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
 
     await line.locator('[data-testid="undo-supersede-button"]').click();
     const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
-    await expect(dialog).toContainText(`superseded by ${newer.display_id}`);
+    await expect(dialog).toContainText(`replaced by ${newer.display_id}`);
+    await expect(dialog.locator('h2')).toHaveText('Undo the replacement');
     await dialog.locator('[data-testid="status-note"]').fill('Linked by mistake');
     await dialog.locator('[data-testid="status-dialog-submit"]').click();
 
@@ -246,8 +261,9 @@ test.describe('Decision integrity', () => {
     await expect(line).toHaveCount(0);
     const undone = historyEntries(page).first();
     expect(await words(undone.locator('[data-testid="history-summary"]')))
-      .toBe(`Supersede undone ${newer.display_id} Superseded → Accepted`);
-    await expect(undone.locator('[data-testid="history-note"]')).toHaveText('“Linked by mistake”');
+      .toBe(`Replacement by ${newer.display_id} undone`);
+    await undone.locator('[data-testid="history-toggle"]').click();
+    await expect(undone.locator('[data-testid="history-note"]')).toContainText('Linked by mistake');
   });
 
   test('locked-text-line-with-reopen: an agreed decision is reopened from the lock line', async ({ page }) => {
@@ -259,8 +275,6 @@ test.describe('Decision integrity', () => {
     const notice = page.locator('[data-testid="text-lock-notice"]');
     await expect(notice).toContainText(`${created.display_id} is accepted and locked`);
     await expect(notice).toContainText('The owner, spaces, type and relationships can still be changed');
-    await expect(page.locator('input[formcontrolname="title"]')).not.toBeEditable();
-    await expect(page.locator('textarea[formcontrolname="context"]')).not.toBeEditable();
 
     await notice.locator('[data-testid="lock-reopen-button"]').click();
     const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
@@ -272,7 +286,10 @@ test.describe('Decision integrity', () => {
     await expect(dialog).toBeHidden({ timeout: 10000 });
     await expect(notice).toHaveCount(0);
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Proposed');
-    await expect(page.locator('input[formcontrolname="title"]')).toBeEditable();
+    // Reopened, the text can be edited again
+    await openEditForm(page, created.id);
+    await expect(page.locator('[data-testid="title-input"]')).toBeEditable();
+    await expect(page.locator('[data-testid="locked-text"]')).toHaveCount(0);
   });
 
   test('locked-supersede-starts-new-decision: Supersede opens the form with the link filled in', async ({ page }) => {
@@ -290,7 +307,7 @@ test.describe('Decision integrity', () => {
     await page.waitForURL(/\/decision\/\d+$/, { timeout: 15000 });
 
     await openDecisionPage(page, created.id);
-    await expect(page.locator('[data-testid="superseded-line"]')).toContainText('Superseded by');
+    await expect(page.locator('[data-testid="superseded-line"]')).toContainText('Replaced by');
   });
 
   test('history-card-summaries: creation, edit and status change read without expanding', async ({ page }) => {
@@ -307,16 +324,20 @@ test.describe('Decision integrity', () => {
 
     const entries = historyEntries(page);
     await expect(entries).toHaveCount(3);
-    expect(await words(entries.nth(0).locator('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
-    await expect(entries.nth(0).locator('[data-testid="history-note"]')).toHaveText('“Ratified at the architecture review”');
+    expect(await words(entries.nth(0).locator('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
+    await expect(entries.nth(0).locator('[data-testid="history-note-hint"]')).toBeVisible();
     await expect(entries.nth(0).locator('[data-testid="history-who"]')).toContainText('Test Admin');
-    expect(await words(entries.nth(1).locator('[data-testid="history-summary"]'))).toBe('Edited Context, Consequences');
-    expect(await words(entries.nth(2).locator('[data-testid="history-summary"]'))).toBe('Created Proposed');
+    expect(await words(entries.nth(1).locator('[data-testid="history-summary"]'))).toBe('Edited');
+    expect(await words(entries.nth(2).locator('[data-testid="history-summary"]'))).toBe('Recorded as Proposed');
     // Made in the web app: no channel is named
     await expect(entries.nth(2).locator('[data-testid="history-who"]')).not.toContainText('via');
 
-    // Expanding still shows the snapshot
-    await entries.nth(1).click();
+    // Opening an entry shows the note, the fields edited, the channel and the snapshot
+    await entries.nth(0).locator('[data-testid="history-toggle"]').click();
+    await expect(entries.nth(0).locator('[data-testid="history-note"]')).toContainText('Ratified at the architecture review');
+    await entries.nth(1).locator('[data-testid="history-toggle"]').click();
+    await expect(entries.nth(1).locator('[data-testid="history-fields"]')).toHaveText('Context, Consequences');
+    await expect(entries.nth(1).locator('[data-testid="history-toggle"]')).toHaveAttribute('aria-expanded', 'true');
     await expect(entries.nth(1).locator('.history-snapshot')).toContainText('Context written when the decision was proposed.');
   });
 
@@ -348,7 +369,8 @@ test.describe('Decision integrity', () => {
     await dialog.locator('[data-testid="duplicate-open-it"]').click();
 
     await page.waitForURL(`**/${TENANT}/decision/${existing.id}`, { timeout: 10000 });
-    await expect(page.locator('h1')).toContainText(existing.display_id);
+    await expect(page.locator('[data-testid="decision-id"]')).toHaveText(existing.display_id, { timeout: 20000 });
+    await expect(page.locator('[data-testid="decision-title"]')).toHaveText(title);
   });
 
   test('duplicate-dialog-create-anyway: Create anyway records a second decision', async ({ page }) => {
@@ -366,11 +388,11 @@ test.describe('Decision integrity', () => {
     await page.waitForURL(/\/decision\/\d+$/, { timeout: 15000 });
     const createdId = Number(new URL(page.url()).pathname.split('/').pop());
     expect(createdId).not.toBe(existing.id);
-    await expect(page.locator('input[formcontrolname="title"]')).toHaveValue(title, { timeout: 20000 });
+    await expect(page.locator('[data-testid="decision-title"]')).toHaveText(title, { timeout: 20000 });
   });
 
-  test('modal-change-status: the status can be changed from the decision modal and the list follows', async ({ page }) => {
-    const title = 'Integrity modal status ' + Date.now();
+  test('page-change-status: the status is changed on the decision page opened from the list, and the list follows', async ({ page }) => {
+    const title = 'Integrity page status ' + Date.now();
     await createDecision(admin, title);
     await loginAsUser(page, MEMBER, PASSWORD);
     await page.waitForLoadState('networkidle');
@@ -378,20 +400,17 @@ test.describe('Decision integrity', () => {
 
     const card = page.locator(`.decision-card:has-text("${title}")`);
     await expect(card).toBeVisible({ timeout: 20000 });
-    await card.click();
-    const modal = page.locator('mat-dialog-container').first();
-    await expect(modal.locator('[data-testid="decision-status"]')).toContainText('Proposed', { timeout: 10000 });
-    await expect(modal.locator('mat-select[formcontrolname="status"]')).toHaveCount(0);
+    await card.locator('[data-testid="decision-card-open"]').click();
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+    await expect(page.locator('[data-testid="decision-status"]')).toContainText('Proposed', { timeout: 20000 });
 
-    await modal.locator('[data-testid="change-status-button"]').click();
-    const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
+    const dialog = await openStatusDialog(page);
     await dialog.locator('[data-testid="status-option-accepted"]').click();
     await dialog.locator('[data-testid="status-dialog-submit"]').click();
     await expect(dialog).toBeHidden({ timeout: 10000 });
-    await expect(modal.locator('[data-testid="decision-status"]')).toContainText('Accepted');
+    await expect(page.locator('[data-testid="decision-status"]')).toContainText('Accepted');
 
-    await modal.locator('button[mattooltip="Close"]').click();
-    await expect(page.locator('mat-dialog-container')).toHaveCount(0, { timeout: 5000 });
+    await page.locator('[data-testid="back-to-decisions"]').click();
     await expect(card.locator('.status-chip')).toContainText('Accepted', { timeout: 10000 });
   });
 });
@@ -461,11 +480,9 @@ test.describe('Governance settings', () => {
 
     await loginAsUser(page, MEMBER, PASSWORD);
     await openDecisionPage(page, created.id);
-    const button = page.locator('[data-testid="change-status-button"]');
-    await expect(button).toBeDisabled();
-    const reason = page.locator('[data-testid="change-status-reason"]');
-    await expect(reason).toContainText('only admins and stewards may');
-    await expect(button).toHaveAttribute('aria-describedby', (await reason.getAttribute('id')) || 'missing');
+    // No Change status for this member; the page says why instead
+    await expect(page.locator('[data-testid="change-status-button"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="change-status-reason"]')).toContainText('only admins and stewards may');
   });
 
   test('governance-note-required-takes-effect: the dialog demands a note', async ({ page }) => {
@@ -496,9 +513,12 @@ test.describe('Governance settings', () => {
 
     await openDecisionPage(page, created.id);
     await expect(page.locator('[data-testid="text-lock-notice"]')).toContainText('accepted and locked');
-    await expect(page.locator('input[formcontrolname="title"]')).not.toBeEditable();
     await expect(page.locator('[data-testid="lock-reopen-button"]')).toBeEnabled();
     await expect(page.locator('[data-testid="lock-supersede-button"]')).toBeEnabled();
+    // The edit form shows the text as text, not in boxes
+    await openEditForm(page, created.id);
+    await expect(page.locator('[data-testid="locked-text"]')).toContainText(created.title);
+    await expect(page.locator('[data-testid="title-input"]')).toHaveCount(0);
   });
   test('superseded-line-who-can-undo: a member who may not undo is told who can', async ({ page }) => {
     const older = await createDecision(admin, 'Integrity who can undo older ' + Date.now(), { status: 'accepted' });
@@ -509,11 +529,11 @@ test.describe('Governance settings', () => {
     await loginAsUser(page, MEMBER, PASSWORD);
     await openDecisionPage(page, older.id);
 
-    await expect(page.locator('[data-testid="superseded-line"]')).toContainText(`Superseded by ${newer.display_id}`);
+    await expect(page.locator('[data-testid="superseded-line"]')).toContainText(`Replaced by ${newer.display_id}`);
     await expect(page.locator('[data-testid="undo-supersede-button"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="undo-supersede-who"]'))
       .toHaveText(`Only an admin or a steward can undo this by removing the link from ${newer.display_id}.`);
-    await expect(page.locator('[data-testid="status-panel"]')).not.toContainText('Remove that link');
+    await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('Remove that link');
   });
 
   test('create-accepted-follows-the-server: under admins and stewards a member creates only proposed', async ({ page }) => {
@@ -545,41 +565,46 @@ test.describe('Governance settings', () => {
     await setRules(admin, { status_change_authority: 'stewards' });
     await loginAsUser(page, MEMBER, PASSWORD);
     await openDecisionPage(page, created.id);
+    await openEditForm(page, created.id);
 
     await expect(page.locator('[data-testid="owner-locked-reason"]'))
       .toContainText(`You cannot change the owner of ${created.display_id}: in this organisation only admins and stewards may.`);
     await expect(page.locator('[data-testid="owner-email-input"]')).toBeDisabled();
     await expect(page.locator('mat-select[data-testid="owner-select"]')).toHaveAttribute('aria-disabled', 'true');
     // The rest of the form still saves
-    await answerConsent(page);
-    await page.locator('textarea[formcontrolname="consequences"]').fill('Edited by a member without owner authority.');
-    await page.locator('button:has-text("Save Changes")').click();
-    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Decision updated successfully")').first()).toBeVisible({ timeout: 10000 });
+    await page.locator('[data-testid="consequences-input"]').fill('Edited by a member without owner authority.');
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Changes saved")').first()).toBeVisible({ timeout: 10000 });
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await expect(page.locator('[data-testid="section-consequences"]')).toContainText('Edited by a member without owner authority.');
   });
 
   test('owner-change-refused-keeps-edits: a refusal by the server keeps the other edits', async ({ page }) => {
     const created = await createDecision(admin, 'Integrity owner refused ' + Date.now());
     await loginAsUser(page, MEMBER, PASSWORD);
     await openDecisionPage(page, created.id);
-    await answerConsent(page);
+    await openEditForm(page, created.id);
     await expect(page.locator('[data-testid="owner-email-input"]')).toBeEnabled();
 
     const consequences = 'Kept after the refusal ' + Date.now();
-    await page.locator('textarea[formcontrolname="consequences"]').fill(consequences);
+    await page.locator('[data-testid="consequences-input"]').fill(consequences);
     await page.locator('[data-testid="owner-email-input"]').fill('someone@partner.example');
     // Meanwhile an admin allows only admins and stewards
     await setRules(admin, { status_change_authority: 'stewards' });
-    await page.locator('button:has-text("Save Changes")').click();
+    await page.locator('[data-testid="save-decision-button"]').click();
 
     await expect(page.locator('.mat-mdc-snack-bar-label').filter({ hasText: 'You cannot change the owner of' }).first())
       .toBeVisible({ timeout: 10000 });
-    await expect(page.locator('textarea[formcontrolname="consequences"]')).toHaveValue(consequences);
+    // Nothing was saved: the form stays, with the edit
+    expect(new URL(page.url()).pathname).toBe(`/${TENANT}/decision/${created.id}/edit`);
+    await expect(page.locator('[data-testid="consequences-input"]')).toHaveValue(consequences);
     await expect(page.locator('[data-testid="owner-email-input"]')).toHaveValue('');
     await expect(page.locator('[data-testid="owner-email-input"]')).toBeDisabled();
 
     // Saving again keeps the edit and leaves the owner as it was
-    await page.locator('button:has-text("Save Changes")').click();
-    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Decision updated successfully")').first()).toBeVisible({ timeout: 10000 });
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await expect(page.locator('.mat-mdc-snack-bar-label:has-text("Changes saved")').first()).toBeVisible({ timeout: 10000 });
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
     const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
     expect(stored.consequences).toBe(consequences);
     expect(stored.owner_email || null).toBeNull();
@@ -602,8 +627,10 @@ test.describe('Governance settings', () => {
     const id = Number(page.url().split('/').pop());
     const stored = await (await admin.get(`/api/decisions/${id}`)).json();
     expect(stored.owner_id || null).toBeNull();
-    // Nobody with authority owns it, so the member cannot accept it either
-    await expect(page.locator('[data-testid="change-status-button"]')).toBeDisabled({ timeout: 20000 });
+    // Nobody with authority owns it, so the member cannot accept it either: no Change status, and why
+    await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('[data-testid="change-status-reason"]')).toBeVisible();
+    await expect(page.locator('[data-testid="change-status-button"]')).toHaveCount(0);
 
     // A steward may name the owner
     await loginAsUser(page, STEWARD, PASSWORD);
@@ -633,57 +660,49 @@ test.describe('Governance settings', () => {
     await expect(notice.locator('[data-testid="text-lock-detail"]')).toHaveText('The spaces, type and relationships can still be changed.');
   });
 
-  test('unsaved-text-before-change-status: Cancel keeps it, Save saves it, then the status changes', async ({ page }) => {
+  test('edit-then-change-status: text saved on the form stays when the status then changes on the decision page', async ({ page }) => {
     await setRules(admin, { accepted_text_policy: 'locked' });
-    const created = await createDecision(admin, 'Integrity unsaved then accept ' + Date.now());
+    const created = await createDecision(admin, 'Integrity edit then accept ' + Date.now());
     await loginAsUser(page, ADMIN, PASSWORD);
     await openDecisionPage(page, created.id);
-    await answerConsent(page);
+    await openEditForm(page, created.id);
 
+    // The form has no Change status: the status changes on the decision page, where nothing is unsaved
+    await expect(page.locator('[data-testid="change-status-button"]')).toHaveCount(0);
     const typed = 'Typed before accepting ' + Date.now();
-    await page.locator('textarea[formcontrolname="context"]').fill(typed);
-    await page.locator('[data-testid="change-status-button"]').click();
+    await page.locator('[data-testid="context-input"]').fill(typed);
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await expect(page.locator('[data-testid="section-context"]')).toContainText(typed);
 
-    const question = page.locator('mat-dialog-container:has([data-testid="unsaved-changes-message"])');
-    await expect(question).toBeVisible({ timeout: 10000 });
-    await expect(question).toContainText('You have unsaved changes. Save them or discard them first.');
-    await question.locator('[data-testid="unsaved-changes-cancel"]').click();
-    await expect(question).toBeHidden();
-    await expect(page.locator('mat-dialog-container:has([data-testid="status-dialog"])')).toHaveCount(0);
-    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue(typed);
-
-    await page.locator('[data-testid="change-status-button"]').click();
-    await expect(question).toBeVisible({ timeout: 10000 });
-    await question.locator('[data-testid="unsaved-changes-save"]').click();
-    const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
-    await expect(dialog).toBeVisible({ timeout: 10000 });
+    const dialog = await openStatusDialog(page);
     await dialog.locator('[data-testid="status-option-accepted"]').click();
     await dialog.locator('[data-testid="status-dialog-submit"]').click();
     await expect(dialog).toBeHidden({ timeout: 10000 });
 
     await expect(page.locator('[data-testid="text-lock-notice"]')).toBeVisible();
-    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue(typed);
+    await expect(page.locator('[data-testid="section-context"]')).toContainText(typed);
     const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
     expect(stored.status).toBe('accepted');
     expect(stored.context).toBe(typed);
   });
 
-  test('unsaved-text-discarded-before-change-status: Discard puts the stored text back first', async ({ page }) => {
+  test('discarded-text-then-change-status: Discard changes keeps the stored text, then the status changes', async ({ page }) => {
     await setRules(admin, { accepted_text_policy: 'locked' });
-    const created = await createDecision(admin, 'Integrity unsaved then discard ' + Date.now());
+    const created = await createDecision(admin, 'Integrity discard then accept ' + Date.now());
     await loginAsUser(page, ADMIN, PASSWORD);
     await openDecisionPage(page, created.id);
-    await answerConsent(page);
+    await openEditForm(page, created.id);
 
-    await page.locator('textarea[formcontrolname="context"]').fill('Typed and thrown away');
-    await page.locator('[data-testid="change-status-button"]').click();
-    const question = page.locator('mat-dialog-container:has([data-testid="unsaved-changes-message"])');
+    await page.locator('[data-testid="context-input"]').fill('Typed and thrown away');
+    await page.locator('[data-testid="cancel-edit-button"]').click();
+    const question = page.locator('mat-dialog-container', { hasText: 'Leave without saving?' });
     await expect(question).toBeVisible({ timeout: 10000 });
-    await question.locator('[data-testid="unsaved-changes-discard"]').click();
+    await question.locator('button', { hasText: 'Discard changes' }).click();
 
-    const dialog = page.locator('mat-dialog-container:has([data-testid="status-dialog"])');
-    await expect(dialog).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('textarea[formcontrolname="context"]')).toHaveValue('Context written when the decision was proposed.');
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await expect(page.locator('[data-testid="section-context"]')).toContainText('Context written when the decision was proposed.');
+    const dialog = await openStatusDialog(page);
     await dialog.locator('[data-testid="status-option-accepted"]').click();
     await dialog.locator('[data-testid="status-dialog-submit"]').click();
     await expect(dialog).toBeHidden({ timeout: 10000 });

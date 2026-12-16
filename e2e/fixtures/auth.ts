@@ -1,7 +1,7 @@
 import { Page, APIRequestContext, Locator, expect } from '@playwright/test';
 
 // E2E tests use port 5002 to avoid conflicts with development backend on 5001
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 
 /**
  * Fill a form and wait until its submit button is enabled.
@@ -64,8 +64,11 @@ export async function loginAsUser(page: Page, email: string, password: string): 
 
   // Wait for redirect to tenant page (decisions or dashboard)
   // Use retry logic to handle rate limiting errors
+  // The login page itself is under /{domain}/ too: wait until the app has left it,
+  // or a test that navigates straight after this would do so before the session exists
+  const signedIn = (url: URL) => url.pathname.startsWith(`/${domain}`) && !url.pathname.endsWith('/login');
   try {
-    await page.waitForURL(`**/${domain}/**`, { timeout: 20000 });
+    await page.waitForURL(signedIn, { timeout: 20000 });
   } catch (error) {
     // Check if we got a rate limit error
     const errorMessage = await page.locator('.error-message, mat-error, .mat-error').textContent().catch(() => '');
@@ -73,7 +76,7 @@ export async function loginAsUser(page: Page, email: string, password: string): 
       // Wait longer and retry once
       await page.waitForTimeout(3000);
       await loginButton.click();
-      await page.waitForURL(`**/${domain}/**`, { timeout: 20000 });
+      await page.waitForURL(signedIn, { timeout: 20000 });
     } else {
       throw error;
     }

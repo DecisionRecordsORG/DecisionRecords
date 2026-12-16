@@ -320,11 +320,18 @@ export const routes: Routes = [
     canActivate: [authGuard, tenantGuard],
     canDeactivate: [unsavedChangesGuard]
   },
+  // Editing a decision: the form, returning to the decision page on Save or Cancel
   {
-    path: ':tenant/decision/:id',
+    path: ':tenant/decision/:id/edit',
     loadComponent: () => import('./components/decision-detail/decision-detail.component').then(m => m.DecisionDetailComponent),
     canActivate: [authGuard, tenantGuard],
     canDeactivate: [unsavedChangesGuard]
+  },
+  // The decision page: the decision as a document to read
+  {
+    path: ':tenant/decision/:id',
+    loadComponent: () => import('./components/decision-view/decision-view.component').then(m => m.DecisionViewComponent),
+    canActivate: [authGuard, tenantGuard]
   },
   // This must be LAST among tenant routes - it matches any single segment
   {
