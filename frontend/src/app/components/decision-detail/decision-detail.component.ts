@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule, FormsModule } from '@angular/forms';
 import { TextFieldModule } from '@angular/cdk/text-field';
-import { MatFormFieldModule } from '@angular/material/form-field';
+import { MAT_FORM_FIELD_DEFAULT_OPTIONS, MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
 import { MatButtonModule } from '@angular/material/button';
@@ -55,7 +55,10 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     MatDialogModule,
     MatTooltipModule,
     DecisionLockNoticeComponent
-  ],  template: `
+  ],
+  // Hints wrap onto as many lines as they need instead of running into the next field
+  providers: [{ provide: MAT_FORM_FIELD_DEFAULT_OPTIONS, useValue: { subscriptSizing: 'dynamic' } }],
+  template: `
     <div class="decision-form-page">
       <a class="back-link" [routerLink]="backLink" data-testid="form-back-link">
         <mat-icon aria-hidden="true">arrow_back</mat-icon>
@@ -129,8 +132,11 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
               <div class="form-row">
                 <mat-form-field appearance="outline" class="title-field" [hideRequiredMarker]="true">
                   <mat-label>{{ copy.title.label }}</mat-label>
-                  <input matInput formControlName="title" [readonly]="textLocked" [placeholder]="copy.title.placeholder"
-                         required aria-required="true" data-testid="title-input">
+                  <!-- A one-line textarea that grows, so a long title is never cut; Enter does not add a line -->
+                  <textarea matInput formControlName="title" [readonly]="textLocked" [placeholder]="copy.title.placeholder"
+                            cdkTextareaAutosize cdkAutosizeMinRows="1" rows="1" class="title-textarea"
+                            (keydown.enter)="$event.preventDefault()"
+                            required aria-required="true" data-testid="title-input"></textarea>
                   @if (!textLocked) {
                     <mat-hint>{{ copy.title.hint }}</mat-hint>
                   }
@@ -141,7 +147,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
 
                 @if (isNew) {
                   <!-- A new decision starts as proposed or accepted; later changes go through Change status -->
-                  <mat-form-field appearance="outline" class="status-field">
+                  <mat-form-field appearance="outline" class="status-field" [hideRequiredMarker]="true">
                     <mat-label>Status</mat-label>
                     <mat-select formControlName="status" data-testid="create-status-select">
                       <mat-option value="proposed" matTooltip="Under discussion, not yet agreed">
@@ -456,6 +462,8 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     mat-form-field { margin-bottom: 12px; }
 
     /* Auto-growing boxes: they grow with the text, so nothing is cut and no handle is needed */
+    .title-textarea { resize: none; overflow: hidden; line-height: 1.4; }
+
     .text-field textarea {
       resize: none;
       line-height: 1.55;
@@ -616,7 +624,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
       .decision-form-page { padding: 8px 16px 0; }
       .form-title { font-size: 24px; }
       .form-row { flex-direction: column; gap: 0; }
-      .status-field { width: 100%; }
+      .title-field, .status-field { width: 100%; }
       .form-actions { margin: 8px -16px 0; padding: 12px 16px; }
       .form-action { flex: 1 1 0; min-width: 0; }
     }

@@ -463,7 +463,11 @@ test.describe('Decision page', () => {
     await page.locator('[data-testid="more-actions-button"]').click();
     await expect(page.locator('[data-testid="delete-decision-button"]')).toBeVisible();
     await expect(page.locator('[data-testid="supersede-menu-item"]')).toHaveCount(0);
-    await page.keyboard.press('Escape');
+    // Close the menu and wait until it has gone: a key pressed while it is still opening can be lost
+    await expect(async () => {
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.mat-mdc-menu-panel')).toHaveCount(0, { timeout: 1000 });
+    }).toPass({ timeout: 10000 });
 
     await openEditForm(page, created.id);
     const lockedText = page.locator('[data-testid="locked-text"]');

@@ -772,8 +772,12 @@ describe('DecisionDetailComponent', () => {
 
       const autosized = fixture.debugElement.queryAll(By.directive(CdkTextareaAutosize));
       expect(autosized.map((el) => el.nativeElement.getAttribute('data-testid')))
-        .toEqual(['context-input', 'decision-input', 'consequences-input']);
-      for (const el of autosized) {
+        .toEqual(['title-input', 'context-input', 'decision-input', 'consequences-input']);
+      // The title starts at one line and grows, so a long title is never cut
+      const title = autosized[0].injector.get(CdkTextareaAutosize);
+      expect(title.minRows).toBe(1);
+      expect(title.maxRows).toBeFalsy();
+      for (const el of autosized.slice(1)) {
         const directive = el.injector.get(CdkTextareaAutosize);
         const key = el.nativeElement.getAttribute('data-testid');
         expect(directive.enabled).withContext(key).toBeTrue();
@@ -783,11 +787,21 @@ describe('DecisionDetailComponent', () => {
       }
     });
 
+    it('does not add a new line to the title when Enter is pressed', () => {
+      createPage('42');
+      fixture.detectChanges();
+
+      const title: HTMLTextAreaElement = fixture.nativeElement.querySelector('[data-testid="title-input"]');
+      const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      title.dispatchEvent(event);
+      expect(event.defaultPrevented).toBeTrue();
+    });
+
     it('shows no required asterisk on the title label', () => {
       createPage();
       fixture.detectChanges();
 
-      const titleField: HTMLElement = fixture.nativeElement.querySelector('input[formcontrolname="title"]').closest('mat-form-field');
+      const titleField: HTMLElement = fixture.nativeElement.querySelector('[formcontrolname="title"]').closest('mat-form-field');
       expect(titleField.querySelector('.mat-mdc-form-field-required-marker')).toBeNull();
       expect(titleField.querySelector('mat-label')!.textContent!.trim()).toBe('Title');
       expect(titleField.querySelector('label')!.textContent).not.toContain('*');
