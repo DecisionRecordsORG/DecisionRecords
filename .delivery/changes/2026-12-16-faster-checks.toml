@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-faster-checks"
+title = "Faster backend checks: test-cost password hashing and parallel test runs"
+summary = "The backend suites in CI, the Community release workflow, the Enterprise deploy pre-flight and the private Enterprise gate spent some 40% of their time hashing passwords at production cost and ran in one process. Tests now hash with scrypt at a lower work factor (test process only; the application is unchanged), and the workflows run the suite with pytest-xdist, one worker per CPU, each worker on its own in-memory SQLite or its own PostgreSQL database, followed by the few wall-clock tests on their own. The throwaway PostgreSQL service in CI skips disk flushes (fsync off). The same tests run under the same job names. The pinning note in requirements.txt names pytest-xdist as a test tool (comment only, no pin changes; because requirements.txt is shared core the contract declares it, so the next Enterprise deploy and Community release carry it, with no behaviour change). Otherwise test and workflow changes only: nothing in the shipped app changes."
+change_type = "ops"
+surfaces = ["shared_core", "ops_docs_only"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"

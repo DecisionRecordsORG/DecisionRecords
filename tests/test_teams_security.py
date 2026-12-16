@@ -647,14 +647,28 @@ class TestTeamsStateSecurityProperties:
 
             assert data1['csrf_token'] != data2['csrf_token']
 
-    def test_state_cannot_be_reused_after_expiry(self, app):
-        """State parameters expire and cannot be reused."""
+    def test_state_cannot_be_reused_after_expiry(self, app, monkeypatch):
+        """State parameters expire and cannot be reused.
+
+        The module's clock is stood in for, so the test does not wait and does
+        not depend on how fast the runner is.
+        """
         with app.app_context():
+            from ee.backend.teams import teams_security
             from ee.backend.teams.teams_security import _get_encryption_key, verify_teams_oidc_state
             from cryptography.fernet import Fernet
 
+            class Clock(datetime):
+                moment = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
+
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.moment
+
+            monkeypatch.setattr(teams_security, 'datetime', Clock)
+
             # Create a state that expires in 1 second
-            expires_at = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+            expires_at = (Clock.moment + timedelta(seconds=1)).isoformat()
             state_data = {
                 'type': 'teams_oidc',
                 'csrf_token': 'test-csrf',
@@ -670,8 +684,8 @@ class TestTeamsStateSecurityProperties:
             result = verify_teams_oidc_state(short_lived_state)
             assert result is not None
 
-            # Wait for expiry
-            time.sleep(1.5)
+            # 1.5 seconds later the state has expired
+            Clock.moment = Clock.moment + timedelta(seconds=1.5)
 
             # Should fail after expiry
             result = verify_teams_oidc_state(short_lived_state)

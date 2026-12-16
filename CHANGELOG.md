@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Faster backend checks
+
+- The backend test suites run in parallel with pytest-xdist in CI, in the Enterprise deploy pre-flight and in the private Enterprise gate: one worker per CPU, each on its own in-memory SQLite or, with `TEST_DATABASE_URL`, its own PostgreSQL database (`<name>_gw0`, ...). Tests marked `serial` (they time how long something takes) run afterwards on their own. The same tests run under the same job names
+- Tests hash passwords with scrypt at a lower work factor (N=2**10, test process only); the application still uses Werkzeug's default
+
 ### Emails: one designed layout, and clearer decision emails
 
 - Every email the app sends (decision notifications, the owner email, set-up, recovery and verification links, the welcome and sign-up emails, the administrator test email and the operator's copies of feedback, contact and sponsorship messages) uses one layout: a white card about 600 px wide with the "Decision Records" wordmark, the system font, a hidden preview line, a button for the main action, fine print below, and dark-mode colours where the client supports them. It is built from tables with inline styles and loads nothing from elsewhere. Every email keeps a plain-text part with the same facts
