@@ -91,7 +91,7 @@ Each template suggests relationship packs (see Organisation Settings > Decision 
 
 ## Where the template is not used yet
 
-Notification emails, Slack and Teams messages, the external AI REST API and exports still say Context, Decision and Consequences. See `docs/TODO.md`.
+Slack and Teams messages, the external AI REST API and the personal data export still say Context, Decision and Consequences. See `docs/TODO.md`. Notification emails use the organisation's headings (from 2026-12-15), as does the organisation export.
 
 The MCP server (Enterprise Edition) does use it. Its tool `get_decision_template` returns the organisation's headings, guidance and decision types; decisions it returns carry `decision_type` and `section_headings`; `create_decision` accepts a `decision_type` under the same rule as the web app; `list_decisions` and `search_decisions` can filter by it. The field names stay `context`, `decision` and `consequences`.
 
