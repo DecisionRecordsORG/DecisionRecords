@@ -488,7 +488,7 @@ test.describe('Teams tab: dialogs', () => {
     await expect(page.locator('.form-header')).toContainText('Record a decision for your team');
     await expect(page.locator('body')).not.toContainText(/architecture/i);
     await page.locator('input[formControlName="title"]').fill('Close the office between the holidays');
-    await page.locator('textarea[formControlName="context"]').fill('Hardly anyone is in, and heating the building costs a lot.');
+    await page.locator('[data-testid="teams-create-field-context"]').fill('Hardly anyone is in, and heating the building costs a lot.');
     await page.locator('button[type="submit"]').click();
 
     await expect.poll(async () => (await teamsCalls(page, 'dialog.url.submit')).length).toBe(1);
@@ -543,7 +543,7 @@ test.describe('Teams tab: dialogs', () => {
     await expect(page.locator('[data-testid="teams-create-label-context"]')).toHaveText('Matter and background');
     await expect(page.locator('[data-testid="teams-create-label-consequences"]'))
       .toHaveText('Alternatives, interests and implications');
-    await expect(page.locator('textarea[formControlName="decision"]'))
+    await expect(page.locator('[data-testid="teams-create-field-decision"]'))
       .toHaveAttribute('placeholder', 'What was resolved, and why?');
     await expect(page.locator('form')).not.toContainText('Consequences');
   });
@@ -609,7 +609,7 @@ test.describe('Teams tab: screenshots', () => {
       await page.goto('/teams/create');
       await expect(page.locator('input[formControlName="title"]')).toBeVisible();
       await page.locator('input[formControlName="title"]').fill('Close the office between the holidays');
-      await page.locator('textarea[formControlName="context"]').fill('Hardly anyone is in during that week, and heating the building costs a lot.');
+      await page.locator('[data-testid="teams-create-field-context"]').fill('Hardly anyone is in during that week, and heating the building costs a lot.');
       await page.locator('input[formControlName="title"]').blur();
       await shot(page, `teams-tab-create-${label}.png`);
     });

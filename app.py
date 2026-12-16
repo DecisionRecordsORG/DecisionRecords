@@ -13707,15 +13707,19 @@ def _validate_tab_auth():
     return user, tenant
 
 
-def _teams_tab_decision_json(decision, with_history=False):
-    """A decision for the tab, with the address of its page in the web app."""
+def _teams_tab_decision_json(decision, headings, with_history=False):
+    """A decision for the tab, with the address of its page in the web app.
+
+    `headings`: the headings of the tab token's organisation
+    (decision_templates.section_headings(tenant_id=...)), worked out once per request.
+    """
     from ee.backend.teams.teams_cards import decision_web_url
 
     data = decision.to_dict_with_history() if with_history else decision.to_dict()
     # /{tenant}/decision/{id} on the app host: what "Open in browser" opens
     data['web_url'] = decision_web_url(decision.domain, decision.id)
     # The headings the organisation's template shows above the three text fields
-    data['section_headings'] = decision_templates.section_headings(decision)
+    data['section_headings'] = dict(headings)
     return data
 
 
@@ -13750,7 +13754,8 @@ def teams_tab_decisions():
 
     decisions = query.order_by(ArchitectureDecision.id.desc()).all()
 
-    return jsonify([_teams_tab_decision_json(d) for d in decisions])
+    headings = decision_templates.section_headings(tenant_id=tenant.id)
+    return jsonify([_teams_tab_decision_json(d, headings) for d in decisions])
 
 
 @app.route('/api/teams/tab/decisions/<int:decision_id>', methods=['GET'])
@@ -13775,7 +13780,8 @@ def teams_tab_decision_detail(decision_id):
     if not decision:
         return jsonify({'error': 'Decision not found'}), 404
 
-    return jsonify(_teams_tab_decision_json(decision, with_history=True))
+    headings = decision_templates.section_headings(tenant_id=tenant.id)
+    return jsonify(_teams_tab_decision_json(decision, headings, with_history=True))
 
 
 @app.route('/api/teams/tab/spaces', methods=['GET'])
@@ -13878,7 +13884,8 @@ def teams_tab_create_decision():
     logger.info(f"Teams Tab: Created decision {decision.id} for tenant {tenant.domain}")
     notify_decision_event(db, decision, 'created', channel=decision_lifecycle.CHANNEL_TEAMS)
 
-    return jsonify({'decision': _teams_tab_decision_json(decision)}), 201
+    headings = decision_templates.section_headings(tenant_id=tenant.id)
+    return jsonify({'decision': _teams_tab_decision_json(decision, headings)}), 201
 
 
 # -----------------------------------------------------------------------------

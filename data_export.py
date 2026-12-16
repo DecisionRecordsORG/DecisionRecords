@@ -83,7 +83,7 @@ def _enum(value):
     return getattr(value, 'value', value)
 
 
-def _decision_entry(decision, user, with_content):
+def _decision_entry(decision, user, with_content, headings=None):
     entry = {
         'id': decision.id,
         'title': decision.title,
@@ -103,7 +103,7 @@ def _decision_entry(decision, user, with_content):
             'consequences': decision.consequences if visible else None,
             # The headings the organisation shows above the three text fields,
             # as in the organisation export; the field names do not change
-            'section_headings': decision_templates.section_headings(decision) if visible else None,
+            'section_headings': dict(headings) if visible and headings else None,
             'deleted_at': _iso(decision.deleted_at),
         })
     return entry
@@ -138,9 +138,13 @@ def build_personal_data_export(user):
 
     # ---- Sections the export has always had ----
 
+    # A decision's text is shown only when it belongs to the person's own
+    # organisation, so one organisation's headings serve the whole export
+    headings = decision_templates.section_headings(domain=user.sso_domain)
+
     for decision in ArchitectureDecision.query.filter_by(created_by_id=user.id).order_by(
             ArchitectureDecision.id).all():
-        export['decisions_authored'].append(_decision_entry(decision, user, with_content=True))
+        export['decisions_authored'].append(_decision_entry(decision, user, with_content=True, headings=headings))
 
     for membership in TenantMembership.query.filter_by(user_id=user.id).all():
         tenant = db.session.get(Tenant, membership.tenant_id)
@@ -257,7 +261,7 @@ def build_personal_data_export(user):
             ArchitectureDecision.domain == user.sso_domain,
         ))
     export['decisions_owned'] = [
-        _decision_entry(decision, user, with_content=True)
+        _decision_entry(decision, user, with_content=True, headings=headings)
         for decision in ArchitectureDecision.query.filter(owner_filter).order_by(ArchitectureDecision.id).all()
     ]
 

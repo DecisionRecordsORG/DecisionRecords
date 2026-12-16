@@ -68,6 +68,24 @@ def acme_decision(**changes):
     return decision
 
 
+def created_through_lifecycle(tenant, title='R&D | a < b', context='Cost & risk, a < b <!channel>',
+                              decision='Go & do', consequences='x > y', decision_type=None):
+    """A decision saved as every channel saves one: sanitised by decision_lifecycle."""
+    import decision_lifecycle
+    user = User.query.filter_by(sso_domain=tenant.domain).first()
+    outcome = decision_lifecycle.create_decision(
+        title=title, context=context, decision=decision, consequences=consequences,
+        domain=tenant.domain, tenant_id=tenant.id, actor=user, channel='web', decision_type=decision_type)
+    db.session.commit()
+    return outcome.decision
+
+
+def assert_escaped_once(text):
+    """Slack text that shows "&", "<" and ">" once, and no live mention."""
+    assert '&amp;amp;' not in text and '&amp;lt;' not in text and '&amp;gt;' not in text, text
+    assert '<!channel>' not in text, text
+
+
 def assert_template_headings(text):
     for label in CONTROLLED_HEADINGS:
         assert label in text, label
@@ -292,12 +310,29 @@ class TestSlack:
 class TestSlackFormatting:
 
     def test_decision_text_cannot_mention_a_channel(self, real_app, two_orgs):
-        decision = acme_decision(context='Tell <!channel> & <@U123>')
+        decision = created_through_lifecycle(
+            two_orgs[0], title='Mentions', context='Tell <!channel> and <@U123>, & &lt;!here&gt; typed out')
 
         (block, *_) = slack_format.section_blocks(decision)
+        text = block['text']['text']
 
-        assert '&lt;!channel&gt; &amp; &lt;@U123&gt;' in block['text']['text']
-        assert '<!channel>' not in block['text']['text']
+        # Sanitising at entry removed the mentions; what was typed as text stays text
+        assert '<!channel>' not in text and '<@U123>' not in text and '<!here>' not in text
+        assert '&amp; &lt;!here&gt; typed out' in text
+        assert '&amp;amp;' not in text and '&amp;lt;' not in text
+
+    def test_escaping_is_idempotent_and_cuts_no_entity(self):
+        assert slack_format.escape_mrkdwn('Cost &amp; risk, a &lt; b') == 'Cost &amp; risk, a &lt; b'
+        assert slack_format.escape_mrkdwn('Cost & risk, a < b') == 'Cost &amp; risk, a &lt; b'
+        assert slack_format.escape_mrkdwn(slack_format.escape_mrkdwn('x & y')) == 'x &amp; y'
+        assert slack_format.plain('R&amp;D') == 'R&D'
+        assert slack_format.link_label('A | B & C') == 'A ¦ B &amp; C'
+        # Stored text cut inside an entity: the cut is made on the characters
+        for limit in range(1, 12):
+            out = slack_format.preview('ab&amp;cd&lt;ef', limit)
+            assert '&amp;amp;' not in out
+            body = out[:-3] if out.endswith('...') else out
+            assert body.count('&') == body.count(';'), out
 
     def test_every_template_fits_the_modal_limits(self, real_app, two_orgs):
         tenant_a, _ = two_orgs
@@ -523,3 +558,152 @@ class TestMCPCreateDecisionDescription:
         for software_word in ('forces', 'architecture', 'technical'):
             assert software_word not in description.lower(), software_word
         assert set(decision_templates.SECTION_KEYS) <= set(properties)
+
+
+# ==================== Slack: stored text is escaped once ====================
+
+@ee_only
+class TestSlackEscapesStoredTextOnce:
+    """Text and titles are stored sanitised (& as &amp;); Slack must not escape them again."""
+
+    def test_decision_view_and_notification(self, slack):
+        service, _, tenant = slack
+        decision = created_through_lifecycle(tenant)
+        assert decision.context.startswith('Cost &amp; risk')  # how it is stored
+
+        for blocks in (service._format_decision_detail_blocks(decision),
+                       service._format_notification_blocks(decision, 'created')):
+            text = json.dumps(blocks, ensure_ascii=False)
+            assert_escaped_once(text)
+            assert 'Cost &amp; risk, a &lt; b' in text
+        detail = service._format_decision_detail_blocks(decision)
+        # The header is plain text: the title as typed
+        assert detail[0]['text']['text'].endswith('R&D | a < b')
+        assert 'Go &amp; do' in json.dumps(detail) and 'x &gt; y' in json.dumps(detail)
+        link = service._format_notification_blocks(decision, 'created')[1]['text']['text']
+        assert link.endswith(': R&amp;D ¦ a &lt; b>*')
+        assert link.count('|') == 1
+
+    def test_lists_search_and_status_modal(self, slack):
+        service, fake_client, tenant = slack
+        decision = created_through_lifecycle(tenant)
+        user = User.query.filter_by(email=ALICE).first()
+
+        listing, _ = service._handle_list('', user, 'trigger')
+        found, _ = service._handle_search('risk', user, 'trigger')
+        service._open_change_status_modal('trigger', decision.id, user)
+        status_modal = opened_view(fake_client)
+        for payload in (listing, found, status_modal):
+            text = json.dumps(payload, ensure_ascii=False)
+            assert_escaped_once(text)
+            assert 'R&amp;D | a &lt; b' in text
+
+    def test_messages_after_creating_from_the_modal(self, slack):
+        service, fake_client, tenant = slack
+        user = User.query.filter_by(email=ALICE).first()
+        payload = {
+            'user': {'id': 'U_CREATOR'},
+            'view': {
+                'callback_id': 'create_decision',
+                'private_metadata': f'{user.id}:C_ORIGIN',
+                'state': {'values': {
+                    'title_block': {'title': {'value': 'R&D | a < b'}},
+                    'context_block': {'context': {'value': 'Cost & risk, a < b <!channel>'}},
+                    'decision_block': {'decision': {'value': 'Go & do'}},
+                    'consequences_block': {'consequences': {'value': 'x > y'}},
+                    'status_block': {'status': {'selected_option': {'value': 'proposed'}}},
+                    'owner_block': {'owner': {'selected_user': 'U_OWNER'}},
+                }},
+            },
+        }
+        fake_client.conversations_open.return_value = {'ok': True, 'channel': {'id': 'D_DM'}}
+        fake_client.users_info.return_value = {'ok': True, 'user': {'profile': {'email': 'owner@elsewhere.test'}}}
+
+        service._create_decision_from_modal(payload)
+
+        posts = [call.kwargs for call in fake_client.chat_postMessage.call_args_list]
+        assert len(posts) >= 3  # channel notification, confirmation, owner's message
+        owner = next(post for post in posts if 'assigned as the owner' in post['text'])
+        for post in posts:
+            text = json.dumps(post, ensure_ascii=False)
+            assert_escaped_once(text)
+            assert 'R&amp;D' in text
+        assert 'Cost &amp; risk, a &lt; b' in json.dumps(owner, ensure_ascii=False)
+
+    def test_ai_summary_and_explanation(self, slack):
+        _, _, tenant = slack
+        decision = created_through_lifecycle(tenant)
+        workspace = SlackWorkspace.query.filter_by(workspace_id='T0HEADINGS').one()
+        handler = SlackAIHandler(workspace, tenant)
+        user = User.query.filter_by(email=ALICE).first()
+        parsed = {'decision_id': decision.get_display_id(), 'original_query': 'q'}
+
+        summary, _ = handler._handle_summarize(parsed, user, datetime.now(timezone.utc), False)
+        explanation, _ = handler._handle_explain(parsed, user, datetime.now(timezone.utc), False)
+
+        for answer in (summary, explanation):
+            text = json.dumps(answer, ensure_ascii=False)
+            assert_escaped_once(text)
+            assert '*R&amp;D | a &lt; b*' in text
+            assert 'Cost &amp; risk, a &lt; b' in text
+
+
+# ==================== One organisation's template does not reach another ====================
+
+@ee_only
+class TestTemplatesStayWithTheirOrganisation:
+
+    @pytest.mark.parametrize('chooser', ['a', 'b'])
+    def test_only_the_choosing_organisation_sees_its_headings(self, chooser, api, slack, two_orgs):
+        client, ai_headers, tenant_a = api
+        tenant_b = two_orgs[1]
+        choose_template(tenant_a if chooser == 'a' else tenant_b, 'controlled_change')
+        service, _, _ = slack  # Organisation A's Slack workspace
+        decision = acme_decision()
+
+        outputs = {
+            'slack': json.dumps(service._format_decision_detail_blocks(decision)),
+            'teams': json.dumps(teams_cards.build_decision_detail_card(decision)),
+            'tab': json.dumps(client.get(f'/api/teams/tab/decisions/{decision.id}',
+                                         headers=tab_headers(tab_token_for(ALICE))).get_json()),
+            'api': json.dumps(client.get(f'/api/ai/decisions/{decision.id}', headers=ai_headers).get_json()),
+        }
+
+        for channel, text in outputs.items():
+            if chooser == 'a':
+                assert CONTROLLED_HEADINGS[0] in text, channel
+            else:
+                assert CONTROLLED_HEADINGS[0] not in text, channel
+                assert 'Consequences' in text, channel
+
+
+# ==================== The Teams tab reads the template once per request ====================
+
+@ee_only
+class TestTeamsTabQueries:
+
+    def test_the_list_reads_the_organisations_settings_once(self, client, two_orgs):
+        from sqlalchemy import event
+        tenant_a, _ = two_orgs
+        choose_template(tenant_a, 'governance')
+        for number in range(2, 8):
+            db.session.add(ArchitectureDecision(
+                tenant_id=tenant_a.id, domain=tenant_a.domain, decision_number=number, title=f'D{number}',
+                status='proposed', context='c', decision='d', consequences='q'))
+        db.session.commit()
+        headers = tab_headers(tab_token_for(ALICE))
+        statements = []
+
+        def record(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(db.engine, 'before_cursor_execute', record)
+        try:
+            listing = client.get('/api/teams/tab/decisions', headers=headers).get_json()
+        finally:
+            event.remove(db.engine, 'before_cursor_execute', record)
+
+        assert len(listing) == 7
+        assert all(item['section_headings']['context'] == 'Matter and background' for item in listing)
+        settings_reads = [s for s in statements if 'FROM tenant_settings' in s]
+        assert len(settings_reads) == 1, settings_reads
