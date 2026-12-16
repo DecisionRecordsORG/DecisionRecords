@@ -18,9 +18,10 @@ Rules for callers
   `changed_fields`, `channel`, `client_ref_kind`/`client_ref_id`,
   `related_decision_id`). The snapshot columns keep their old meaning: the
   state before the event (for `created`, the state as created).
-* Creating a decision sanitises its title and texts here, as the web app
-  does, so no channel can store markup (sanitising twice changes nothing).
-  Other input is sanitised by the caller, as before.
+* Creating or editing a decision sanitises its title and texts here, as the
+  web app does, so no channel can store markup (sanitising twice changes
+  nothing, so text a caller already sanitised is stored unchanged). Other
+  input (notes, for example) is sanitised by the caller, as before.
 * Every status change, whatever caused it, is queued on the session
   (`take_status_changes`); the caller sends one notification per decision
   after its commit. A rollback empties the queue.
@@ -820,10 +821,10 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     _check_channel(channel)
     policy = policy or policy_for_channel(channel)
     # Sanitised as the web app does (idempotent, so text the caller sanitised is unchanged)
-    title = sanitize_title(title or '', max_length=TITLE_MAX_LENGTH) or ''
-    context = sanitize_text_field(context or '', max_length=TEXT_MAX_LENGTH) or ''
-    decision = sanitize_text_field(decision or '', max_length=TEXT_MAX_LENGTH) or ''
-    consequences = sanitize_text_field(consequences or '', max_length=TEXT_MAX_LENGTH) or ''
+    title = sanitise_title(title)
+    context = sanitise_text(context)
+    decision = sanitise_text(decision)
+    consequences = sanitise_text(consequences)
     if not isinstance(status, str) or status not in STATUSES or (
             policy.creatable_statuses is not None and status not in policy.creatable_statuses):
         allowed = policy.creatable_statuses or STATUSES
@@ -973,6 +974,24 @@ def change_status(decision, new_status, *, actor, channel, client_ref=None, note
 # Editing
 # ---------------------------------------------------------------------------
 
+def sanitise_title(value):
+    """A decision title as it is stored (no tags; `&`, `<`, `>` escaped). Idempotent."""
+    return sanitize_title(value or '', max_length=TITLE_MAX_LENGTH) or ''
+
+
+def sanitise_text(value):
+    """Context, decision or consequences as stored (the allowed tags kept). Idempotent."""
+    return sanitize_text_field(value or '', max_length=TEXT_MAX_LENGTH) or ''
+
+
+def _sanitised_text_changes(changes):
+    sanitised = dict(changes)
+    for name in TEXT_FIELDS:
+        if name in sanitised and isinstance(sanitised[name], str):
+            sanitised[name] = sanitise_title(sanitised[name]) if name == 'title' else sanitise_text(sanitised[name])
+    return sanitised
+
+
 def edit_decision(decision, changes: Dict[str, object], *, actor, channel, client_ref=None, note=None,
                   also_changed: Iterable[str] = (), related_decision_id=None,
                   policy: Optional[Policy] = None) -> Outcome:
@@ -989,6 +1008,10 @@ def edit_decision(decision, changes: Dict[str, object], *, actor, channel, clien
     unknown = set(changes) - set(EDITABLE_FIELDS) - {'status'}
     if unknown:
         raise ValueError(f'Not editable: {sorted(unknown)}')
+    # Sanitised as on create, so no channel can store markup. Sanitising is
+    # idempotent: text the caller already sanitised (the web route) is unchanged,
+    # so a save of unchanged text is still no change.
+    changes = _sanitised_text_changes(changes)
 
     # A text change (or a status move) locks the decision's row and reloads it, so the
     # lock rule below is judged on its status as committed: an edit that read

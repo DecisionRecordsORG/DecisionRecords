@@ -384,11 +384,43 @@ def sanitize_string(value, max_length=None, allow_html=False, strip_all_tags=Fal
         # Allow safe HTML tags only
         value = sanitize_html(value)
 
-    # Truncate if needed
+    if not BLEACH_AVAILABLE:
+        if max_length and len(value) > max_length:
+            value = value[:max_length]
+        return value
+
+    # Removing a tag can leave space at either end ("<i></i> a")
+    value = value.strip()
+
+    # Truncate if needed, without cutting an entity or a tag in two
     if max_length and len(value) > max_length:
-        value = value[:max_length]
+        value = _truncate_sanitised(value, max_length, allow_html and not strip_all_tags)
 
     return value
+
+
+_PARTIAL_ENTITY = re.compile(r'&[#A-Za-z0-9]*$')
+_PARTIAL_TAG = re.compile(r'<[^>]*$')
+
+
+def _truncate_sanitised(value, max_length, html):
+    """Sanitised text cut to at most `max_length` characters so that sanitising
+    the result again changes nothing.
+
+    A cut through an entity (`&am`) would be escaped again (`&amp;am`) and a cut
+    through a tag (`<a hr`) would be escaped as text, so a trailing partial
+    entity or tag is dropped. With tags allowed, tags left open by the cut are
+    closed, and the cut moves back until the closed text fits.
+    """
+    cut = max_length
+    while True:
+        candidate = _PARTIAL_ENTITY.sub('', value[:cut])
+        if html:
+            candidate = sanitize_html(_PARTIAL_ENTITY.sub('', _PARTIAL_TAG.sub('', candidate)))
+        candidate = candidate.strip()
+        if len(candidate) <= max_length:
+            return candidate
+        cut -= len(candidate) - max_length
 
 
 def sanitize_text_field(value, max_length=10000):

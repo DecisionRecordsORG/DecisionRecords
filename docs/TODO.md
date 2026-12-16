@@ -52,7 +52,6 @@ Update rules:
 - [ ] Tamper evidence (layer E of the design): chain each history entry to the one before by a hash, so a change made directly in the database can be detected. Today the trail is protected against the application only.
 - [ ] A notification digest: an organisation that ratifies many decisions one at a time sends one email (and one Slack post) per status change. Offer a digest or batching.
 - [ ] `DELETE /api/decisions/<id>` writes the decision's title into the audit log entry. The audit log outlives the decision (it lives as long as the organisation), so the title survives the decision's permanent removal. Decide whether to record only the display id.
-- [ ] `decision_lifecycle.edit_decision` stores the text it is given; only the web route sanitises before calling it (`create_decision` sanitises itself). Sanitise in the module so a future channel cannot store markup.
 - [ ] The row locks (the organisation row on create, the decision row on a status change or supersede) are tested on SQLite and by inspecting the SQL, not under real concurrent requests on PostgreSQL. Add a concurrency test against PostgreSQL in CI.
 
 ## Data Retention
@@ -127,11 +126,6 @@ Update rules:
 
 - [ ] Audit the current git hooks and project rules periodically to ensure public/private artifact checks still cover new files and workflows.
 - [ ] Continue trimming public CE docs and examples so they do not carry Enterprise-only operational guidance.
-- [ ] `GET /api/decisions/<id>` (and so the decision page and the Teams decision detail) returns spaces through `ArchitectureDecision.spaces`, which follows every `decision_spaces` link without checking the space's organisation: a stray link from a decision to another organisation's space would name that space there. The list (`GET /api/decisions`, `list_decision_spaces_for_domain` in `app.py`) cannot since 2026-12-16; `GET /api/decisions/<id>/spaces` and `GET /api/spaces/<id>/decisions` were not reviewed either. The web API cannot create such a link (`apply_decision_space_links` and `PUT /api/decisions/<id>/spaces` check the tenant). Not audited: the Teams writes in `ee/backend/teams/teams_service.py` (the `DecisionSpace(...)` inserts around lines 1284 and 1667, which take a space from `_get_tenant_space` or the tenant's default) and any older data. Filter by the decision's tenant when reading, and check the Teams writes.
-
-## Slack
-
-- [ ] `/decision search` compares the raw query with the stored, sanitised text (`&`, `<` and `>` are stored as HTML entities), so searching for "R&D" finds nothing for a decision titled "R&D". Sanitise or unescape consistently before comparing. The "No decisions found matching ..." reply also repeats the query without mrkdwn escaping; route it through `slack_format.escape_mrkdwn`. Found 2026-12-16 during the template-headings change.
 
 ## Microsoft Teams
 

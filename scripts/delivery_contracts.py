@@ -37,6 +37,7 @@ SHARED_CORE_PATTERNS = (
     "data_export.py",
     "decision_lifecycle.py",
     "decision_relationships.py",
+    "decision_search.py",
     "decision_templates.py",
     "feature_flags.py",
     "governance.py",
