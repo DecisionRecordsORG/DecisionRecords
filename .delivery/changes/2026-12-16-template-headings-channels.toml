@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-template-headings-channels"
+title = "Decision templates: the organisation's headings in Slack, Teams, the AI REST API, the Teams tab and the personal export"
+summary = "Shared core: decision_templates.section_headings() (with tenant_template_id() and tenant_template()) returns the headings of an organisation's template for a decision or an organisation, with the default template's when none is chosen; notifications.section_labels (emails) delegates to it. data_export.py adds section_headings and decision_type to each decision whose text the personal export contains. The Teams tab routes in app.py return section_headings with each decision and the create form's labels and prompts (sections) with the spaces. Enterprise (private submodule, paired branch feat/template-headings-channels): Slack (new ee/backend/slack/slack_format.py: modals, decision view, channel notifications, owner message, AI summarize and explain; mrkdwn escaping and Block Kit limits), Teams cards and create forms, the Teams tab components, the AI REST API (section_headings and decision_type in results, decision_type accepted on create, OpenAPI descriptions) and the MCP server (uses the helper) read it. Slack and Teams show the decision type next to the status. Field names context, decision and consequences are unchanged everywhere. The MCP create_decision description of context is reworded for any industry. The Teams tab works out the headings once per request and the personal export once per export. Slack reads stored (sanitised) text and titles back to plain characters and escapes them once, so & no longer shows as &amp;, and a | in a title cannot break a decision link. Tests: tests/test_template_headings_channels.py (including escaping through decision_lifecycle, isolation between organisations and a query count for the tab list) and three browser tests in e2e/tests/teams-tab.spec.ts (the tab dialog and create form with an organisation's headings and type)."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"

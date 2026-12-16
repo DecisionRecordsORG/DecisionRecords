@@ -419,22 +419,13 @@ def profile_url(domain, base_url=None):
 
 
 def section_labels(decision):
-    """The headings of the three text sections in the decision's organisation's template."""
-    from decision_templates import get_template, SECTION_KEYS
-    template_id = None
-    try:
-        from models import TenantSettings, Tenant
-        tenant_id = decision.tenant_id
-        if not tenant_id:
-            tenant = Tenant.query.filter_by(domain=decision.domain).first()
-            tenant_id = tenant.id if tenant else None
-        if tenant_id:
-            settings = TenantSettings.query.filter_by(tenant_id=tenant_id).first()
-            template_id = settings.decision_template_id if settings else None
-    except Exception as e:  # pragma: no cover - the default headings are always right to fall back to
-        logger.warning(f"Could not read the decision template for an email: {type(e).__name__}")
-    template = get_template(template_id)
-    return [(key, template['sections'][key]['label']) for key in SECTION_KEYS]
+    """The headings of the three text sections in the decision's organisation's template.
+
+    (field name, heading) pairs, from decision_templates.section_headings(), the
+    one helper every channel uses.
+    """
+    from decision_templates import section_headings
+    return list(section_headings(decision).items())
 
 
 def organisation_name(decision):
