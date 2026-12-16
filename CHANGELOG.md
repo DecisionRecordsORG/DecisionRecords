@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Behaviour changes: the status no longer changes from inside the form, so the question "You have unsaved changes. Save them or discard them first" before a status action is gone (leaving the form asks instead). The decision page no longer shows the organisation's domain or the time of day next to the dates (the full date and time are in the date's tooltip). Dates in the history read day, month and year with a 24-hour time
 - Keyboard and screen readers: the page heading takes the focus when a decision opens, after saving, and after a status change or an undone replacement; headings run in order (the title, then the sections, then the secondary material); controls are 44 px high on touch screens
 
+### Faster backend checks
+
+- The backend test suites run in parallel with pytest-xdist in CI, in the Enterprise deploy pre-flight and in the private Enterprise gate: one worker per CPU, each on its own in-memory SQLite or, with `TEST_DATABASE_URL`, its own PostgreSQL database (`<name>_gw0`, ...). Tests marked `serial` (they time how long something takes) run afterwards on their own. The same tests run under the same job names
+- Tests hash passwords with scrypt at a lower work factor (N=2**10, test process only); the application still uses Werkzeug's default
+
 ### Emails: one designed layout, and clearer decision emails
 
 - Every email the app sends (decision notifications, the owner email, set-up, recovery and verification links, the welcome and sign-up emails, the administrator test email and the operator's copies of feedback, contact and sponsorship messages) uses one layout: a white card about 600 px wide with the "Decision Records" wordmark, the system font, a hidden preview line, a button for the main action, fine print below, and dark-mode colours where the client supports them. It is built from tables with inline styles and loads nothing from elsewhere. Every email keeps a plain-text part with the same facts
