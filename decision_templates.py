@@ -13,12 +13,16 @@ stored for a tenant. A section suggests a template; an administrator may
 choose any template.
 
 Static data, shaped like ``decision_relationships.py``. The web app reads it
-through the API, so this module is the only copy.
+through the API, so this module is the only copy. ``section_headings()`` gives
+the headings of an organisation's template to every other channel.
 """
 import copy
+import logging
 from typing import Any, Dict, List, Optional
 
 from decision_relationships import PACK_INDEX, get_builtin_type_ids_for_packs
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_TEMPLATE_ID = "general"
@@ -405,6 +409,49 @@ def get_template(template_id: Optional[str]) -> Dict[str, Any]:
     """The template for a stored id. A missing or no longer known id gives the default."""
     template = TEMPLATE_INDEX.get(template_id or DEFAULT_TEMPLATE_ID) or TEMPLATE_INDEX[DEFAULT_TEMPLATE_ID]
     return _serialize_template(template)
+
+
+def tenant_template_id(tenant_id: Optional[int] = None, domain: Optional[str] = None) -> Optional[str]:
+    """The template id an organisation stored, or None when it chose none.
+
+    The organisation is given by id or, for decisions that have no tenant_id,
+    by domain. Reads the database; the models are imported here so that the
+    catalogue above stays importable on its own.
+    """
+    try:
+        from models import Tenant, TenantSettings
+        if not tenant_id and domain:
+            tenant = Tenant.query.filter_by(domain=domain).first()
+            tenant_id = tenant.id if tenant else None
+        if not tenant_id:
+            return None
+        settings = TenantSettings.query.filter_by(tenant_id=tenant_id).first()
+        return settings.decision_template_id if settings else None
+    except Exception as exc:  # pragma: no cover - the default headings are always right to fall back to
+        logger.warning(f"Could not read an organisation's decision template: {type(exc).__name__}")
+        return None
+
+
+def tenant_template(tenant_id: Optional[int] = None, domain: Optional[str] = None) -> Dict[str, Any]:
+    """The template an organisation uses: its chosen one, or the default."""
+    return get_template(tenant_template_id(tenant_id, domain))
+
+
+def section_headings(decision: Any = None, *, tenant_id: Optional[int] = None,
+                     domain: Optional[str] = None) -> Dict[str, str]:
+    """The headings people see above the three text fields, by field name.
+
+    For a decision, or for an organisation by id or domain. Always the three
+    keys of SECTION_KEYS, in that order; the default template's headings when
+    the organisation chose none. Every channel outside the web app (emails,
+    Slack, Teams, the AI REST API, MCP, the exports, the Teams tab) shows
+    these, so the headings are decided in one place.
+    """
+    if decision is not None:
+        tenant_id = tenant_id or getattr(decision, 'tenant_id', None)
+        domain = domain or getattr(decision, 'domain', None)
+    sections = tenant_template(tenant_id, domain)["sections"]
+    return {key: sections[key]["label"] for key in SECTION_KEYS}
 
 
 def get_decision_types(template_id: Optional[str]) -> List[str]:
