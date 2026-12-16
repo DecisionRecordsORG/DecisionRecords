@@ -13,7 +13,9 @@
 #   2. In a clean Python 3.11 virtualenv (the image interpreter):
 #        pip install -r requirements.txt pytest pytest-cov && pip check
 #        pip freeze    # every package listed must have a line in this file
-#      (pytest, pytest-cov and their own dependencies are the only exceptions).
+#      (pytest, pytest-cov, pytest-xdist and their own dependencies, such as
+#      execnet which comes with pytest-xdist unpinned, are the only exceptions:
+#      they are test tools, installed by the workflows and never in an image).
 #   3. Run the test suite: python -m pytest tests/ -q --tb=short
 #   4. Open a pull request. CI builds the image from this file and boots it
 #      against both SQLite and PostgreSQL before anything can be published.

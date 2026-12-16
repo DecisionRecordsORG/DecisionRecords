@@ -77,7 +77,7 @@ Optional `production-private` environment variables:
 - `ENTERPRISE_DB_HEALTH_URL` (route that reports the database and decides whether a deploy is good; default `https://app.decisionrecords.org/health`)
 - `CLOUDFLARE_ZONE_ID`
 
-The preflight job checks out the private `ee` submodule, installs public and private Python requirements, runs the open-source artifact guard, compiles public gateway files and private EE Python modules, then runs the backend suite with `DECISION_RECORDS_EDITION=enterprise`.
+The preflight job checks out the private `ee` submodule, installs public and private Python requirements, runs the open-source artifact guard, compiles public gateway files and private EE Python modules, then runs the whole backend suite with `DECISION_RECORDS_EDITION=enterprise`: in parallel with pytest-xdist (one worker per CPU, each with its own in-memory database), then the few tests marked `serial` (they time how long something takes) in one process. Either run failing stops the deploy before the image is built.
 
 The deploy job then runs in this order. Nothing is pushed and the VM is not touched before step 3 has passed.
 
@@ -142,6 +142,8 @@ uv run pytest tests/ -q --tb=short
 # Optional: the fixture-based tests against a local PostgreSQL. The database
 # name must contain "test"; every table in it is dropped.
 TEST_DATABASE_URL=postgresql://user:password@localhost:5432/decisions_test uv run pytest tests/ -q --tb=short
+# Run in parallel with pytest-xdist, as CI and the pre-flight do, each worker
+# uses its own database named <name>_gw0, <name>_gw1... (tests/README.md).
 cd frontend
 npx tsc -p tsconfig.app.ce.json --noEmit
 npm run build -- --configuration=community --progress=false

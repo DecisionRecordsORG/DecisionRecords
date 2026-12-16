@@ -441,6 +441,8 @@ class TestSafeFetch:
         assert context.verify_mode.name == 'CERT_REQUIRED'
 
 
+# Asserts how long a fetch took: run on its own, not beside parallel workers.
+@pytest.mark.serial
 class TestTheRealTransport:
     """https_get against a local server, with TLS and the connect address stood in for."""
 
@@ -549,6 +551,8 @@ class TestTheRealTransport:
         assert server['requests'] == []
 
 
+# Asserts how long a fetch took: run on its own, not beside parallel workers.
+@pytest.mark.serial
 class TestOneDeadlineForTheWholeFetch:
     """
     A server that sends one byte just inside every socket timeout must not

@@ -115,6 +115,10 @@ Update rules:
 - [ ] Audit the current git hooks and project rules periodically to ensure public/private artifact checks still cover new files and workflows.
 - [ ] Continue trimming public CE docs and examples so they do not carry Enterprise-only operational guidance.
 
+## Slack
+
+- [ ] `/decision search` compares the raw query with the stored, sanitised text (`&`, `<` and `>` are stored as HTML entities), so searching for "R&D" finds a decision titled "R&D" nothing. Sanitise or unescape consistently before comparing. The "No decisions found matching ..." reply also repeats the query without mrkdwn escaping; route it through `slack_format.escape_mrkdwn`. Found 2026-12-16 during the template-headings change.
+
 ## Microsoft Teams
 
 - [ ] The Teams integration's state, its open security items and the work needed before a Teams store submission are tracked in the private repository at `docs/plans/teams-store-readiness.md`. Keep that document current; do not track Teams work here.
@@ -164,4 +168,4 @@ Update rules:
 - [ ] Before the next Enterprise deploy, count in production the unrevoked API keys whose owner has no `tenant_memberships` row for the key's tenant (expected: none). Such a key stops working with the change above.
 - [ ] MCP was tested on 2026-11-24 with MCP Inspector CLI 2.16.0, the Python SDK 2.3.0, the TypeScript SDK 1.32.2 and Claude Code 2.1.331, on localhost. Not yet tested: claude.ai custom connectors, Cursor, VS Code, ChatGPT, and a real browser `Origin` through Cloudflare.
 - [ ] Prepare a ChatGPT plugin/app listing package for the MCP once the server contract is stable.
-- [ ] **PostgreSQL CI job is slow.** Each fixture-based test creates and drops the whole schema on PostgreSQL, about half a second per test, so the job grew from about 10 to about 25 minutes as tests were added (its limit was raised from 20 to 40 minutes on 2026-12-01). Options: create the schema once per session and truncate tables between tests, or split the job in two.
+- [ ] **Backend test jobs: what is left after 2026-12-16.** The jobs took 15 to 25 minutes because every test hashed passwords at production cost (scrypt N=2**15, some 40% of the time) and ran in one process; the schema churn on PostgreSQL turned out to cost only about two minutes of the PostgreSQL job. Tests now hash at test cost and CI, the deploy pre-flight and the private Enterprise gate run the suite with pytest-xdist (tests/README.md, "Running in parallel"). Left, if the jobs grow again: create the schema once per worker on PostgreSQL and empty the tables between tests instead of creating and dropping them (the `app` fixture still does that per test); many tests reload `app.py` through `load_test_app()` (some 40 to 150 ms each), which a cached app with reset state could avoid. The private gate runs on a two-CPU runner, so the parallel run gains less there than in the public jobs.
