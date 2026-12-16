@@ -8,9 +8,11 @@ import { loginAsUser } from '../fixtures/auth';
  * title is the organisation's name.
  *
  * The test makes its own organisation (an admin and a member) and its
- * decisions through the API, so the counts are exact.
+ * decisions through the API, so the counts are exact. The space filter has
+ * its own organisation with two spaces.
  */
 
+// E2E_API_URL: a backend on another port, for a run beside other local servers
 const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const PASSWORD = 'TestPass123';
 
@@ -264,5 +266,135 @@ test.describe('Decision list toolbar', () => {
     await page.getByTestId('clear-filters').click();
     await expect(toggle).toHaveAttribute('aria-label', 'Filters');
     await expect(cards(page)).toHaveCount(4);
+  });
+});
+
+/**
+ * An organisation with two spaces, General (the default) and Finance, and
+ * four decisions:
+ * - Approve the travel budget: Finance, accepted
+ * - Share the budget with the board: General and Finance, proposed
+ * - Plan the summer party: General, proposed
+ * - Pick a new logo: no space, proposed
+ */
+async function createSpacedOrganisation(): Promise<Org> {
+  const domain = `spaces-${Date.now()}.test`;
+  const org = { domain, admin: `admin@${domain}`, member: `member@${domain}` };
+  await createUser(org.admin, 'admin', domain);
+  await createUser(org.member, 'user', domain);
+
+  const admin = await apiAs(org.admin);
+  const created = await admin.post('/api/spaces', { data: { name: 'Finance' }, headers: await csrf(admin) });
+  expect(created.status(), `create space: ${await created.text()}`).toBe(201);
+  const finance = (await created.json()).id;
+  const spaces = await (await admin.get('/api/spaces')).json();
+  const general = spaces.find((space: { is_default: boolean }) => space.is_default).id;
+  expect(spaces).toHaveLength(2);
+
+  await createDecision(admin, 'Approve the travel budget', { status: 'accepted', space_ids: [finance] });
+  await createDecision(admin, 'Share the budget with the board', { space_ids: [general, finance] });
+  await createDecision(admin, 'Plan the summer party', { space_ids: [general] });
+  await createDecision(admin, 'Pick a new logo');
+  await admin.dispose();
+  return org;
+}
+
+test.describe('Decision list space filter', () => {
+  let org: Org;
+
+  test.beforeAll(async () => {
+    org = await createSpacedOrganisation();
+  });
+
+  async function chooseSpace(page: Page, name: string | RegExp): Promise<void> {
+    await page.getByTestId('space-filter').click();
+    await page.getByRole('menuitemradio', { name }).click();
+  }
+
+  test('space-filter: each space narrows the list, a decision in two spaces is in both, and No space finds the rest', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openList(page, org);
+    const filter = page.getByTestId('space-filter');
+    await expect(filter).toBeVisible();
+    await expect(filter).toContainText('All');
+    await expect(filter).not.toHaveClass(/active/);
+
+    await filter.click();
+    const items = page.getByRole('menuitemradio');
+    await expect(items).toHaveText([/All spaces/, /No space/, /General\s*\(Default\)/, /Finance/]);
+    await expect(page.getByRole('menuitemradio', { name: 'All spaces' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('menuitemradio', { name: 'Finance' }).click();
+
+    await expect(filter).toContainText('Finance');
+    await expect(filter).toHaveClass(/active/);
+    await expect(filter).toHaveAttribute('aria-label', 'Space: Finance');
+    await expect(cards(page)).toHaveCount(2);
+    await expect(cards(page).filter({ hasText: 'Approve the travel budget' })).toHaveCount(1);
+    await expect(cards(page).filter({ hasText: 'Share the budget with the board' })).toHaveCount(1);
+    await expect(count(page)).toContainText('2 of 4 decisions');
+
+    await chooseSpace(page, /General/);
+    await expect(cards(page)).toHaveCount(2);
+    await expect(cards(page).filter({ hasText: 'Plan the summer party' })).toHaveCount(1);
+    await expect(cards(page).filter({ hasText: 'Share the budget with the board' })).toHaveCount(1);
+
+    await chooseSpace(page, 'No space');
+    await expect(filter).toContainText('No space');
+    await expect(cards(page)).toHaveCount(1);
+    await expect(cards(page).first()).toContainText('Pick a new logo');
+
+    await chooseSpace(page, 'All spaces');
+    await expect(cards(page)).toHaveCount(4);
+    await expect(filter).not.toHaveClass(/active/);
+    await expect(page.getByTestId('clear-filters')).toHaveCount(0);
+  });
+
+  test('space-combined: the space combines with status and search, and Clear filters resets it', async ({ page }) => {
+    await openList(page, org);
+
+    await chooseSpace(page, 'Finance');
+    await page.getByTestId('status-filter-proposed').click();
+    await expect(cards(page)).toHaveCount(1);
+    await expect(cards(page).first()).toContainText('Share the budget with the board');
+    await expect(count(page)).toContainText('1 of 4 decisions');
+
+    await page.getByTestId('decision-search').fill('travel');
+    await expect(cards(page)).toHaveCount(0);
+    await expect(page.getByTestId('decision-list-empty')).toContainText('with the filters you chose');
+
+    await page.getByTestId('clear-filters').click();
+    await expect(cards(page)).toHaveCount(4);
+    await expect(page.getByTestId('space-filter')).toContainText('All');
+    await expect(page.getByTestId('space-filter')).not.toHaveClass(/active/);
+    await expect(page.getByTestId('status-filter-all').locator('button')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('clear-filters')).toHaveCount(0);
+  });
+
+  test('space-phone: the Filters button counts the space, and the menu fits the screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openList(page, org);
+    const toggle = page.getByTestId('filters-toggle');
+
+    await toggle.click();
+    await expect(page.getByTestId('space-filter')).toBeVisible();
+    await chooseSpace(page, /General/);
+    await expect(toggle).toHaveAttribute('aria-label', 'Filters, 1 active');
+    await page.getByTestId('status-filter-proposed').click();
+    await expect(toggle).toHaveAttribute('aria-label', 'Filters, 2 active');
+    await expect(cards(page)).toHaveCount(2);
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflow).toBeFalsy();
+
+    await page.getByTestId('clear-filters').click();
+    await expect(toggle).toHaveAttribute('aria-label', 'Filters');
+    await expect(cards(page)).toHaveCount(4);
+  });
+
+  test('one-space: an organisation with only its default space gets no space menu', async ({ page }) => {
+    const single = await createOrganisation();
+    await openList(page, single);
+    await expect(page.getByTestId('type-filter')).toBeVisible();
+    await expect(page.getByTestId('space-filter')).toHaveCount(0);
   });
 });

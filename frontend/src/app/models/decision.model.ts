@@ -82,6 +82,9 @@ export interface Space {
   decision_count?: number;  // Optional, included in GET /api/spaces/:id
 }
 
+/** A space as GET /api/decisions names it on each decision. */
+export type SpaceSummary = Pick<Space, 'id' | 'name' | 'is_default'>;
+
 export interface DecisionSpace {
   id: number;
   decision_id: number;
@@ -185,7 +188,9 @@ export interface Decision {
   infrastructure?: ITInfrastructure[];
   // v1.5 additions
   tenant_id?: number;
-  spaces?: Space[];
+  // The list (GET /api/decisions) gives each space as {id, name, is_default};
+  // the single decision (GET /api/decisions/<id>) gives the full Space record
+  spaces?: SpaceSummary[];
   // Decision owner (person who made the decision, may differ from who logged it)
   owner_id?: number;
   owner_email?: string;

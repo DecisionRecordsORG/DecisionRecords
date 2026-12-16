@@ -212,7 +212,7 @@ test.describe('Decision List - Space Filter', () => {
     }
   });
 
-  test('space-filter-shows-all-spaces-option: Filter dropdown has "All Spaces" option', async ({ page }) => {
+  test('space-filter-shows-all-spaces-option: Filter menu has an "All spaces" option', async ({ page }) => {
     await loginAsUser(page, 'admin@test-org.com', 'TestPass123');
 
     await page.waitForLoadState('networkidle');
@@ -238,7 +238,7 @@ test.describe('Decision List - Space Filter', () => {
 
     await spaceFilter.click();
 
-    const allSpacesOption = page.getByRole('menuitemradio', { name: 'All Spaces' });
+    const allSpacesOption = page.getByRole('menuitemradio', { name: 'All spaces' });
     await expect(allSpacesOption).toBeVisible({ timeout: 5000 });
 
     await page.keyboard.press('Escape');
