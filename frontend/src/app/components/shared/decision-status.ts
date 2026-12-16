@@ -1,4 +1,4 @@
-import { DecisionHistory, DecisionStatus } from '../../models/decision.model';
+import { DecisionHistory, DecisionStatus, StatusRules } from '../../models/decision.model';
 import { DecisionFormCopy } from './decision-form-copy';
 
 /** How each status is named and drawn, the same everywhere in the app. */
@@ -145,4 +145,17 @@ export function historyNote(entry: DecisionHistory): { label: string | null; not
     }
   }
   return { label, note: reason || null };
+}
+
+/**
+ * For a person who may not undo a supersede: who can, and how (the rules say this person
+ * may not; the organisation's setting says who may instead).
+ */
+export function undoSupersedeWhoText(rules: StatusRules): string {
+  const ref = rules.superseded_by[0]?.display_id;
+  const who = rules.settings?.status_change_authority === 'owner_and_stewards'
+    ? "this decision's owner, an admin or a steward"
+    : 'an admin or a steward';
+  const how = ref ? ` by removing the link from ${ref}` : '';
+  return `Only ${who} can undo this${how}.`;
 }

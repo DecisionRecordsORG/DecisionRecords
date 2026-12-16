@@ -1,10 +1,11 @@
-import { DecisionHistory } from '../../models/decision.model';
+import { DecisionHistory, GovernanceSettings, StatusRules } from '../../models/decision.model';
 import { DECISION_FORM_COPY } from './decision-form-copy';
 import {
   changedFieldsText,
   historyChannelText,
   historyNote,
-  historySummary
+  historySummary,
+  undoSupersedeWhoText
 } from './decision-status';
 
 function entry(fields: Partial<DecisionHistory>): DecisionHistory {
@@ -94,6 +95,35 @@ describe('decision status helpers', () => {
     it('is empty for no fields', () => {
       expect(changedFieldsText(null)).toBe('');
       expect(changedFieldsText([])).toBe('');
+    });
+  });
+  describe('undoSupersedeWhoText', () => {
+    function rules(authority: GovernanceSettings['status_change_authority'], superseded = true): StatusRules {
+      return {
+        status: 'superseded', can_change_status: false, allowed_statuses: [], cannot_change_status_reason: null,
+        note_required: false, note_max_length: 500, text_locked: false, text_locked_reason: null,
+        superseded_by: superseded ? [{ id: 57, display_id: 'FZV-057', title: 'Newer', relationship_id: 9 }] : [],
+        superseded_without_link: false, can_undo_supersede: false,
+        settings: { status_change_authority: authority, status_change_note_required: false, accepted_text_policy: 'editable' }
+      };
+    }
+
+    it('names admins and stewards, and the decision to remove the link from', () => {
+      expect(undoSupersedeWhoText(rules('stewards')))
+        .toBe('Only an admin or a steward can undo this by removing the link from FZV-057.');
+      expect(undoSupersedeWhoText(rules('members')))
+        .toBe('Only an admin or a steward can undo this by removing the link from FZV-057.');
+    });
+
+    it('names the owner too under owner and stewards', () => {
+      expect(undoSupersedeWhoText(rules('owner_and_stewards')))
+        .toBe("Only this decision's owner, an admin or a steward can undo this by removing the link from FZV-057.");
+    });
+
+    it('leaves out the link when no superseding decision is given', () => {
+      expect(undoSupersedeWhoText(rules('stewards', false))).toBe('Only an admin or a steward can undo this.');
+      expect(undoSupersedeWhoText(rules('owner_and_stewards', false)))
+        .toBe("Only this decision's owner, an admin or a steward can undo this.");
     });
   });
 });

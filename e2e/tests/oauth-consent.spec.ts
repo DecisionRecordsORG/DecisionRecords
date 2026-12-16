@@ -19,7 +19,7 @@ import * as fs from 'fs';
  * Set OAUTH_SHOTS_DIR to a folder to keep screenshots of the pages.
  */
 
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const RESOURCE = 'http://localhost:4200/api/mcp';
 const CLIENT_ID = 'https://client.example.org/oauth/client.json';
 const CLIENT_NAME = 'Example Assistant';

@@ -11,7 +11,7 @@ import { loginAsUser } from '../fixtures/auth';
  * decisions through the API, so the counts are exact.
  */
 
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const PASSWORD = 'TestPass123';
 
 interface Org {

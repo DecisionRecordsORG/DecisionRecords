@@ -5,11 +5,11 @@ import { loginAsUser } from '../fixtures/auth';
  * The decision card on the list: the id and type on the first line, the title
  * (two lines at most), a two-line preview and one line of facts (status,
  * author, date). The status appears once. Cards in a row are the same height
- * with the facts on the bottom edge, and the title button opens the decision,
+ * with the facts on the bottom edge, and the title link opens the decision page,
  * by click or keyboard.
  */
 
-const API_URL = 'http://localhost:5002';
+const API_URL = process.env.E2E_API_URL || 'http://localhost:5002';
 const PASSWORD = 'TestPass123';
 const LONG_TITLE =
   'Consolidate the booking, payment reconciliation and partner notification services behind one internal gateway with per-region rate limits and a shared retry policy';
@@ -116,24 +116,31 @@ test.describe('Decision card', () => {
     expect(new Set(firstRow.map(box => box.factsBottom)).size).toBe(1);
   });
 
-  test('card-open: a click anywhere on the card and Enter on its title open the decision', async ({ page }) => {
+  test('card-open: a click anywhere on the card and Enter on its title open the decision page', async ({ page }) => {
     await openList(page, org);
     const card = page.locator('.decision-card', { hasText: 'Move the stand-up to ten' });
-    const dialog = page.locator('mat-dialog-container');
+    const title = page.locator('[data-testid="decision-title"]');
 
-    // Near the bottom-left corner, on the facts line: the title button covers the whole card
+    // Near the bottom-left corner, on the facts line: the title link covers the whole card
     const box = await card.boundingBox();
     await card.click({ position: { x: 24, y: box!.height - 20 } });
-    await expect(dialog).toBeVisible({ timeout: 10000 });
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0, { timeout: 5000 });
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+    await expect(title).toHaveText('Move the stand-up to ten', { timeout: 20000 });
+    await expect(page.locator('mat-dialog-container')).toHaveCount(0);
+    await page.goBack();
+    await expect(page.locator('.decision-card')).toHaveCount(3, { timeout: 15000 });
 
     const open = card.locator('[data-testid="decision-card-open"]');
+    await expect(open).toHaveAttribute('href', /\/decision\/\d+$/);
+    // The last input was a mouse click: a key press first, so the browser treats the
+    // focus as keyboard focus and shows the focus ring (:focus-visible), as for a Tab
+    await page.keyboard.press('Shift');
     await open.focus();
     const outline = await card.evaluate(element => getComputedStyle(element).outlineStyle);
     expect(outline).toBe('solid');
     await page.keyboard.press('Enter');
-    await expect(dialog).toBeVisible({ timeout: 10000 });
+    await page.waitForURL(/\/decision\/\d+$/, { timeout: 10000 });
+    await expect(title).toHaveText('Move the stand-up to ten', { timeout: 20000 });
   });
 
   test('card-phone: at 360 px the card fits and the facts stay on one line', async ({ page }) => {

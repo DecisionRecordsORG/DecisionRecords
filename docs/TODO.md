@@ -96,7 +96,6 @@ Update rules:
 
 - [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
-- [ ] The decision page and the "View Decision" pop-up read as edit forms: an "Edit Decision" heading, "Title*" labels, and resizable text boxes that cut long text. Show a read view first.
 - [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).
 
 ## Sign-up emails (deferred from the 2026-12-15 change; see `signup_emails.py`)

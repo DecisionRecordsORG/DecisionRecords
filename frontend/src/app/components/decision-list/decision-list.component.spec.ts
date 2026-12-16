@@ -465,19 +465,18 @@ describe('DecisionListComponent', () => {
       expect(chip.querySelector('mat-icon')?.textContent?.trim()).toBe('swap_horiz');
     }));
 
-    it('opens the decision from its title button, which is the card\'s one tab stop', fakeAsync(() => {
+    it('opens the decision page from its title link, which is the card\'s one tab stop', fakeAsync(() => {
       loadPage(cardDecisions);
       tick();
-      const open = spyOn(component, 'openDecisionModal');
       const [first] = cardEls();
-      const buttons = first.querySelectorAll('button');
 
-      expect(buttons.length).toBe(1);
-      const button = buttons[0] as HTMLButtonElement;
-      expect(button.getAttribute('type')).toBe('button');
-      expect(button.textContent?.trim()).toBe('Use Angular for Frontend');
-      button.click();
-      expect(open).toHaveBeenCalledWith(cardDecisions[0]);
+      expect(first.querySelectorAll('button').length).toBe(0);
+      const links = first.querySelectorAll('a');
+      expect(links.length).toBe(1);
+      const link = links[0] as HTMLAnchorElement;
+      expect(link.getAttribute('data-testid')).toBe('decision-card-open');
+      expect(link.textContent?.trim()).toBe('Use Angular for Frontend');
+      expect(link.getAttribute('href')).toBe(`/${component.userDomain}/decision/${cardDecisions[0].id}`);
     }));
   });
 });

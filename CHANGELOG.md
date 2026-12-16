@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### The decision page: a page to read, with editing as a second step
+
+- Opening a decision shows it as a page to read: its id and type, the title as the page heading, the status as one chip with its icon and word, the owner, who recorded it and when, and when it last changed. The three sections follow under the organisation's own template headings, set as text: line breaks and paragraphs kept, nothing cut off, nothing in a text box
+- Linked decisions (each a link, with its label such as "Supersedes" or "Superseded by"), spaces, infrastructure and the history sit beside the text on a wide screen and below it on a narrow one
+- A superseded decision says so at the top and links to the decision that replaced it, with Undo for the people who may undo it (the others read who can). The decision that replaced it links back ("Replaces ...")
+- Edit opens the form at its own address (`/<organisation>/decision/<id>/edit`). The form has Save changes and Cancel, both of which return to the decision page; leaving with unsaved changes asks first ("Leave without saving?"). The text boxes grow with the text instead of cutting it off, the labels have no asterisk, and the heading says "Edit decision". When the organisation has locked an agreed decision's text, the form shows the text as text and still lets the owner, type, spaces and links change
+- Change status is an action on the decision page. It is offered only to people who may change the status; the others read the server's reason in its place instead of a disabled button. Supersede and Delete are in the page's "More actions" menu (Supersede only where the server allows it; Delete for admins and stewards). A super admin account sees the page without actions
+- The "View Decision" pop-up is gone: a decision card on the list, and "New" and "New Decision", now go to the decision's page or the new-decision form. Every decision has an address that can be shared, opened in a new tab or reached with the browser's Back button. Creating a decision uses the same form and then shows the new decision's page
+- Behaviour changes: the status no longer changes from inside the form, so the question "You have unsaved changes. Save them or discard them first" before a status action is gone (leaving the form asks instead). The decision page no longer shows the organisation's domain or the time of day next to the dates (the full date and time are in the date's tooltip). Dates in the history read day, month and year with a 24-hour time
+- Keyboard and screen readers: the page heading takes the focus when a decision opens and after saving; headings run in order (the title, then the sections, then the secondary material); controls are 44 px high on touch screens
+
 ### Decision list: a tidier decision card
 
 - The status shows once, as the chip with its icon and word. The id, which repeated the status in its colour, is now a plain grey label

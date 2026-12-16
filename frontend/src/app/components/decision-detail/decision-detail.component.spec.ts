@@ -13,8 +13,8 @@ import { DecisionTemplateService } from '../../services/decision-template.servic
 import { governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
 import { CreationRules, Decision, Space, StatusRules, TenantMember } from '../../models/decision.model';
 import { DuplicateDecisionDialogComponent } from '../shared/duplicate-decision-dialog.component';
-import { UnsavedChangesDialogComponent } from '../shared/unsaved-changes-dialog.component';
-import { StatusChangeDialogComponent } from '../shared/status-change-dialog.component';
+import { By } from '@angular/platform-browser';
+import { CdkTextareaAutosize } from '@angular/cdk/text-field';
 
 describe('DecisionDetailComponent', () => {
   let component: DecisionDetailComponent;
@@ -187,12 +187,12 @@ describe('DecisionDetailComponent', () => {
   });
 
   describe('field wording', () => {
-    it('shows the same placeholder and hint as the decision modal for every field', () => {
+    it('shows the shared placeholder and hint for every field', () => {
       createPage();
       fixture.detectChanges();
 
       for (const control of ['title', 'context', 'decision', 'consequences'] as const) {
-        const input: HTMLElement = fixture.nativeElement.querySelector(`[formControlName="${control}"]`);
+        const input: HTMLElement = fixture.nativeElement.querySelector(`[data-testid="${control}-input"]`);
         const hint = input.closest('mat-form-field')?.querySelector('mat-hint')?.textContent?.trim();
         expect(DECISION_FORM_COPY[control]).toEqual(
           jasmine.objectContaining({ placeholder: input.getAttribute('placeholder'), hint })
@@ -264,22 +264,6 @@ describe('DecisionDetailComponent', () => {
     });
   });
 
-  describe('delete confirmation', () => {
-    it('describes the soft delete truthfully', () => {
-      createPage('42');
-      const confirm = spyOnConfirm(false);
-
-      component.confirmDelete();
-
-      const message: string = (confirm.calls.mostRecent().args[1] as any).data.message;
-      expect(message).toContain('DR-42');
-      expect(message).toContain('permanently erased after 30 days');
-      expect(message).toContain('no restore option');
-      expect(message).not.toContain('cannot be undone');
-      expect(decisionService.deleteDecision).not.toHaveBeenCalled();
-    });
-  });
-
   describe('unsaved changes on a new decision', () => {
     it('lets the user leave without asking when nothing was entered', () => {
       createPage();
@@ -300,7 +284,10 @@ describe('DecisionDetailComponent', () => {
 
       expect(resolveLeave()).toBeFalse();
       expect(confirm).toHaveBeenCalledTimes(1);
-      expect((confirm.calls.mostRecent().args[1] as any).data.title).toBe('Unsaved Changes');
+      const data = (confirm.calls.mostRecent().args[1] as any).data;
+      expect(data.title).toBe('Leave without saving?');
+      expect(data.confirmText).toBe('Discard changes');
+      expect(data.cancelText).toBe('Keep editing');
       expect(component.form.value.title).toBe('Draft title');
     });
 
@@ -430,28 +417,18 @@ describe('DecisionDetailComponent', () => {
       component.form.patchValue({ context: 'New context' });
       expect(component.hasUnsavedChanges()).toBeTrue();
     });
-
-    it('does not ask when navigating away after deleting the decision', () => {
-      createPage('42');
-      decisionService.deleteDecision.and.returnValue(of(undefined as any));
-      component.form.patchValue({ title: 'Edited before deleting' });
-
-      component.deleteDecision();
-
-      expect(router.navigate).toHaveBeenCalledWith(['/']);
-      expect(resolveLeave()).toBeTrue();
-    });
   });
 
   describe('status and decision rules', () => {
-    it('shows the status panel and never sends the status with an edit', () => {
+    it('offers no status change in the form and never sends the status with an edit', () => {
       decisionService.getDecision.and.returnValue(of({ ...mockDecision, status_rules: statusRules() }));
       decisionService.updateDecision.and.returnValue(of(mockDecision));
       createPage('42');
       fixture.detectChanges();
 
-      expect(fixture.nativeElement.querySelector('[data-testid="change-status-button"]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="change-status-button"]')).toBeNull();
       expect(fixture.nativeElement.querySelector('[data-testid="create-status-select"]')).toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="decision-status"]').textContent).toContain('Accepted');
 
       component.form.patchValue({ title: 'Use event sourcing for orders' });
       component.onSubmit();
@@ -461,7 +438,7 @@ describe('DecisionDetailComponent', () => {
       expect(sent.title).toBe('Use event sourcing for orders');
     });
 
-    it('replaces editing the text of a locked decision with the lock line', () => {
+    it('shows the text of a locked decision as text, with the lock notice and no Reopen or Supersede', () => {
       decisionService.getDecision.and.returnValue(of({
         ...mockDecision,
         status_rules: statusRules({ text_locked: true, text_locked_reason: 'DR-42 is accepted and locked. Reopen it to change it, or record a new decision that supersedes it.' })
@@ -469,11 +446,22 @@ describe('DecisionDetailComponent', () => {
       decisionService.updateDecision.and.returnValue(of(mockDecision));
       createPage('42');
       fixture.detectChanges();
+      const root: HTMLElement = fixture.nativeElement;
 
-      expect(fixture.nativeElement.querySelector('[data-testid="text-lock-notice"]').textContent).toContain('Reopen');
-      // Read-only, not disabled: the text keeps its full contrast
-      expect(fixture.nativeElement.querySelector('input[formcontrolname="title"]').readOnly).toBeTrue();
-      expect(fixture.nativeElement.querySelector('textarea[formcontrolname="consequences"]').readOnly).toBeTrue();
+      expect(root.querySelector('[data-testid="text-lock-notice"]')!.textContent).toContain('Reopen');
+      // The notice in the form is read-only: no Reopen or Supersede buttons
+      expect(root.querySelector('[data-testid="lock-reopen-button"]')).toBeNull();
+      expect(root.querySelector('[data-testid="lock-supersede-button"]')).toBeNull();
+      const locked = root.querySelector('[data-testid="locked-text"]')!;
+      expect(locked).not.toBeNull();
+      expect(locked.textContent).toContain('Use event sourcing');
+      expect(locked.textContent).toContain('Need stronger auditability');
+      expect(locked.textContent).toContain('More complex read models');
+      for (const control of ['title', 'context', 'decision', 'consequences']) {
+        expect(root.querySelector(`[data-testid="${control}-input"]`)).withContext(control).toBeNull();
+      }
+      expect(root.querySelector('textarea')).toBeNull();
+      expect(component.showLockedText).toBeTrue();
       expect(component.hasUnsavedChanges()).toBeFalse();
 
       component.selectedOwnerId = 8;
@@ -481,15 +469,6 @@ describe('DecisionDetailComponent', () => {
       const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
       expect('title' in sent).toBeFalse();
       expect(sent.owner_id).toBe(8);
-    });
-
-    it('starts a superseding decision from Supersede', () => {
-      decisionService.getDecision.and.returnValue(of({ ...mockDecision, status_rules: statusRules({ text_locked: true, text_locked_reason: 'locked' }) }));
-      createPage('42');
-
-      component.startSupersede();
-
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 'new'], { queryParams: { supersedes: 42 } });
     });
 
     it('fills in the supersedes link when opened from Supersede, without counting it as unsaved input', () => {
@@ -667,143 +646,159 @@ describe('DecisionDetailComponent', () => {
     });
   });
 
-  describe('unsaved edits before a status action', () => {
+  describe('a decision locked while text was typed', () => {
     const LOCKED = 'DR-42 is accepted and locked. Reopen it to change it, or record a new decision that supersedes it.';
     const proposed: Decision = { ...mockDecision, status: 'proposed',
       status_rules: statusRules({ status: 'proposed', allowed_statuses: ['accepted', 'archived'] }) };
-    const acceptedAndLocked: Decision = { ...mockDecision, status: 'accepted',
-      status_rules: statusRules({ text_locked: true, text_locked_reason: LOCKED,
-        settings: { status_change_authority: 'members', status_change_note_required: false, accepted_text_policy: 'locked' } }) };
+    const lockedRules = statusRules({ text_locked: true, text_locked_reason: LOCKED,
+      settings: { status_change_authority: 'members', status_change_note_required: false, accepted_text_policy: 'locked' } });
 
-    /** The page's dialogs: the unsaved-changes question answers `choice`; the status dialog `statusResult`. */
-    function dialogs(choice: 'save' | 'discard' | 'cancel', statusResult: any = undefined): jasmine.Spy {
-      return spyOn((component as any).dialog, 'open').and.callFake((type: unknown) => ({
-        afterClosed: () => of(type === UnsavedChangesDialogComponent ? choice : statusResult)
-      }));
-    }
-
-    function opened(spy: jasmine.Spy): unknown[] {
-      return spy.calls.all().map((call) => call.args[0]);
-    }
-
-    it('acts at once when nothing is unsaved', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      createPage('42');
-      const open = dialogs('cancel');
-      let given: Decision | null = null;
-      component.resolveUnsavedChanges().subscribe((decision) => (given = decision));
-      expect(given as unknown).toEqual(component.decision);
-      expect(open).not.toHaveBeenCalled();
-    });
-
-    it('Cancel keeps the typed text and opens no status dialog', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      createPage('42');
-      component.form.patchValue({ context: 'Typed, not saved' });
-      const open = dialogs('cancel');
-
-      component.reopen();
-
-      expect(opened(open)).toEqual([UnsavedChangesDialogComponent]);
-      expect(component.form.get('context')?.value).toBe('Typed, not saved');
-      expect(decisionService.updateDecision).not.toHaveBeenCalled();
-    });
-
-    it('Discard puts back the stored text, then opens the status dialog', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      createPage('42');
-      component.form.patchValue({ context: 'Typed, not saved' });
-      component.selectedOwnerId = 8;
-      const open = dialogs('discard');
-
-      component.reopen();
-
-      expect(opened(open)).toEqual([UnsavedChangesDialogComponent, StatusChangeDialogComponent]);
-      expect(component.form.get('context')?.value).toBe(mockDecision.context);
-      expect(component.selectedOwnerId).toBeNull();
-      expect(component.hasUnsavedChanges()).toBeFalse();
-      expect(decisionService.updateDecision).not.toHaveBeenCalled();
-    });
-
-    it('Save saves the typed text first, then opens the status dialog on the saved decision', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      const saved = { ...proposed, context: 'Typed, then saved' };
-      decisionService.updateDecision.and.returnValue(of(saved));
-      createPage('42');
-      component.form.patchValue({ context: 'Typed, then saved' });
-      const open = dialogs('save');
-
-      component.reopen();
-
-      expect((decisionService.updateDecision.calls.mostRecent().args[1] as any).context).toBe('Typed, then saved');
-      expect(opened(open)).toEqual([UnsavedChangesDialogComponent, StatusChangeDialogComponent]);
-      expect((open.calls.mostRecent().args[1] as any).data.decision.context).toBe('Typed, then saved');
-      expect(component.hasUnsavedChanges()).toBeFalse();
-    });
-
-    it('a failed Save opens no status dialog and keeps the text', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
-        status: 500, error: { error: 'Failed' } })));
-      createPage('42');
-      component.form.patchValue({ context: 'Typed, not saved' });
-      const open = dialogs('save');
-
-      component.reopen();
-
-      expect(opened(open)).toEqual([UnsavedChangesDialogComponent]);
-      expect(component.form.get('context')?.value).toBe('Typed, not saved');
-    });
-
-    it('Supersede asks first, and goes nowhere on Cancel', () => {
-      decisionService.getDecision.and.returnValue(of(acceptedAndLocked));
-      createPage('42');
-      component.selectedOwnerId = 8;
-      dialogs('cancel');
-
-      component.startSupersede();
-
-      expect(router.navigate).not.toHaveBeenCalled();
-    });
-
-    it('accepting under "locked" never replaces typed text without a choice', () => {
-      decisionService.getDecision.and.returnValue(of(proposed));
-      createPage('42');
-      component.form.patchValue({ context: 'Typed, not saved' });
-
-      // The status changed (for example in another tab) while text was typed
-      component.onDecisionChanged(acceptedAndLocked);
-      fixture.detectChanges();
-
-      expect(component.form.get('context')?.value).toBe('Typed, not saved');
-      expect(component.lockedTextUnsaved).toBeTrue();
-      expect(fixture.nativeElement.querySelector('[data-testid="locked-text-unsaved"]').textContent).toContain(LOCKED);
-
-      component.discardTextChanges();
-      fixture.detectChanges();
-      expect(component.form.get('context')?.value).toBe(mockDecision.context);
-      expect(fixture.nativeElement.querySelector('[data-testid="locked-text-unsaved"]')).toBeNull();
-    });
-
-    it('keeps the typed text when a save is refused because the decision was locked meanwhile', () => {
+    function refuseAsLocked(): void {
       decisionService.getDecision.and.returnValue(of(proposed));
       decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
         status: 409, error: { error: LOCKED, code: 'text_locked', fields: ['context'] } })));
-      decisionService.getStatusRules.and.returnValue(of(acceptedAndLocked.status_rules!));
+      decisionService.getStatusRules.and.returnValue(of(lockedRules));
       createPage('42');
       component.form.patchValue({ context: 'Typed, not saved' });
-
       component.onSubmit();
       fixture.detectChanges();
+    }
+
+    it('keeps the typed text when a save is refused because the decision was locked meanwhile', () => {
+      refuseAsLocked();
 
       expect(component.form.get('context')?.value).toBe('Typed, not saved');
       expect(component.textLocked).toBeTrue();
       expect(component.lockedTextUnsaved).toBeTrue();
       expect(component.hasUnsavedChanges()).toBeTrue();
+      expect(router.navigate).not.toHaveBeenCalled();
       // Saving again would drop the text: refused until the person chooses
       decisionService.updateDecision.calls.reset();
       component.onSubmit();
       expect(decisionService.updateDecision).not.toHaveBeenCalled();
+    });
+
+    it('keeps the typed text in the fields with a notice until the saved text is put back', () => {
+      refuseAsLocked();
+      const root: HTMLElement = fixture.nativeElement;
+
+      expect(component.showLockedText).toBeFalse();
+      expect(root.querySelector('[data-testid="locked-text-unsaved"]')!.textContent).toContain(LOCKED);
+      expect((root.querySelector('[data-testid="context-input"]') as HTMLTextAreaElement).value).toBe('Typed, not saved');
+      expect(root.querySelector('[data-testid="locked-text"]')).toBeNull();
+
+      component.discardTextChanges();
+      fixture.detectChanges();
+
+      expect(component.form.get('context')?.value).toBe(mockDecision.context);
+      expect(root.querySelector('[data-testid="locked-text-unsaved"]')).toBeNull();
+      expect(root.querySelector('[data-testid="locked-text"]')).not.toBeNull();
+      expect(root.querySelector('textarea')).toBeNull();
+    });
+  });
+
+  describe('the form page', () => {
+    it('reads "New decision" when creating', () => {
+      createPage();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="form-title"]').textContent.trim()).toBe('New decision');
+    });
+
+    it('reads "Edit decision" when editing an existing decision', () => {
+      createPage('42');
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="form-title"]').textContent.trim()).toBe('Edit decision');
+      expect(fixture.nativeElement.textContent).not.toContain('Edit Decision');
+    });
+
+    it('Cancel goes back to the decision page when editing', () => {
+      createPage('42');
+      fixture.detectChanges();
+
+      (fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]') as HTMLButtonElement).click();
+
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', '42']);
+      expect(decisionService.updateDecision).not.toHaveBeenCalled();
+    });
+
+    it('Cancel goes back to the list when creating', () => {
+      createPage();
+      fixture.detectChanges();
+
+      (fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]') as HTMLButtonElement).click();
+
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com']);
+      expect(decisionService.createDecision).not.toHaveBeenCalled();
+    });
+
+    it('a successful save goes to the decision page and says the changes were saved', () => {
+      decisionService.updateDecision.and.returnValue(of({ ...mockDecision, title: 'Renamed' }));
+      createPage('42');
+
+      component.form.patchValue({ title: 'Renamed' });
+      component.onSubmit();
+
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 42]);
+      expect((component as any).snackBar.open).toHaveBeenCalledWith('Changes saved', 'Close', jasmine.anything());
+      expect(component.hasUnsavedChanges()).toBeFalse();
+    });
+
+    it('a failed save stays on the form', () => {
+      decisionService.updateDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 500, error: { error: 'Failed' } })));
+      createPage('42');
+
+      component.form.patchValue({ title: 'Renamed' });
+      component.onSubmit();
+
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(component.form.get('title')?.value).toBe('Renamed');
+    });
+
+    it('a successful create says so and opens the new decision', () => {
+      decisionService.createDecision.and.returnValue(of({ ...mockDecision, id: 99 }));
+      createPage();
+
+      component.form.patchValue({ title: 'New one' });
+      component.onSubmit();
+
+      expect((component as any).snackBar.open).toHaveBeenCalledWith('Decision created', 'Close', jasmine.anything());
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99]);
+    });
+
+    it('grows the text boxes with their text instead of a fixed number of rows', () => {
+      createPage('42');
+      fixture.detectChanges();
+
+      const autosized = fixture.debugElement.queryAll(By.directive(CdkTextareaAutosize));
+      expect(autosized.map((el) => el.nativeElement.getAttribute('data-testid')))
+        .toEqual(['context-input', 'decision-input', 'consequences-input']);
+      for (const el of autosized) {
+        const directive = el.injector.get(CdkTextareaAutosize);
+        const key = el.nativeElement.getAttribute('data-testid');
+        expect(directive.enabled).withContext(key).toBeTrue();
+        // Starts at four lines and has no upper limit: the box grows with the text
+        expect(directive.minRows).withContext(key).toBe(4);
+        expect(directive.maxRows).withContext(key).toBeFalsy();
+      }
+    });
+
+    it('shows no required asterisk on the title label', () => {
+      createPage();
+      fixture.detectChanges();
+
+      const titleField: HTMLElement = fixture.nativeElement.querySelector('input[formcontrolname="title"]').closest('mat-form-field');
+      expect(titleField.querySelector('.mat-mdc-form-field-required-marker')).toBeNull();
+      expect(titleField.querySelector('mat-label')!.textContent!.trim()).toBe('Title');
+      expect(titleField.querySelector('label')!.textContent).not.toContain('*');
+    });
+
+    it('shows Save and Cancel to members and the read-only notice to a master account', () => {
+      createPage('42');
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="save-decision-button"]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="read-only-notice"]')).toBeNull();
     });
   });
 });

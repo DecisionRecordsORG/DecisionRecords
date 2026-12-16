@@ -32,8 +32,8 @@ interface HistoryRow {
              (click)="toggle(i)" (keydown.enter)="toggle(i)" (keydown.space)="toggle(i); $event.preventDefault()">
           <div class="history-entry-header">
             <div class="history-entry-date">
-              <span class="date-primary">{{ row.item.changed_at | date:'MMM d, yyyy' }}</span>
-              <span class="date-secondary">{{ row.item.changed_at | date:'h:mm a' }}</span>
+              <span class="date-primary">{{ row.item.changed_at | date:'d MMM y' }}</span>
+              <span class="date-secondary">{{ row.item.changed_at | date:'HH:mm' }}</span>
             </div>
             <mat-icon class="expand-icon">{{ expandedIndex === i ? 'expand_less' : 'expand_more' }}</mat-icon>
           </div>

@@ -8,8 +8,11 @@ It can be referenced after context compaction to continue implementation.
 ### Setup
 - **Framework**: Playwright with TypeScript
 - **Location**: `/e2e/` directory at project root
-- **Backend**: Flask app on `localhost:5001`
+- **Backend**: Flask app on `localhost:5002`
 - **Frontend**: Angular app on `localhost:4200`
+- **Other ports**: with servers you started yourself (`E2E_SERVERS_STARTED=1`), set
+  `E2E_BASE_URL` (frontend, e.g. `http://localhost:4310`) and `E2E_API_URL` (backend,
+  e.g. `http://127.0.0.1:5310`); the frontend's proxy must point at the same backend
 
 ### Test Database
 Tests use an isolated SQLite database to avoid affecting real data.
