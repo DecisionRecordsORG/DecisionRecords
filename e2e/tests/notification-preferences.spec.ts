@@ -155,6 +155,11 @@ test.describe('Notification preferences: spaces', () => {
     await expect(list.getByRole('checkbox', { name: 'People' })).not.toBeChecked();
     await expect(toggle(page, 'notify-create-toggle')).not.toBeChecked();
 
+    // Unticking the last space saves nothing and says what still applies
+    await list.getByRole('checkbox', { name: 'Finance' }).uncheck();
+    await expect(page.getByTestId('notify-spaces-none')).toHaveText(
+      'You still get emails about Finance until you tick another space or choose all spaces.');
+
     // Back to all spaces
     const all = savedPreferences(page);
     await part.getByRole('radio', { name: 'All spaces' }).check();

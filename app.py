@@ -8,6 +8,7 @@ import traceback
 import threading
 import mimetypes
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.exc import IntegrityError
 
 from flask import Flask, Response, render_template, request, jsonify, session, redirect, url_for, g, send_from_directory, make_response
 from werkzeug.exceptions import HTTPException
@@ -4554,6 +4555,10 @@ def api_get_subscription():
     return jsonify(subscription.to_dict())
 
 
+# Most spaces one person can choose (checked on the list as sent, before anything is built from it)
+MAX_SUBSCRIPTION_SPACES = 500
+
+
 def _parse_subscription_spaces(data):
     """Validate space_scope and space_ids of a preferences save.
 
@@ -4571,14 +4576,15 @@ def _parse_subscription_spaces(data):
         return scope, [], None
 
     raw_ids = data.get('space_ids')
-    if not isinstance(raw_ids, list) or not all(
-            isinstance(value, int) and not isinstance(value, bool) for value in raw_ids):
+    if not isinstance(raw_ids, list):
+        return None, None, 'space_ids must be a list of space ids'
+    if len(raw_ids) > MAX_SUBSCRIPTION_SPACES:
+        return None, None, 'Too many spaces'
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in raw_ids):
         return None, None, 'space_ids must be a list of space ids'
     space_ids = sorted(set(raw_ids))
     if not space_ids:
         return None, None, 'Choose at least one space, or choose all spaces'
-    if len(space_ids) > 500:
-        return None, None, 'Too many spaces'
     tenant = get_current_tenant()
     found = {row[0] for row in db.session.query(Space.id).filter(
         Space.id.in_(space_ids), Space.tenant_id == tenant.id).all()} if tenant else set()
@@ -4603,10 +4609,30 @@ def api_update_subscription():
     if error:
         return jsonify({'error': error}), 400
 
-    subscription = Subscription.query.filter_by(user_id=g.current_user.id).first()
+    # Two saves at the same moment (a switch and a space choice, or two quick
+    # ticks) can both create the row or both write the same link. The loser
+    # gets an IntegrityError: roll back and apply its change once more on top
+    # of what the other save wrote; if that fails too, ask for a reload.
+    for attempt in range(2):
+        try:
+            subscription = _save_subscription(g.current_user.id, data, scope, space_ids)
+            return jsonify(subscription.to_dict())
+        except IntegrityError:
+            db.session.rollback()
+            logger.info('Notification preferences: a concurrent save got there first (attempt %d)', attempt + 1)
+    return jsonify({'error': 'Your preferences were changed somewhere else at the same moment. '
+                             'Reload the page and try again.'}), 409
+
+
+def _save_subscription(user_id, data, scope, space_ids):
+    """Apply a validated preferences save and commit it. Returns the Subscription.
+    Raises IntegrityError when a concurrent save created the same row or link."""
+    # Lock the person's row (where it exists) so that two saves replace the
+    # chosen spaces one after the other; SQLite ignores FOR UPDATE
+    subscription = Subscription.query.filter_by(user_id=user_id).with_for_update().first()
 
     if not subscription:
-        subscription = Subscription(user_id=g.current_user.id)
+        subscription = Subscription(user_id=user_id)
         db.session.add(subscription)
 
     if 'notify_on_create' in data:
@@ -4619,13 +4645,12 @@ def api_update_subscription():
     if scope is not None:
         subscription.space_scope = scope
         # The chosen spaces are replaced as a whole; with 'all' none are kept
-        SubscriptionSpace.query.filter_by(user_id=g.current_user.id).delete(synchronize_session=False)
+        SubscriptionSpace.query.filter_by(user_id=user_id).delete(synchronize_session=False)
         for space_id in space_ids:
-            db.session.add(SubscriptionSpace(user_id=g.current_user.id, space_id=space_id))
+            db.session.add(SubscriptionSpace(user_id=user_id, space_id=space_id))
 
     db.session.commit()
-
-    return jsonify(subscription.to_dict())
+    return subscription
 
 
 @app.route('/api/user/dismiss-admin-onboarding', methods=['POST'])

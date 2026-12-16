@@ -37,13 +37,13 @@ import { SpaceService } from '../../services/space.service';
 
         <mat-radio-group class="scope-choice" [value]="scope" (change)="chooseScope($event.value)"
                          aria-labelledby="notify-spaces-legend" aria-describedby="notify-spaces-hint">
-          <mat-radio-button value="all" data-testid="notify-spaces-all" [disabled]="saving">
+          <mat-radio-button value="all" data-testid="notify-spaces-all" aria-describedby="notify-spaces-all-hint">
             All spaces
           </mat-radio-button>
-          <p class="option-hint">
+          <p class="option-hint" id="notify-spaces-all-hint">
             Every decision in your organisation, including spaces added later and decisions that are not in a space.
           </p>
-          <mat-radio-button value="selected" data-testid="notify-spaces-selected" [disabled]="saving">
+          <mat-radio-button value="selected" data-testid="notify-spaces-selected">
             Only the spaces I choose
           </mat-radio-button>
         </mat-radio-group>
@@ -62,7 +62,7 @@ import { SpaceService } from '../../services/space.service';
           <div class="space-list" role="group" aria-labelledby="notify-spaces-list-label">
             <p class="list-label" id="notify-spaces-list-label">Spaces to hear about</p>
             @for (space of spaces; track space.id) {
-              <mat-checkbox [checked]="isChosen(space.id)" [disabled]="saving"
+              <mat-checkbox [checked]="isChosen(space.id)"
                             (change)="toggleSpace(space.id, $event.checked)"
                             [attr.data-testid]="'notify-space-' + space.id">
                 {{ space.name }}
@@ -71,9 +71,7 @@ import { SpaceService } from '../../services/space.service';
           </div>
 
           @if (chosen.size === 0 && !spacesGone) {
-            <p class="hint" role="status" data-testid="notify-spaces-none">
-              Tick at least one space to save this choice. Until you do, your emails stay as they were.
-            </p>
+            <p class="hint" role="status" data-testid="notify-spaces-none">{{ stillActiveMessage }}</p>
           }
         }
       </fieldset>
@@ -161,6 +159,8 @@ export class NotificationSpacesComponent implements OnInit {
   /** The choice as the server last reported it, to go back to when a save fails. */
   private savedScope: SpaceScope = 'all';
   private savedIds: number[] = [];
+  /** A change made while a save was on its way: sent when that save is answered (the latest wins). */
+  private pending: Partial<Subscription> | null = null;
 
   constructor(
     private spaceService: SpaceService,
@@ -168,14 +168,22 @@ export class NotificationSpacesComponent implements OnInit {
     private snackBar: MatSnackBar
   ) {}
 
+  /**
+   * The preferences from the parent, which passes a new object after every save (its switches' too).
+   * An unsaved choice on screen (spaces chosen but none ticked yet, or a change waiting to be sent)
+   * is kept; otherwise the screen follows the server.
+   */
   @Input() set subscription(value: Subscription | null) {
     if (!value) {
       return;
     }
+    const keepScreen = this.hasUnsavedChoice();
     this.savedScope = value.space_scope === 'selected' ? 'selected' : 'all';
     this.savedIds = [...(value.space_ids || [])];
     this.spacesGone = !!value.spaces_no_longer_exist;
-    this.resetToSaved();
+    if (!keepScreen) {
+      this.resetToSaved();
+    }
   }
 
   ngOnInit(): void {
@@ -193,6 +201,17 @@ export class NotificationSpacesComponent implements OnInit {
   /** Shown when there is a choice to make, or when the person has already made one. */
   get visible(): boolean {
     return this.spacesLoaded && (this.spaces.length > 1 || this.savedScope === 'selected');
+  }
+
+  /** What still decides the emails while "Only the spaces I choose" has nothing ticked. */
+  get stillActiveMessage(): string {
+    if (this.savedScope === 'selected') {
+      const names = this.spaces.filter(space => this.savedIds.includes(space.id)).map(space => space.name);
+      if (names.length) {
+        return `You still get emails about ${this.listOf(names)} until you tick another space or choose all spaces.`;
+      }
+    }
+    return 'You still get emails about every space until you tick at least one.';
   }
 
   isChosen(spaceId: number): boolean {
@@ -221,22 +240,52 @@ export class NotificationSpacesComponent implements OnInit {
     }
   }
 
+  private listOf(names: string[]): string {
+    return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }
+
+  private hasUnsavedChoice(): boolean {
+    if (this.pending) {
+      return true;
+    }
+    if (this.scope !== this.savedScope) {
+      return true;
+    }
+    return this.scope === 'selected' && (
+      this.chosen.size !== this.savedIds.length || this.savedIds.some(id => !this.chosen.has(id)));
+  }
+
   private resetToSaved(): void {
     this.scope = this.savedScope;
     this.chosen = new Set(this.savedIds);
   }
 
+  /**
+   * Save at once. The controls stay usable (and keep the keyboard focus) while a save is on its
+   * way: a further change waits and is sent when the first is answered.
+   */
   private save(change: Partial<Subscription>): void {
+    if (this.saving) {
+      this.pending = change;
+      return;
+    }
     this.saving = true;
     this.authService.updateSubscription(change).subscribe({
       next: (subscription) => {
         this.saving = false;
         this.subscription = subscription;
         this.saved.emit(subscription);
-        this.snackBar.open('Preferences saved', 'Close', { duration: 2000 });
+        const next = this.pending;
+        this.pending = null;
+        if (next) {
+          this.save(next);
+        } else {
+          this.snackBar.open('Preferences saved', 'Close', { duration: 2000 });
+        }
       },
       error: (error) => {
         this.saving = false;
+        this.pending = null;
         this.resetToSaved();
         const message = error?.error?.error || 'Failed to save preferences';
         this.snackBar.open(message, 'Close', { duration: 4000 });

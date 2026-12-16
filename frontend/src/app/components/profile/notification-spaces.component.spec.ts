@@ -118,7 +118,8 @@ describe('NotificationSpacesComponent', () => {
     await open(preferences(), [GENERAL, FINANCE, PEOPLE]);
     choose('notify-spaces-selected');
     http.expectNone({ method: 'PUT', url: '/api/user/subscription' });
-    expect(element('notify-spaces-none')!.textContent).toContain('Tick at least one space');
+    expect(element('notify-spaces-none')!.textContent).toContain(
+      'You still get emails about every space until you tick at least one.');
 
     tick(3);
     expectSave({ space_scope: 'selected', space_ids: [3] }, preferences({ space_scope: 'selected', space_ids: [3] }));
@@ -132,11 +133,72 @@ describe('NotificationSpacesComponent', () => {
     expect(boxChecked(3)).toBeTrue();
   });
 
-  it('does not save when the last space is unticked', async () => {
+  it('does not save when the last space is unticked, and says which spaces still count', async () => {
     await open(preferences({ space_scope: 'selected', space_ids: [2] }), [GENERAL, FINANCE]);
     tick(2);
     http.expectNone({ method: 'PUT', url: '/api/user/subscription' });
-    expect(element('notify-spaces-none')).not.toBeNull();
+    expect(element('notify-spaces-none')!.textContent!.trim()).toBe(
+      'You still get emails about Finance until you tick another space or choose all spaces.');
+  });
+
+  it('names every space still in force', async () => {
+    await open(preferences({ space_scope: 'selected', space_ids: [2, 3] }), [GENERAL, FINANCE, PEOPLE]);
+    tick(2);
+    expectSave({ space_scope: 'selected', space_ids: [3] }, preferences({ space_scope: 'selected', space_ids: [3] }));
+    tick(3);
+    expect(element('notify-spaces-none')!.textContent).toContain('You still get emails about People until');
+    component.subscription = preferences({ space_scope: 'selected', space_ids: [2, 3] });
+    // (a reassignment from the parent with a different saved choice: the unticked screen is kept)
+    fixture.detectChanges();
+    expect(element('notify-spaces-none')!.textContent).toContain('Finance and People');
+  });
+
+  it("keeps an unsaved choice when the parent's switch save passes the preferences again", async () => {
+    await open(preferences(), [GENERAL, FINANCE]);
+    choose('notify-spaces-selected');
+    // The switches above saved: the parent hands over the server's answer, still "all"
+    fixture.componentRef.setInput('subscription', preferences({ notify_on_update: true }));
+    fixture.detectChanges();
+    expect(radioChecked('notify-spaces-selected')).toBeTrue();
+    expect(element('notify-space-2')).not.toBeNull();
+    tick(2);
+    expectSave({ space_scope: 'selected', space_ids: [2] }, preferences({ space_scope: 'selected', space_ids: [2] }));
+  });
+
+  it('keeps the keyboard focus on a ticked checkbox while and after it is saved', async () => {
+    await open(preferences({ space_scope: 'selected', space_ids: [2] }), [GENERAL, FINANCE, PEOPLE]);
+    const box = element('notify-space-3')!.querySelector('input') as HTMLInputElement;
+    box.focus();
+    box.click();
+    fixture.detectChanges();
+    expect(box.disabled).toBeFalse();
+    expect(document.activeElement).toBe(box);
+    expectSave({ space_scope: 'selected', space_ids: [2, 3] },
+      preferences({ space_scope: 'selected', space_ids: [2, 3] }));
+    expect(document.activeElement).toBe(element('notify-space-3')!.querySelector('input'));
+    expect(boxChecked(3)).toBeTrue();
+  });
+
+  it('sends a change made during a save once that save is answered', async () => {
+    await open(preferences({ space_scope: 'selected', space_ids: [2] }), [GENERAL, FINANCE, PEOPLE]);
+    tick(3);
+    const first = http.expectOne({ method: 'PUT', url: '/api/user/subscription' });
+    tick(1);  // while the first save is on its way
+    http.expectNone({ method: 'PUT', url: '/api/user/subscription' });
+    first.flush(preferences({ space_scope: 'selected', space_ids: [2, 3] }));
+    fixture.detectChanges();
+    expect(boxChecked(1)).toBeTrue();  // the screen keeps the newer change
+    expectSave({ space_scope: 'selected', space_ids: [2, 3, 1] },
+      preferences({ space_scope: 'selected', space_ids: [1, 2, 3] }));
+    expect([boxChecked(1), boxChecked(2), boxChecked(3)]).toEqual([true, true, true]);
+  });
+
+  it('ties the All spaces explanation to its radio button', async () => {
+    await open(preferences(), [GENERAL, FINANCE]);
+    const input = element('notify-spaces-all')!.querySelector('input')!;
+    const hint = fixture.nativeElement.querySelector('#notify-spaces-all-hint');
+    expect(input.getAttribute('aria-describedby')).toContain('notify-spaces-all-hint');
+    expect(hint.textContent).toContain('Every decision in your organisation');
   });
 
   it('saves All spaces at once', async () => {

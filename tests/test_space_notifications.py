@@ -16,6 +16,8 @@ Decision emails by space: each person chooses "All spaces" (the default) or
 
 Emails are recorded with tests/email_capture.py; nothing is sent.
 """
+from unittest.mock import patch
+
 import pytest
 
 import decision_lifecycle
@@ -178,6 +180,18 @@ class TestRecipients:
         announce_new(decision_by(author, [finance]))
 
         assert recipients(sent) == [f'finance@{ACME}']
+
+    def test_an_existing_decision_in_a_chosen_space_does_not_open_the_door_to_others(self, sent):
+        """The match is about this decision's spaces, not about any decision in a chosen space."""
+        finance, people = space(ACME, 'Finance'), space(ACME, 'People')
+        author = member(f'author@{ACME}', **QUIET)
+        member(f'finance@{ACME}', spaces=[finance])
+        decision_by(author, [finance], title='Already in Finance')
+
+        announce_new(decision_by(author, [people], title='In People'))
+        announce_new(decision_by(author, [], title='In no space'))
+
+        assert sent == []
 
     def test_a_decision_in_no_space_goes_only_to_all_spaces_people(self, sent):
         finance = space(ACME, 'Finance')
@@ -436,6 +450,83 @@ class TestApi:
         assert response.status_code == 400
         db.session.expire_all()
         assert Subscription.query.filter_by(user_id=user.id).one().notify_on_create is True
+
+    def test_a_list_longer_than_the_cap_is_refused_before_anything_is_built(self, api_app):
+        user = member(f'pat@{ACME}')
+        too_many = ['not-an-id'] * 501  # refused for its length, before its contents are read
+        response = sign_in(api_app, user).put('/api/user/subscription', json={
+            'space_scope': 'selected', 'space_ids': too_many})
+        assert response.status_code == 400
+        assert response.get_json()['error'] == 'Too many spaces'
+
+    def test_a_save_that_loses_a_race_is_applied_again_on_top_of_the_winner(self, api_app):
+        """The first attempt meets the row or link another save has just written (IntegrityError);
+        the change is applied once more and saved."""
+        import app as app_module
+        from sqlalchemy.exc import IntegrityError
+        finance = space(ACME, 'Finance')
+        user = member(f'pat@{ACME}')
+        client = sign_in(api_app, user)
+        real = app_module._save_subscription
+        calls = []
+
+        def first_loses(user_id, data, scope, space_ids):
+            calls.append(user_id)
+            if len(calls) == 1:
+                # The other save wins: it creates the row with a switch change
+                db.session.add(Subscription(user_id=user_id, notify_on_update=True))
+                db.session.commit()
+                raise IntegrityError('INSERT INTO subscriptions', {}, Exception('UNIQUE constraint failed'))
+            return real(user_id, data, scope, space_ids)
+
+        with patch.object(app_module, '_save_subscription', side_effect=first_loses):
+            response = client.put('/api/user/subscription', json={'space_scope': 'selected', 'space_ids': [finance.id]})
+
+        assert response.status_code == 200, response.data
+        assert len(calls) == 2
+        body = response.get_json()
+        assert (body['space_scope'], body['space_ids']) == ('selected', [finance.id])
+        assert body['notify_on_update'] is True  # the winner's change is kept
+        assert Subscription.query.filter_by(user_id=user.id).count() == 1
+
+    def test_a_save_that_loses_twice_is_answered_409(self, api_app):
+        import app as app_module
+        from sqlalchemy.exc import IntegrityError
+        finance = space(ACME, 'Finance')
+        user = member(f'pat@{ACME}')
+        client = sign_in(api_app, user)
+
+        def always_loses(*args):
+            raise IntegrityError('INSERT INTO subscription_spaces', {}, Exception('UNIQUE constraint failed'))
+
+        with patch.object(app_module, '_save_subscription', side_effect=always_loses) as save:
+            response = client.put('/api/user/subscription', json={'space_scope': 'selected', 'space_ids': [finance.id]})
+
+        assert response.status_code == 409
+        assert 'Reload the page and try again' in response.get_json()['error']
+        assert save.call_count == 2
+
+    def test_a_real_duplicate_link_raises_integrity_error_inside_the_save(self, api_app):
+        """_save_subscription itself: a link written by someone else between its delete and its
+        insert surfaces as IntegrityError (which the route retries), not as a silent duplicate."""
+        import app as app_module
+        from sqlalchemy.exc import IntegrityError
+        finance = space(ACME, 'Finance')
+        user = member(f'pat@{ACME}', spaces=[finance])
+
+        with api_app.test_request_context():
+            original_add = db.session.add
+
+            def add_twice(obj):
+                original_add(obj)
+                if isinstance(obj, SubscriptionSpace):
+                    original_add(SubscriptionSpace(user_id=obj.user_id, space_id=obj.space_id))
+
+            with patch.object(db.session, 'add', side_effect=add_twice):
+                with pytest.raises(IntegrityError):
+                    app_module._save_subscription(user.id, {}, 'selected', [finance.id])
+            db.session.rollback()
+        assert SubscriptionSpace.query.filter_by(user_id=user.id).count() == 1
 
     def test_a_body_that_is_not_an_object_is_refused(self, api_app):
         user = member(f'pat@{ACME}')
