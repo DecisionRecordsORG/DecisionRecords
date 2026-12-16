@@ -4029,6 +4029,16 @@ def api_update_decision(decision_id):
     if relationships_changed:
         has_changes = True
 
+    # A change to the spaces alone is a change too (it used to be answered 200 unsaved)
+    spaces_changed = False
+    if isinstance(data.get('space_ids'), list):
+        try:
+            spaces_changed = set(data['space_ids']) != {link.space_id for link in decision.space_links}
+        except TypeError:
+            return jsonify({'error': 'space_ids must be a list of space ids'}), 400
+    if spaces_changed:
+        has_changes = True
+
     if not has_changes:
         return jsonify(_decision_payload(decision, g.current_user))
 
@@ -4039,13 +4049,8 @@ def api_update_decision(decision_id):
         also_changed.append('owner')
     if relationships_changed:
         also_changed.append('relationships')
-    if isinstance(data.get('space_ids'), list):
-        current_space_ids = {link.space_id for link in decision.space_links}
-        try:
-            if set(data['space_ids']) != current_space_ids:
-                also_changed.append('spaces')
-        except TypeError:
-            pass  # not a list of ids: apply_decision_space_links refuses it below
+    if spaces_changed:
+        also_changed.append('spaces')
     field_changes = {
         field: sanitized[field]
         for field in ('title', 'context', 'decision', 'consequences')

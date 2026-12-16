@@ -120,7 +120,7 @@ test.describe('Decision comments', () => {
     await expect(item.locator('[data-testid="comment-author"]')).toHaveText('Test User');
     await expect(item.locator('[data-testid="comment-date"]')).toHaveText(today());
     await expect(item.locator('[data-testid="comment-channel"]')).toHaveCount(0);
-    const body = await item.locator('[data-testid="comment-text"]').evaluate((element) => element.textContent);
+    const body = await item.locator('[data-testid="comment-text"]').evaluate((element) => (element as HTMLElement).innerText);
     expect(body).toBe('We checked this with the night shift.\nThey agree, with one change to the rota.');
     await expect(page.locator('[data-testid="comments-count"]')).toContainText('1');
     await expect(page.locator('[data-testid="comments-empty"]')).toHaveCount(0);
@@ -213,5 +213,33 @@ test.describe('Decision comments', () => {
     await expect(comments(page).nth(0).locator('[data-testid="comment-author"]')).toHaveText('Test Admin');
     await expect(comments(page).nth(0).locator('[data-testid="comment-channel"]')).toHaveText('via an AI client');
     await expect(comments(page).nth(1).locator('[data-testid="comment-channel"]')).toHaveCount(0);
+  });
+
+  test('formatting: stored formatting in a comment shows as formatting, and hostile markup does nothing', async ({ page }) => {
+    const created = await createDecision(admin, 'Comments formatting ' + Date.now());
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+    const response = await (await request.newContext({ baseURL: API_URL })).post('/api/test/add-comment', {
+      data: {
+        decision_id: created.id, email: ADMIN, channel: 'web',
+        body: 'Agreed, <b>with one change</b>:\n<ul><li>night team first</li><li>review in March</li></ul>'
+          + 'See <a href="https://example.org/rota">the rota</a> and <code>rota.csv</code>.'
+          + '<img src=x onerror="alert(1)"><a href="javascript:alert(1)">not a link</a>'
+      }
+    });
+    expect(response.status(), await response.text()).toBe(201);
+
+    await loginAsUser(page, MEMBER, PASSWORD);
+    await openDecisionPage(page, created.id);
+    const body = comments(page).first().locator('[data-testid="comment-text"]');
+    await expect(body.locator('b')).toHaveText('with one change');
+    await expect(body.locator('ul > li')).toHaveText(['night team first', 'review in March']);
+    await expect(body.locator('a')).toHaveCount(1);
+    await expect(body.locator('a')).toHaveAttribute('href', 'https://example.org/rota');
+    await expect(body.locator('code')).toHaveText('rota.csv');
+    await expect(body.locator('img, script, [onerror]')).toHaveCount(0);
+    await expect(body).toContainText('not a link');
+    await expect(body).not.toContainText('<b>');
+    expect(dialogs).toEqual([]);
   });
 });

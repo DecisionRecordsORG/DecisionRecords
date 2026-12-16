@@ -11,6 +11,7 @@ import { DecisionService } from '../../services/decision.service';
 import { CommentChannel, DecisionComment } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecisionTextPipe } from '../shared/decision-text';
 import { channelText } from '../shared/decision-status';
 
 /** The server's limit (decision_comments.MAX_LENGTH), counted on what was written. */
@@ -40,7 +41,7 @@ export function commentLength(text: string): number {
   selector: 'app-decision-comments',
   standalone: true,
   imports: [CommonModule, MatButtonModule, MatDialogModule, MatSnackBarModule, TextFieldModule,
-            DecodeEntitiesPipe],
+            DecodeEntitiesPipe, DecisionTextPipe],
   template: `
     <section class="comments" aria-labelledby="comments-heading" data-testid="decision-comments">
       <!-- Read as "Comments, 5": the visible number is hidden from screen readers, the text is not -->
@@ -68,7 +69,9 @@ export function commentLength(text: string): number {
                           (click)="confirmDelete(comment)">Delete</button>
                 }
               </div>
-              <p class="comment-text" data-testid="comment-text">{{ comment.body | decodeEntities }}</p>
+              <!-- Stored formatting shown as formatting: the decision page's renderer, bound through
+                   Angular's own sanitiser (never bypassSecurityTrust*); compact styles in styles.scss -->
+              <div class="comment-text decision-text" data-testid="comment-text" [innerHTML]="comment.body | decisionText"></div>
             </li>
           }
         </ol>
@@ -229,8 +232,6 @@ export function commentLength(text: string): number {
       margin: 4px 0 0;
       font-size: 15px;
       line-height: 1.6;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
     }
 
     .comment-form { display: flex; flex-direction: column; }

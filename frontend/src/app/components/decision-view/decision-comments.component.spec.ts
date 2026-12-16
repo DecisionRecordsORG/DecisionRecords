@@ -112,12 +112,39 @@ describe('DecisionCommentsComponent', () => {
     expect(byTestId(root, 'comments-empty')).toBeNull();
   });
 
-  it('keeps line breaks and shows stored text decoded, never as HTML', () => {
+  it('keeps line breaks and shows escaped text as text', () => {
     const root = render([comment({ body: 'Line one\nR&amp;D says 5 &lt; 6 &lt;b&gt;bold&lt;/b&gt;' })]);
     const body = byTestId(root, 'comment-text')!;
-    expect(body.textContent).toBe('Line one\nR&D says 5 < 6 <b>bold</b>');
+    expect(body.innerHTML).toBe('<p>Line one<br>R&amp;D says 5 &lt; 6 &lt;b&gt;bold&lt;/b&gt;</p>');
+    expect(body.textContent).toBe('Line oneR&D says 5 < 6 <b>bold</b>');
     expect(body.querySelector('b')).toBeNull();
-    expect(getComputedStyle(body).whiteSpace).toBe('pre-wrap');
+  });
+
+  it('shows stored formatting as formatting: bold, a list and a link', () => {
+    const root = render([comment({
+      body: 'Agreed, <b>with one change</b>:\n<ul><li>night team first</li><li>review in March</li></ul>'
+        + 'See <a href="https://example.org/rota">the rota</a>.'
+    })]);
+    const body = byTestId(root, 'comment-text')!;
+    expect(body.classList).toContain('decision-text');
+    expect(text(body.querySelector('b'))).toBe('with one change');
+    expect(Array.from(body.querySelectorAll('ul > li')).map((li) => text(li))).toEqual(['night team first', 'review in March']);
+    const link = body.querySelector('a')!;
+    expect(link.getAttribute('href')).toBe('https://example.org/rota');
+    expect(link.getAttribute('rel')).toContain('noopener');
+  });
+
+  it('never runs or keeps hostile markup', () => {
+    const root = render([comment({
+      body: '<a href="javascript:alert(1)">click</a> <img src=x onerror="alert(1)"> '
+        + '<b onclick="alert(1)">bold</b> <script>alert(1)</script>&lt;script&gt;'
+    })]);
+    const body = byTestId(root, 'comment-text')!;
+    expect(body.querySelector('script, img, [onclick], [onerror], [href^="javascript"]')).toBeNull();
+    expect(body.querySelector('a')).toBeNull();
+    expect(text(body.querySelector('b'))).toBe('bold');
+    expect(body.textContent).toContain('click');
+    expect(body.textContent).toContain('<script>');
   });
 
   it('names the channel when the comment did not come from the web app', () => {
