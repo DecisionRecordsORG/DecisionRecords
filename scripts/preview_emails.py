@@ -62,7 +62,11 @@ def _capture(notifications, call):
     def record(config, to, subject, html_content, text_content=None):
         sent.append((subject, html_content, text_content or ''))
         return True
-    with patch.object(notifications, 'send_email', side_effect=record):
+    def batch(config, messages):  # the emails about a decision go out as one batch
+        for to, subject, html_content, text_content in messages:
+            record(config, to, subject, html_content, text_content)
+    with patch.object(notifications, 'send_email', side_effect=record), \
+            patch.object(notifications, 'deliver_decision_emails', side_effect=batch):
         call()
     return sent
 
@@ -98,13 +102,16 @@ def render(out_dir: Path) -> list:
             AuthConfig(domain=riverside.domain, tenant_prefix='RDC'),
         ])
 
+        nothing = dict(notify_on_create=False, notify_on_update=False, notify_on_status_change=False)
+
         def person(email, name, **subscription):
+            # Without a saved choice a member gets the default emails; the people
+            # who act here choose none, so each email goes to one reader
             user = User(email=email, sso_domain=email.split('@')[1], auth_type='local')
             user.set_name(full_name=name)
             db.session.add(user)
             db.session.flush()
-            if subscription:
-                db.session.add(Subscription(user_id=user.id, **subscription))
+            db.session.add(Subscription(user_id=user.id, **(subscription or nothing)))
             return user
 
         everything = dict(notify_on_create=True, notify_on_update=True, notify_on_status_change=True)

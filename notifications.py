@@ -4,6 +4,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -38,74 +39,162 @@ def _url(value):
     return html.escape(str(value), quote=True) if value is not None else ''
 
 
+def _secret_store_smtp_credentials():
+    """The SMTP login of the system email settings: (username, password).
+
+    Enterprise reads them from the secret store (which falls back to the
+    environment). The Community Edition has no secret store: the login is
+    SMTP_USERNAME and SMTP_PASSWORD from the environment, the same values the
+    super admin's System Email page checks before it saves.
+    """
+    try:
+        from ee.backend.azure.keyvault_client import keyvault_client
+    except ImportError:
+        return os.environ.get('SMTP_USERNAME'), os.environ.get('SMTP_PASSWORD')
+    return keyvault_client.get_smtp_credentials()
+
+
+def system_email_config():
+    """The email settings that send system mail, or None.
+
+    System mail is everything that is not about a decision: verification, set-up
+    and recovery links, access-request mail, the welcome and sign-up notices,
+    contact, feedback and sponsorship messages. It goes out with the system
+    email settings (the `domain='system'` row a super admin sets up), and never
+    with an organisation's own settings, which belong to that organisation and
+    send only its decision emails.
+
+    One exception keeps a self-hosted installation with a single organisation
+    working without system settings: when the installation has exactly one
+    organisation (one tenant not deleted), that organisation's own settings send
+    the system mail. With two or more organisations there is no such fallback.
+    """
+    from models import EmailConfig, Tenant
+
+    config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    if config:
+        return config
+    tenants = Tenant.query.filter(Tenant.deleted_at.is_(None)).limit(2).all()
+    if len(tenants) != 1:
+        return None
+    return EmailConfig.query.filter_by(domain=tenants[0].domain, enabled=True).first()
+
+
+def log_system_email_unavailable(kind):
+    """Log that a system email was not sent because no system settings exist. No addresses."""
+    logger.warning(f"System email is not set up: the {kind} email was not sent")
+
+
+class SmtpSettings:
+    """What a connection needs, read from an EmailConfig with its login resolved.
+
+    Built in the caller's thread, so sending needs no database (the decision
+    email worker thread has none). Never logged: it holds the password.
+    """
+    __slots__ = ('server', 'port', 'use_tls', 'username', 'password', 'from_email', 'from_name')
+
+    def __init__(self, server, port, use_tls, username, password, from_email, from_name):
+        self.server = server
+        self.port = port
+        self.use_tls = use_tls
+        self.username = username
+        self.password = password
+        self.from_email = from_email
+        self.from_name = from_name
+
+    def __repr__(self):
+        return f"<SmtpSettings {self.server}:{self.port}>"
+
+
+def smtp_settings(email_config):
+    """SmtpSettings for an enabled EmailConfig, or None (logged) when it is missing,
+    switched off or its login cannot be read."""
+    if not email_config or not email_config.enabled:
+        logger.warning("Email not sent: Email configuration is missing or disabled")
+        return None
+    from crypto import decrypt_password
+
+    smtp_username = email_config.smtp_username
+    smtp_password = email_config.smtp_password
+    # If config uses Key Vault placeholders, fetch from Key Vault
+    if smtp_username == 'from-keyvault' or smtp_password == 'from-keyvault':
+        kv_username, kv_password = _secret_store_smtp_credentials()
+        if not kv_username or not kv_password:
+            logger.error("SMTP credentials not available in Key Vault")
+            return None
+        smtp_username, smtp_password = kv_username, kv_password
+    else:
+        # Decrypt the password if it's encrypted (tenant email configs)
+        smtp_password = decrypt_password(smtp_password)
+        if smtp_password is None:
+            logger.error("Failed to decrypt SMTP password")
+            return None
+    return SmtpSettings(email_config.smtp_server, email_config.smtp_port, bool(email_config.use_tls),
+                        smtp_username, smtp_password, email_config.from_email, email_config.from_name)
+
+
+def _open_smtp(settings):
+    """Connect and sign in. The timeout bounds every socket operation, so a
+    stalled mail server cannot hold a thread indefinitely."""
+    if settings.use_tls:
+        server = smtplib.SMTP(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
+    else:
+        server = smtplib.SMTP_SSL(settings.server, settings.port, timeout=SMTP_TIMEOUT_SECONDS)
+    try:
+        if settings.use_tls:
+            server.starttls()
+        server.login(settings.username, settings.password)
+    except BaseException:
+        try:
+            server.close()  # connected but not signed in: do not leave the socket open
+        except Exception:
+            pass
+        raise
+    return server
+
+
+def _mime_message(settings, to_email, subject, html_content, text_content):
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = subject
+    msg['From'] = f"{settings.from_name} <{settings.from_email}>"
+    msg['To'] = to_email
+    if text_content:
+        msg.attach(MIMEText(text_content, 'plain'))
+    msg.attach(MIMEText(html_content, 'html'))
+    return msg.as_string()
+
+
+def _close_quietly(server, quiet=False):
+    """QUIT, or at least close the socket. `quiet` for a connection already known to be lost."""
+    try:
+        server.quit()
+    except Exception as e:
+        if not quiet:
+            logger.warning(f"Closing the SMTP connection failed: {type(e).__name__}")
+        try:
+            server.close()
+        except Exception:
+            pass
+
+
 def send_email(email_config, to_email, subject, html_content, text_content=None):
-    """Send an email using the provided SMTP configuration.
+    """Send one email using the provided SMTP configuration, on its own connection.
 
     Security: SMTP passwords are stored encrypted in the database.
     This function decrypts them only at send time, and credentials
-    are never logged or exposed.
+    are never logged or exposed. Emails about decisions go through
+    deliver_decision_emails instead (one connection per batch).
     """
-    if not email_config or not email_config.enabled:
-        logger.warning("Email not sent: Email configuration is missing or disabled")
-        return False
-
     try:
-        from crypto import decrypt_password
-
-        # Determine actual credentials to use
-        smtp_username = email_config.smtp_username
-        smtp_password = email_config.smtp_password
-
-        # If config uses Key Vault placeholders, fetch from Key Vault
-        if smtp_username == 'from-keyvault' or smtp_password == 'from-keyvault':
-            from ee.backend.azure.keyvault_client import keyvault_client
-            kv_username, kv_password = keyvault_client.get_smtp_credentials()
-
-            if not kv_username or not kv_password:
-                logger.error("SMTP credentials not available in Key Vault")
-                return False
-
-            smtp_username = kv_username
-            smtp_password = kv_password
-            logger.info("Using SMTP credentials from Key Vault")
-        else:
-            # Decrypt the password if it's encrypted (tenant email configs)
-            decrypted_password = decrypt_password(smtp_password)
-            if decrypted_password is None:
-                logger.error("Failed to decrypt SMTP password")
-                return False
-            smtp_password = decrypted_password
-
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = subject
-        msg['From'] = f"{email_config.from_name} <{email_config.from_email}>"
-        msg['To'] = to_email
-
-        # Add plain text version if provided
-        if text_content:
-            msg.attach(MIMEText(text_content, 'plain'))
-
-        # Add HTML version
-        msg.attach(MIMEText(html_content, 'html'))
-
-        # Connect and send. The timeout bounds every socket operation, so a
-        # stalled mail server cannot hold a worker thread indefinitely.
-        if email_config.use_tls:
-            server = smtplib.SMTP(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
-            server.starttls()
-        else:
-            server = smtplib.SMTP_SSL(email_config.smtp_server, email_config.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
-
-        server.login(smtp_username, smtp_password)
-        server.sendmail(email_config.from_email, to_email, msg.as_string())
-
+        settings = smtp_settings(email_config)
+        if settings is None:
+            return False
+        server = _open_smtp(settings)
+        server.sendmail(settings.from_email, to_email,
+                        _mime_message(settings, to_email, subject, html_content, text_content))
         # The server accepted the message. Closing the connection can still
         # fail; that does not unsend it, so it is reported as sent.
-        try:
-            server.quit()
-        except Exception as e:
-            logger.warning(f"Email to {to_email} was sent, but closing the SMTP connection failed: {type(e).__name__}")
-
+        _close_quietly(server)
         logger.info(f"Email sent successfully to {to_email}")
         return True
 
@@ -665,47 +754,301 @@ def without_notifications_switched_off(users):
     return [user for user in users if user.id not in switched_off]
 
 
+def _decision_recipients(db, decision, wanted):
+    """(user, subscription or None) for every member of the decision's organisation
+    who wants this email by their preferences, saved or default.
+
+    Members are the accounts of the decision's domain (`User.sso_domain`), not
+    anonymised, deleted or waiting for deletion, and not a Teams placeholder
+    account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which no one reads). A member who never saved Notification preferences has
+    no Subscription row and gets the defaults (`Subscription.DEFAULTS`).
+    The "Email notifications" switch and the actor are filtered by the callers.
+    """
+    from models import User, Subscription, PLACEHOLDER_EMAIL_SUFFIX
+
+    return db.session.query(User, Subscription).outerjoin(
+        Subscription, Subscription.user_id == User.id
+    ).filter(
+        User.sso_domain == decision.domain,
+        User.is_anonymized.isnot(True),
+        User.deleted_at.is_(None),
+        User.deletion_requested_at.is_(None),
+        User.email.notilike(f'%{PLACEHOLDER_EMAIL_SUFFIX}'),
+        wanted,
+    ).order_by(User.id).all()
+
+
+# ==================== Sending the emails about a decision ====================
+#
+# One event can have many recipients (every member who wants it). They are sent
+# as one batch: one SMTP connection, signed in once, reused for every message,
+# by one small worker thread per process, so a slow or unreachable mail server
+# never holds a request thread and only one batch talks to it at a time.
+
+# A batch stops after this many seconds; the rest is not sent (and is logged)
+DECISION_EMAIL_BATCH_SECONDS = 60
+# Batches waiting for the worker; a batch that finds the queue full is dropped
+DECISION_EMAIL_QUEUE_SIZE = 50
+
+
+def _smtp_codes(error):
+    """The SMTP reply codes carried by an smtplib error (one per refused recipient)."""
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return [code for code, _ in (error.recipients or {}).values()]
+    code = getattr(error, 'smtp_code', None)
+    return [code] if isinstance(code, int) else []
+
+
+def _refuses_one_message(error):
+    """True when the server refused this one message for good and the session
+    can carry on: a 5xx for the recipient (SMTPRecipientsRefused) or for the
+    message (SMTPDataError). Anything else refuses the session: the sender
+    refused, 421 (the server is closing), any 4xx (try later: rate limits
+    450-452). Sending more on that session would only be refused again."""
+    if not isinstance(error, (smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError)):
+        return False
+    codes = _smtp_codes(error)
+    return bool(codes) and all(500 <= code < 600 for code in codes)
+
+
+def send_batch(settings, messages, *, budget_seconds=None, clock=None):
+    """Send [(to, subject, html, text), ...] over one connection. Returns the number sent.
+
+    - Connect and sign in once. If that fails, stop at once: nothing is sent.
+    - A message the server refuses for good (a 5xx for the recipient or for
+      the message) is skipped; the others are still sent.
+    - A refusal of the session stops the batch: the sender refused, 421, or a
+      4xx such as a rate limit (450-452). The rest is not sent.
+    - If the server drops the connection mid-batch, reconnect once and go on;
+      a second drop, or a failed reconnect, stops the batch.
+    - After `budget_seconds` (DECISION_EMAIL_BATCH_SECONDS) the rest is not sent.
+    - The connection is always closed at the end.
+    Logs counts and SMTP codes only, never addresses.
+    """
+    import time
+    budget = DECISION_EMAIL_BATCH_SECONDS if budget_seconds is None else budget_seconds
+    clock = clock or time.monotonic
+    total = len(messages)
+    if not total:
+        return 0
+    started = clock()
+    try:
+        server = _open_smtp(settings)
+    except Exception as e:
+        logger.error(f"Decision emails not sent: could not connect or sign in to the mail server "
+                     f"({type(e).__name__}); {total} not sent")
+        return 0
+
+    sent = refused = 0
+    reconnected = False
+    index = 0
+    stopped = None
+    try:
+        while index < total:
+            if clock() - started > budget:
+                stopped = f"the batch took longer than {budget} seconds"
+                break
+            to_email, subject, html_content, text_content = messages[index]
+            try:
+                server.sendmail(settings.from_email, to_email,
+                                _mime_message(settings, to_email, subject, html_content, text_content))
+                sent += 1
+                index += 1
+                continue
+            except smtplib.SMTPServerDisconnected as error:
+                lost = type(error).__name__
+            except smtplib.SMTPException as error:
+                # SMTPException is an OSError, so it is caught before OSError below.
+                if _refuses_one_message(error):
+                    refused += 1
+                    index += 1
+                    continue
+                codes = ', '.join(str(code) for code in _smtp_codes(error))
+                stopped = (f"the mail server refused the session ({type(error).__name__}"
+                           f"{' ' + codes if codes else ''})")
+                break
+            except OSError as error:  # a socket error or timeout: the connection is gone
+                lost = type(error).__name__
+            # The connection was lost: reopen it once and retry this message
+            if reconnected:
+                stopped = f"the mail server dropped the connection again ({lost})"
+                break
+            reconnected = True
+            _close_quietly(server, quiet=True)
+            server = None
+            try:
+                server = _open_smtp(settings)
+            except Exception as reconnect_error:
+                stopped = f"reconnecting to the mail server failed ({type(reconnect_error).__name__})"
+                break
+    finally:
+        if server is not None:
+            _close_quietly(server)
+
+    not_sent = total - sent - refused
+    if stopped:
+        logger.error(f"Decision emails stopped: {stopped}; {sent} sent, {refused} refused, {not_sent} not sent")
+    elif refused:
+        logger.warning(f"Decision emails: {sent} of {total} sent, {refused} refused by the mail server")
+    else:
+        logger.info(f"Decision emails: {sent} of {total} sent")
+    return sent
+
+
+# Put on the queue by DecisionMailer.stop(): the worker thread ends when it reaches it
+_STOP_WORKER = object()
+
+
+class DecisionMailer:
+    """One worker thread per process with a bounded queue of batches.
+
+    submit() never blocks: it queues the batch, or drops it with a log line
+    when the queue is full. The thread is started on first use, and again in
+    a forked process (gunicorn workers), where the parent's thread does not exist.
+    """
+
+    def __init__(self, queue_size=DECISION_EMAIL_QUEUE_SIZE, sender=None):
+        import queue
+        import threading
+        self._queue_size = queue_size
+        self._queue = queue.Queue(maxsize=queue_size)
+        self._lock = threading.Lock()
+        self._thread = None
+        self._pid = None
+        self._sender = sender or send_batch
+
+    def submit(self, settings, messages):
+        import queue
+        if not messages:
+            return True
+        self._ensure_worker()
+        try:
+            self._queue.put_nowait((settings, list(messages)))
+            return True
+        except queue.Full:
+            logger.error(f"Decision emails dropped: {self._queue_size} batches are already waiting; "
+                         f"{len(messages)} not sent")
+            return False
+
+    def stop(self, timeout=5):
+        """End the worker thread once the batches already queued are handled.
+
+        For tests and scripts (production lets the daemon thread end with the
+        process). A later submit() starts a new thread. Returns True when the
+        thread has ended within `timeout` seconds."""
+        import queue
+        with self._lock:
+            thread, self._thread = self._thread, None
+            if thread is None or not thread.is_alive() or self._pid != os.getpid():
+                return True
+        try:
+            self._queue.put(_STOP_WORKER, timeout=timeout)
+        except queue.Full:
+            return False
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def wait_until_idle(self, timeout=10):
+        """For tests and scripts: wait until every queued batch has been handled."""
+        import time
+        deadline = time.monotonic() + timeout
+        while self._queue.unfinished_tasks:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def _ensure_worker(self):
+        import threading
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive() and self._pid == os.getpid():
+                return
+            if self._pid is not None and self._pid != os.getpid():
+                import queue
+                self._queue = queue.Queue(maxsize=self._queue_size)  # the parent's queue is not ours
+            self._pid = os.getpid()
+            self._thread = threading.Thread(target=self._run, name='decision-email-sender', daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        while True:
+            item = self._queue.get()
+            if item is _STOP_WORKER:
+                self._queue.task_done()
+                return
+            settings, messages = item
+            try:
+                self._sender(settings, messages)
+            except Exception as e:  # pragma: no cover - send_batch handles its own errors
+                logger.error(f"Decision email batch failed: {type(e).__name__}")
+            finally:
+                self._queue.task_done()
+
+
+DECISION_MAILER = DecisionMailer()
+
+
+def deliver_decision_emails(email_config, messages):
+    """Hand one event's emails [(to, subject, html, text), ...] to the sending thread.
+
+    Returns at once; the request never waits for the mail server. The login is
+    read here, in the caller's thread. Callers must call this after the
+    database commit: a batch already queued is sent even if the request then
+    fails, and a rolled-back change must never be announced.
+    """
+    if not messages:
+        return
+    settings = smtp_settings(email_config)
+    if settings is None:
+        logger.warning(f"Decision emails not sent: no usable email settings; {len(messages)} not sent")
+        return
+    DECISION_MAILER.submit(settings, messages)
+
+
+def _send_decision_emails(email_config, messages):
+    """Every subscriber email about a decision goes through here.
+
+    Call only after the change is committed (all callers do: the web routes,
+    decision_lifecycle's queued status changes, notify_decision_event from each
+    channel). The emails are not tied to the response: they are queued for
+    the sending thread at once, so a later failure of the request does not hold
+    back the announcement of a change that is already saved.
+    """
+    deliver_decision_emails(email_config, messages)
+
+
 def notify_subscribers_new_decision(db, decision, email_config):
-    """Notify subscribers about a new decision."""
-    from models import User, Subscription
+    """Email the members who want to hear about new decisions, except the creator."""
+    from models import Subscription
 
     if not email_config or not email_config.enabled:
         return
 
-    # Get all subscribers in the same domain who want to be notified on create
-    subscribers = db.session.query(User).join(Subscription).filter(
-        User.sso_domain == decision.domain,
-        Subscription.notify_on_create == True
-    ).all()
-    subscribers = without_notifications_switched_off(subscribers)
+    rows = _decision_recipients(db, decision, Subscription.wants('notify_on_create'))
+    subscribers = without_notifications_switched_off([user for user, _ in rows])
     subscribers = [subscriber for subscriber in subscribers
                    if not (decision.created_by_id and subscriber.id == decision.created_by_id)]
     if not subscribers:
         return
 
     subject, html_content, text_content = build_decision_email(decision, 'created')
-    for subscriber in subscribers:
-        send_email(email_config, subscriber.email, subject, html_content, text_content)
+    _send_decision_emails(email_config, [
+        (subscriber.email, subject, html_content, text_content) for subscriber in subscribers])
 
 
 def notify_subscribers_decision_updated(db, decision, email_config, change_reason=None, status_changed=False):
-    """Notify subscribers about an updated decision."""
-    from models import User, Subscription
+    """Email the members who want to hear about an edit or a status change, except
+    the person who made it (`decision.updated_by_id`)."""
+    from models import Subscription
 
     if not email_config or not email_config.enabled:
         return
 
-    # Build filter based on notification type
     if status_changed:
-        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
-            User.sso_domain == decision.domain,
-            (Subscription.notify_on_update == True) | (Subscription.notify_on_status_change == True)
-        ).all()
+        wanted = db.or_(Subscription.wants('notify_on_update'), Subscription.wants('notify_on_status_change'))
     else:
-        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
-            User.sso_domain == decision.domain,
-            Subscription.notify_on_update == True
-        ).all()
+        wanted = Subscription.wants('notify_on_update')
+    rows = _decision_recipients(db, decision, wanted)
     subscription_of = {user.id: subscription for user, subscription in rows}
     subscribers = without_notifications_switched_off([user for user, _ in rows])
     # Don't notify the person who made the update
@@ -716,14 +1059,16 @@ def notify_subscribers_decision_updated(db, decision, email_config, change_reaso
 
     kind = 'status_changed' if status_changed else 'edited'
     built = {}
+    messages = []
     for subscriber in subscribers:
         reason = kind
-        if status_changed and not subscription_of[subscriber.id].notify_on_status_change:
+        if status_changed and not Subscription.preference(subscription_of[subscriber.id], 'notify_on_status_change'):
             reason = 'edited'  # subscribed to edits only; a status change is one
         if reason not in built:
             built[reason] = build_decision_email(decision, kind, note=change_reason, reason=reason)
         subject, html_content, text_content = built[reason]
-        send_email(email_config, subscriber.email, subject, html_content, text_content)
+        messages.append((subscriber.email, subject, html_content, text_content))
+    _send_decision_emails(email_config, messages)
 
 
 def notify_decision_event(db, decision, event, note=None, channel=None):

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 import notifications
+from tests.email_capture import capture_emails
 from models import ArchitectureDecision, AuthConfig, EmailConfig, Subscription, User, db
 
 DOMAIN = 'example.com'
@@ -62,7 +63,7 @@ def sent():
         calls.append({'to': to_email, 'subject': subject, 'html': html_content, 'text': text_content})
         return True
 
-    with patch.object(notifications, 'send_email', side_effect=record):
+    with capture_emails(record):
         yield calls
 
 
@@ -492,7 +493,8 @@ class TestDecisionEmailDesign:
 
     def test_plain_text_carries_the_same_facts(self, session, email_config, sent, monkeypatch):
         monkeypatch.setenv('APP_BASE_URL', BASE)
-        author = make_user(session, f'author@{DOMAIN}')
+        # The author chose no status emails (without a saved choice they would get one)
+        author = make_user(session, f'author@{DOMAIN}', notify_on_status_change=False)
         changer = make_user(session, f'changer@{DOMAIN}')
         make_user(session, f'reader@{DOMAIN}', notify_on_status_change=True)
         decision = make_decision(session, author)

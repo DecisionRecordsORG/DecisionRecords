@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 import notifications
+from tests.email_capture import capture_emails
 from auth import get_or_create_user
 from models import (
     db, User, Tenant, TenantMembership, GlobalRole, MaturityState, UserConsent, Subscription,
@@ -144,7 +145,7 @@ class TestEmailNotificationsSwitch:
             calls.append(to_email)
             return True
 
-        with patch.object(notifications, 'send_email', side_effect=record):
+        with capture_emails(record):
             yield calls
 
     def subscriber(self, local, switch=None):

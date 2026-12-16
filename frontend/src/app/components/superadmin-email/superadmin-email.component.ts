@@ -27,6 +27,12 @@ interface EmailConfig {
   using_keyvault?: boolean;
 }
 
+interface SystemEmailStatus {
+  system_mail_sent: boolean;
+  source: 'system' | 'organisation' | null;
+  organisation_count: number;
+}
+
 interface SuperAdminEmail {
   email: string;
 }
@@ -73,6 +79,13 @@ interface SignupNotifications {
           </mat-card-subtitle>
         </mat-card-header>
         <mat-card-content>
+          @if (systemEmailStatus && !systemEmailStatus.system_mail_sent) {
+            <div class="warning-message" data-testid="system-mail-not-sent">
+              <mat-icon>warning</mat-icon>
+              <span>System email is not being sent. Verification, set-up and recovery links and contact
+                messages wait until the system email settings below are saved and switched on.</span>
+            </div>
+          }
           @if (superAdminEmail === '') {
             <div class="warning-message">
               <mat-icon>warning</mat-icon>
@@ -432,6 +445,7 @@ export class SuperadminEmailComponent implements OnInit {
 
   // Notification settings
   superAdminEmail = '';
+  systemEmailStatus: SystemEmailStatus | null = null;
   isSavingNotification = false;
   notificationSuccessMessage = '';
   notificationErrorMessage = '';
@@ -458,6 +472,7 @@ export class SuperadminEmailComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadEmailConfig();
+    this.loadSystemEmailStatus();
     this.loadSuperAdminEmail();
     this.loadSignupNotifications();
   }
@@ -495,6 +510,13 @@ export class SuperadminEmailComponent implements OnInit {
     });
   }
 
+  loadSystemEmailStatus(): void {
+    this.http.get<SystemEmailStatus>('/api/admin/email/system/status').subscribe({
+      next: (status) => this.systemEmailStatus = status,
+      error: () => this.systemEmailStatus = null
+    });
+  }
+
   saveEmailConfig(): void {
     if (this.emailForm.invalid) return;
 
@@ -511,6 +533,7 @@ export class SuperadminEmailComponent implements OnInit {
       next: () => {
         this.isSaving = false;
         this.hasExistingConfig = true;
+        this.loadSystemEmailStatus();
         this.successMessage = 'Email configuration saved successfully!';
         setTimeout(() => this.successMessage = '', 5000);
       },

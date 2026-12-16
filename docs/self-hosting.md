@@ -127,13 +127,18 @@ docker run -d \
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SMTP_USERNAME` | SMTP authentication username | - |
-| `SMTP_PASSWORD` | SMTP authentication password | - |
+| `SMTP_USERNAME` | SMTP login of the system email settings | - |
+| `SMTP_PASSWORD` | SMTP password of the system email settings | - |
 | `SMTP_ENCRYPTION_KEY` | Fernet key that encrypts the secrets saved in the admin UI: SMTP passwords and SSO client secrets. If unset, they are stored unencrypted. Once you set it, secrets saved earlier are encrypted at the next start. Keep it stable and back it up: without the same key, saved SMTP passwords and SSO client secrets cannot be read, and SSO sign-in stops until the client secret is entered again. | - |
 
 | `APP_BASE_URL` | The web app's public address, such as `https://decisions.example.org`. Emails use it for their links (open the decision, the profile page, set-up links). When unset, the address of the request that caused the email is used; an email sent outside a request (none today) would then have no links | request host |
 
-Email can also be configured through the admin UI after setup.
+There are two kinds of email settings, and each sends its own mail:
+
+- **System email settings** send the system mail: verification, set-up and recovery links, access-request mail, the welcome email and sign-up notices, contact, feedback and sponsorship messages. Set `SMTP_USERNAME` and `SMTP_PASSWORD`, then sign in as the super admin and enter the server, port and from-address on the super admin's Email Configuration page (`/superadmin/email`; it refuses to save until the two variables are set). Use "Send Test Email" there to check them.
+- **An organisation's own email settings** (Settings > Email Settings, entered by an organisation administrator) send that organisation's decision emails. Without them, decision emails use the system settings.
+
+An organisation's own settings never send another organisation's mail. On an installation with **exactly one organisation**, its own settings also send the system mail when no system settings are set, so a single-organisation install can be run with only those. As soon as a second organisation exists, system mail needs the system settings: without them verification, set-up and recovery emails are not sent (the pages say so, or give their usual answer where they must not reveal whether an account exists, and the server log records which email was not sent).
 
 Every email the app sends uses one layout (`render_email` in `notifications.py`): a single column about 600 px wide built from tables with inline styles, the system font, no images, web fonts or remote files, a hidden preview line, a plain-text part with the same facts, and colours for dark mode in clients that support it. Emails about a decision say what happened in one line, show the decision's id, title and status, the note given for the change, a button that opens the decision, and its three sections under the organisation's template headings. Each section shows its first 600 characters or so, with a link to read the rest. [Emails](emails.md) lists every email, what triggers it, who receives it and which email settings send it, and shows how to preview them.
 

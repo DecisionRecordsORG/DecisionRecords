@@ -185,11 +185,12 @@ class TestStartupConnectionCheck:
         def refuse(*args, **kwargs):
             raise RuntimeError('connection refused')
 
-        monkeypatch.setattr(db.engine, 'connect', refuse)
         client = test_app.test_client()
-
-        health = client.get('/health')
-        liveness = client.get('/api/health')
+        # Undone here, before real_app's teardown drops the tables through the engine
+        with monkeypatch.context() as patched:
+            patched.setattr(db.engine, 'connect', refuse)
+            health = client.get('/health')
+            liveness = client.get('/api/health')
 
         assert health.status_code == 503
         assert health.get_json()['status'] == 'unhealthy'
