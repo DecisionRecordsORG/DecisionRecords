@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-ee-pointer-headings"
+title = "Advance the ee pointer: template headings in Slack, Teams and the AI interfaces, parallel private checks, instructions"
+summary = "Pointer and documentation. The private submodule now carries the Enterprise half of the template headings change (Slack, Teams, the AI REST API and MCP read the organisation's headings; Slack escapes stored text once), the parallel private quality gate, three notes in its CLAUDE.md (where emails are documented, how to confirm a deploy, the parallel tests) and the website's current commit (customer logo banner, already live). docs/TODO.md: finished entries removed or ticked, the email findings of 2026-12-16 and the stored-tags question recorded. docs/production-lessons-kb.md: five lessons from 2026-12-16. CHANGELOG: a missing blank line. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
