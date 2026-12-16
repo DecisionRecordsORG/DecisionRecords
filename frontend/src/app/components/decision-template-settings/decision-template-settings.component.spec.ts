@@ -281,6 +281,45 @@ describe('DecisionTemplateSettingsComponent', () => {
         expect([...component.selectedIds]).toEqual([2]);
       });
 
+      it('switching space drops the ticks of the space left, so Set type acts only on what is shown', () => {
+        spaceService.getSpaces.and.returnValue(of([general, people]));
+        templateService.bulkSetDecisionType.and.returnValue(
+          of({ message: 'Decision type set', decision_type: 'Spending', updated: 1, unchanged: 0, skipped_ids: [] })
+        );
+        create();
+
+        component.spaceFilter = people.id;
+        component.applyFilters();
+        component.toggleAllShown(true);
+        expect([...component.selectedIds]).toEqual([2]);
+
+        // No space shows only 3: the tick on 2 is dropped
+        component.spaceFilter = component.noSpace;
+        component.applyFilters();
+        expect(component.selectedIds.size).toBe(0);
+        component.toggleAllShown(true);
+        expect([...component.selectedIds]).toEqual([3]);
+        fixture.detectChanges();
+        expect(text('bulk-type-count')).toBe('1 selected');
+
+        component.applyType('Spending');
+        expect(templateService.bulkSetDecisionType).toHaveBeenCalledOnceWith([3], 'Spending');
+      });
+
+      it('keeps the ticks on decisions that the new space still shows', () => {
+        spaceService.getSpaces.and.returnValue(of([general, people]));
+        create();
+
+        component.spaceFilter = people.id;
+        component.applyFilters();
+        component.toggleAllShown(true);
+        component.spaceFilter = general.id;
+        component.applyFilters();
+
+        expect([...component.selectedIds]).toEqual([2]);
+        expect(component.someShownSelected).toBeTrue();
+      });
+
       it('lists the spaces in the select, after All and No space', async () => {
         spaceService.getSpaces.and.returnValue(of([general, people]));
         create();
@@ -299,6 +338,33 @@ describe('DecisionTemplateSettingsComponent', () => {
         expect(fixture.nativeElement.querySelector('[data-testid="bulk-type-space"]')).toBeNull();
         expect(component.shown.length).toBe(3);
       });
+    });
+
+    it('drops the tick of a decision that the search, status or type filter hides', () => {
+      create();
+      component.toggleAllShown(true);
+      expect(component.selectedIds.size).toBe(3);
+
+      component.statusFilter = 'accepted';
+      component.applyFilters();
+      expect([...component.selectedIds]).toEqual([1, 3]);
+
+      component.searchTerm = 'remote';
+      component.applyFilters();
+      expect([...component.selectedIds]).toEqual([3]);
+
+      component.typeFilter = 'Spending';
+      component.applyFilters();
+      expect(component.selectedIds.size).toBe(0);
+
+      // Clearing the filters does not bring the ticks back
+      component.statusFilter = '';
+      component.searchTerm = '';
+      component.typeFilter = '';
+      component.applyFilters();
+      expect(component.selectedIds.size).toBe(0);
+      fixture.detectChanges();
+      expect(text('bulk-type-count')).toBe('0 selected');
     });
 
     it('"select all" ticks only the decisions that are shown', () => {

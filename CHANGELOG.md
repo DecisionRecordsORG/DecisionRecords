@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/decisions` now gives each decision its spaces, as `spaces: [{id, name, is_default}]` (the default space first, then by name; an empty list for a decision in no space). They are read in one query for the whole list, and only spaces of the caller's own organisation are named. The single decision (`GET /api/decisions/<id>`) still gives full space records
 - The decision list's Space menu works (until now a chosen space matched nothing). It offers All spaces, No space and each space; a space shows the decisions in it, a decision in several spaces shows under each, and No space shows the decisions in none. The default space is a space like the others: it shows the decisions linked to it, not the ones in no space. The menu still appears only when the organisation has more than one space. It combines with the search, the statuses, "My decisions" and the type, and counts in "n of m decisions", "Clear filters" and the phone's Filters button
-- The bulk type card (Organisation settings, Decision template) has the same Space filter beside Search, Status and Current type, so "Select all shown" can set the type of one space's decisions
+- The bulk type card (Organisation settings, Decision template) has the same Space filter beside Search, Status and Current type, so "Select all shown" can set the type of one space's decisions. Changing any filter on the card (search, status, current type or space) now unticks the decisions it hides, so "Set type" and "Clear type" act only on the decisions shown and "n selected" counts only those (before, a ticked decision hidden by a filter was still changed)
 
 ### Decision list: a tidier decision card
 

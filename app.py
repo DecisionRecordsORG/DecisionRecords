@@ -3476,8 +3476,11 @@ def api_list_decisions():
 def list_decision_spaces_for_domain(domain):
     """The spaces of every live decision of one organisation, in one query.
 
-    Returns {decision_id: [{'id', 'name', 'is_default'}, ...]}, the default
-    space first and then by name, as GET /api/spaces orders them. Only spaces
+    Returns {decision_id: [{'id', 'name', 'is_default'}, ...]}. Each list is
+    sorted in Python: the default space first, then by name without regard to
+    case, then by id; an `is_default` that is NULL counts as not default and
+    is returned as false. (GET /api/spaces sorts in SQL, so names that differ
+    only in case may come in another order there.) Only spaces
     of the organisation that owns the domain are returned, so a link to
     another organisation's space can never name it. A decision in no space is
     absent from the mapping.

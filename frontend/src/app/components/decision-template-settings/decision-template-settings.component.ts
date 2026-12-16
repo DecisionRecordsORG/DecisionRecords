@@ -760,8 +760,7 @@ export class DecisionTemplateSettingsComponent implements OnInit {
     this.decisionService.getDecisions().subscribe({
       next: (decisions) => {
         this.decisions = decisions;
-        const liveIds = new Set(decisions.map(decision => decision.id));
-        this.selectedIds = new Set([...this.selectedIds].filter(id => liveIds.has(id)));
+        // applyFilters also drops ticks on decisions that are gone or hidden
         this.applyFilters();
         this.loadingDecisions = false;
       },
@@ -815,6 +814,10 @@ export class DecisionTemplateSettingsComponent implements OnInit {
           : decisionSpaces.some(space => space.id === this.spaceFilter));
       return matchesSearch && matchesStatus && matchesType && matchesSpace;
     });
+    // The action applies to what the person can see: a tick on a decision that
+    // a filter now hides is dropped, so "n selected" counts shown rows only
+    const shownIds = new Set(this.shown.map(decision => decision.id));
+    this.selectedIds = new Set([...this.selectedIds].filter(id => shownIds.has(id)));
   }
 
   get allShownSelected(): boolean {

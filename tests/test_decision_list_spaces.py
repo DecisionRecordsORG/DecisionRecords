@@ -98,6 +98,24 @@ class TestListPayload:
         ]
         assert items['In none']['spaces'] == []
 
+    def test_a_space_whose_default_flag_is_null_counts_as_not_default(self, session, sample_tenant, sample_user,
+                                                                      two_spaces, authenticated_client):
+        legacy = _space(sample_tenant, 'archive')
+        legacy.is_default = None
+        session.flush()
+        session.execute(sa.text('UPDATE spaces SET is_default = NULL WHERE id = :id'), {'id': legacy.id})
+        _decision(sample_tenant, sample_user, 'Old', 1, [legacy, two_spaces['people'], two_spaces['general']])
+        session.commit()
+
+        spaces = _by_title(authenticated_client.get('/api/decisions'))['Old']['spaces']
+
+        # default first; then by name without regard to case ('archive' before 'People')
+        assert spaces == [
+            {'id': two_spaces['general'].id, 'name': 'General', 'is_default': True},
+            {'id': legacy.id, 'name': 'archive', 'is_default': False},
+            {'id': two_spaces['people'].id, 'name': 'People', 'is_default': False},
+        ]
+
     def test_the_list_carries_no_other_space_fields(self, session, sample_tenant, sample_user, two_spaces,
                                                     authenticated_client):
         _decision(sample_tenant, sample_user, 'One', 1, [two_spaces['finance']])

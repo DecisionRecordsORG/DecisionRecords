@@ -296,7 +296,7 @@ test.describe('Decision templates', () => {
     await expect(page.locator('.decision-card')).toContainText('Second supplier');
   });
 
-  test('bulk-type-space: the bulk card filters by space, and "select all" then sets the type of that space only', async ({ page, request }) => {
+  test('bulk-type-space: the bulk card filters by space, and the action applies only to the decisions shown', async ({ page, request }) => {
     const admin = await createAdmin(request, 'tpl-space');
     await signInAndSkipOnboarding(page, admin);
     const token = await (await page.request.get('/api/auth/csrf-token')).json();
@@ -334,27 +334,45 @@ test.describe('Decision templates', () => {
     await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
     await expect(bulkRow(page, 'Budget for 2027')).toHaveCount(1);
     await expect(bulkRow(page, 'Shared office costs')).toHaveCount(1);
-
     await bulk.locator('[data-testid="bulk-type-select-all"] input[type="checkbox"]').check();
     await expect(bulk.locator('[data-testid="bulk-type-count"]')).toHaveText('2 selected');
+
+    // Switching to General drops the tick on the Finance-only decision, which is no longer shown
+    await openSelect(page, 'bulk-type-space');
+    await page.locator('mat-option', { hasText: /^\s*General\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
+    await expect(bulk.locator('[data-testid="bulk-type-count"]')).toHaveText('1 selected');
+    await expect(bulkRow(page, 'Shared office costs').locator('input[type="checkbox"]')).toBeChecked();
+    await bulk.locator('[data-testid="bulk-type-select-all"] input[type="checkbox"]').check();
+    await expect(bulk.locator('[data-testid="bulk-type-count"]')).toHaveText('2 selected');
+
     await openSelect(page, 'bulk-type-select');
     await page.locator('mat-option', { hasText: /^\s*Supplier or partner\s*$/ }).click();
     const applied = page.waitForResponse(response => response.url().includes('/api/tenant/decisions/bulk-type'));
     await bulk.locator('[data-testid="bulk-type-set"]').click();
-    expect((await (await applied).json()).updated).toBe(2);
+    const response = await applied;
+    expect(response.request().postDataJSON().decision_ids).toHaveLength(2);
+    expect((await response.json()).updated).toBe(2);
+
+    // Only the two General decisions changed; the Finance-only one, hidden at the time, did not
+    await openSelect(page, 'bulk-type-space');
+    await page.locator('mat-option', { hasText: /^\s*All\s*$/ }).click();
+    await expect(bulkRow(page, 'Shared office costs').locator('[data-testid="bulk-type-row-type"]')).toHaveText('Supplier or partner');
+    await expect(bulkRow(page, 'Team offsite').locator('[data-testid="bulk-type-row-type"]')).toHaveText('Supplier or partner');
+    await expect(bulkRow(page, 'Budget for 2027').locator('[data-testid="bulk-type-row-type"]')).toHaveText('No type');
 
     // Space and current type combine; No space finds the decision in none
     await openSelect(page, 'bulk-type-current');
     await page.locator('mat-option', { hasText: /^\s*No type\s*$/ }).click();
-    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(0);
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
     await openSelect(page, 'bulk-type-space');
     await page.locator('mat-option', { hasText: /^\s*No space\s*$/ }).click();
     await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(1);
     await expect(bulkRow(page, 'Logo refresh')).toHaveCount(1);
     await openSelect(page, 'bulk-type-space');
-    await page.locator('mat-option', { hasText: /^\s*All\s*$/ }).click();
-    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(2);
-    await expect(bulkRow(page, 'Team offsite').locator('[data-testid="bulk-type-row-type"]')).toHaveText('No type');
+    await page.locator('mat-option', { hasText: /^\s*Finance\s*$/ }).click();
+    await expect(bulk.locator('[data-testid="bulk-type-row"]')).toHaveCount(1);
+    await expect(bulkRow(page, 'Budget for 2027')).toHaveCount(1);
   });
 
   test('suggested-packs: packs are added only when the box is ticked', async ({ page, request }) => {

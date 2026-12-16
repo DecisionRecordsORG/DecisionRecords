@@ -113,6 +113,7 @@ Update rules:
 
 - [ ] Audit the current git hooks and project rules periodically to ensure public/private artifact checks still cover new files and workflows.
 - [ ] Continue trimming public CE docs and examples so they do not carry Enterprise-only operational guidance.
+- [ ] `GET /api/decisions/<id>` (and so the decision page and the Teams decision detail) returns spaces through `ArchitectureDecision.spaces`, which follows every `decision_spaces` link without checking the space's organisation: a stray link from a decision to another organisation's space would name that space there. The list (`GET /api/decisions`, `list_decision_spaces_for_domain` in `app.py`) cannot since 2026-12-16; `GET /api/decisions/<id>/spaces` and `GET /api/spaces/<id>/decisions` were not reviewed either. The web API cannot create such a link (`apply_decision_space_links` and `PUT /api/decisions/<id>/spaces` check the tenant). Not audited: the Teams writes in `ee/backend/teams/teams_service.py` (the `DecisionSpace(...)` inserts around lines 1284 and 1667, which take a space from `_get_tenant_space` or the tenant's default) and any older data. Filter by the decision's tenant when reading, and check the Teams writes.
 
 ## Microsoft Teams
 
