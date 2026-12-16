@@ -287,6 +287,20 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-cov pytest-xdist==3.9.0
 
+      # The service is thrown away with the job, so it need not survive a
+      # crash: without flushing every commit to disk, the per-test CREATE and
+      # DROP of the schema costs a fraction. What the tests check (SQL,
+      # constraints, types, locking) is unchanged.
+      - name: Skip disk flushes on the throwaway PostgreSQL service
+        env:
+          PGPASSWORD: ci-test-password
+        run: |
+          for setting in "fsync = off" "synchronous_commit = off" "full_page_writes = off"; do
+            psql -h 127.0.0.1 -U decisions -d decisions_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET $setting"
+          done
+          psql -h 127.0.0.1 -U decisions -d decisions_test -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()"
+          psql -h 127.0.0.1 -U decisions -d decisions_test -At -c "SHOW fsync"
+
       # Each worker creates and uses a database of its own on the service
       # (decisions_test_gw0, decisions_test_gw1...): see fixture_database_url
       # in tests/conftest.py.
