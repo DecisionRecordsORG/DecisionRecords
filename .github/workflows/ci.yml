@@ -228,8 +228,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-cov
+          pip install pytest pytest-cov pytest-xdist==3.9.0
 
+      # One worker per CPU, each on its own in-memory database (tests/README.md,
+      # "Running in parallel"). The tests marked `serial` time how long
+      # something takes, so they run afterwards on their own: every test runs,
+      # once.
       - name: Run tests
         env:
           DECISION_RECORDS_EDITION: community
@@ -237,7 +241,8 @@ jobs:
           SECRET_KEY: test-secret-key
           FLASK_ENV: testing
         run: |
-          python -m pytest tests/ -q --tb=short
+          python -m pytest tests/ -q --tb=short -n auto --dist worksteal -m "not serial"
+          python -m pytest tests/ -q --tb=short -p no:xdist -m serial
 
   # Backend Tests on PostgreSQL
   # The SQLite job above never loads the PostgreSQL driver and does not enforce
@@ -248,10 +253,10 @@ jobs:
   test-backend-postgres:
     name: Backend Tests (PostgreSQL)
     runs-on: ubuntu-24.04
-    # Every fixture-based test creates and drops the schema on PostgreSQL
-    # (about half a second each). With some 2,700 such tests the job takes
-    # about 25 minutes; see docs/TODO.md for making it faster.
-    timeout-minutes: 40
+    # 17.5 to 20.7 minutes before 2026-12-16 (password hashing at production
+    # cost in every test, one process), about 5 since; see tests/README.md,
+    # "Running in parallel".
+    timeout-minutes: 25
 
     services:
       postgres:
@@ -281,8 +286,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-cov
+          pip install pytest pytest-cov pytest-xdist==3.9.0
 
+      # The service is thrown away with the job, so it need not survive a
+      # crash: without flushing every commit to disk, the per-test CREATE and
+      # DROP of the schema costs a fraction. What the tests check (SQL,
+      # constraints, types, locking) is unchanged.
+      - name: Skip disk flushes on the throwaway PostgreSQL service
+        env:
+          PGPASSWORD: ci-test-password
+        run: |
+          for setting in "fsync = off" "synchronous_commit = off" "full_page_writes = off"; do
+            psql -h 127.0.0.1 -U decisions -d decisions_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET $setting"
+          done
+          psql -h 127.0.0.1 -U decisions -d decisions_test -v ON_ERROR_STOP=1 -c "SELECT pg_reload_conf()"
+          psql -h 127.0.0.1 -U decisions -d decisions_test -At -c "SHOW fsync"
+
+      # Each worker creates and uses a database of its own on the service
+      # (decisions_test_gw0, decisions_test_gw1...): see fixture_database_url
+      # in tests/conftest.py.
       - name: Run tests against PostgreSQL
         env:
           DECISION_RECORDS_EDITION: community
@@ -291,7 +313,8 @@ jobs:
           SECRET_KEY: test-secret-key
           FLASK_ENV: testing
         run: |
-          python -m pytest tests/ -q --tb=short
+          python -m pytest tests/ -q --tb=short -n auto --dist worksteal -m "not serial"
+          python -m pytest tests/ -q --tb=short -p no:xdist -m serial
 
   # Frontend Build
   build-frontend:

@@ -6,7 +6,7 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { DecisionListComponent } from './decision-list.component';
 import { DecisionService } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
-import { Decision } from '../../models/decision.model';
+import { Decision, Space } from '../../models/decision.model';
 import { tenantTemplate } from '../../services/decision-template.testing';
 
 describe('DecisionListComponent', () => {
@@ -87,11 +87,11 @@ describe('DecisionListComponent', () => {
    * template. The verify() above fails a spec that leaves any of them open,
    * so a new request added to the page has to be answered here.
    */
-  function loadPage(decisions: Decision[]): void {
+  function loadPage(decisions: Decision[], spaces: Space[] = []): void {
     httpMock.expectOne('/api/user/me').flush(mockUser);
     fixture.detectChanges();
     httpMock.expectOne('/api/decisions').flush(decisions);
-    httpMock.expectOne('/api/spaces').flush([]);
+    httpMock.expectOne('/api/spaces').flush(spaces);
     httpMock.expectOne('/api/tenant/decision-template').flush(tenantTemplate());
   }
 
@@ -324,6 +324,113 @@ describe('DecisionListComponent', () => {
       empty = fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]');
       expect(empty.textContent).toContain('“zebra”');
     }));
+
+    describe('space filter', () => {
+      function space(id: number, name: string, is_default = false): Space {
+        return {
+          id, tenant_id: 1, name, description: null, is_default, visibility_policy: 'tenant_visible',
+          created_by_id: null, created_at: '2024-01-01T00:00:00Z'
+        };
+      }
+      const general = space(10, 'General', true);
+      const finance = space(11, 'Finance');
+      const summary = (s: Space) => ({ id: s.id, name: s.name, is_default: s.is_default });
+      // 1: General; 2: General and Finance; 3: no space
+      const spaced: Decision[] = [
+        { ...typed[0], spaces: [summary(general)] },
+        { ...typed[1], spaces: [summary(general), summary(finance)] },
+        { ...typed[2], spaces: [] }
+      ];
+
+      it('is not offered while the organisation has one space', fakeAsync(() => {
+        loadPage(spaced, [general]);
+        tick();
+
+        expect(toolbar().querySelector('[data-testid="space-filter"]')).toBeNull();
+      }));
+
+      it('narrows the list to a space; a decision in two spaces matches each', fakeAsync(() => {
+        loadPage(spaced, [general, finance]);
+        tick();
+        const button = toolbar().querySelector('[data-testid="space-filter"]') as HTMLElement;
+        expect(button).toBeTruthy();
+        expect(button.classList).not.toContain('active');
+
+        component.setSpaceFilter(finance.id);
+        expect(component.filteredDecisions.map(d => d.id)).toEqual([2]);
+        expect(component.spaceFilterLabel).toBe('Finance');
+        expect(toolbar().querySelector('[data-testid="space-filter"]')?.classList).toContain('active');
+        expect(toolbar().querySelector('[data-testid="space-filter"]')?.getAttribute('aria-label')).toBe('Space: Finance');
+        expect((toolbar().querySelector('[data-testid="decision-count"]')?.textContent || '').replace(/\s+/g, ' ').trim())
+          .toBe('1 of 3 decisions');
+
+        component.setSpaceFilter(general.id);
+        expect(component.filteredDecisions.map(d => d.id)).toEqual([1, 2]);
+
+        component.setSpaceFilter(component.noSpaceFilter);
+        expect(component.filteredDecisions.map(d => d.id)).toEqual([3]);
+        expect(component.spaceFilterLabel).toBe('No space');
+
+        component.setSpaceFilter(null);
+        expect(component.filteredDecisions.length).toBe(3);
+        expect(component.spaceFilterLabel).toBe('All');
+      }));
+
+      it('treats a decision the list sent without spaces as in no space', fakeAsync(() => {
+        loadPage([{ ...typed[0] }], [general, finance]);
+        tick();
+
+        component.setSpaceFilter(component.noSpaceFilter);
+        expect(component.filteredDecisions.length).toBe(1);
+        component.setSpaceFilter(general.id);
+        expect(component.filteredDecisions.length).toBe(0);
+      }));
+
+      it('combines with the other filters, counts on the phone button and is reset by Clear filters', fakeAsync(() => {
+        loadPage(spaced, [general, finance]);
+        tick();
+
+        component.setSpaceFilter(general.id);
+        component.filterByStatus('accepted');
+        expect(component.filteredDecisions.map(d => d.id)).toEqual([1]);
+        component.setTypeFilter('Architecture');
+        expect(component.filteredDecisions.length).toBe(0);
+        expect(component.activeFilterCount).toBe(3);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[data-testid="filters-toggle"]').getAttribute('aria-label'))
+          .toBe('Filters, 3 active');
+
+        component.clearFilters();
+        component.setSpaceFilter(finance.id);
+        expect(component.hasActiveFilters()).toBeTrue();
+        expect(component.activeFilterCount).toBe(1);
+        (toolbar().querySelector('[data-testid="clear-filters"]') as HTMLButtonElement).click();
+
+        expect(component.spaceFilter).toBeNull();
+        expect(component.hasActiveFilters()).toBeFalse();
+        expect(cardCount()).toBe(3);
+      }));
+
+      it('offers All spaces, No space and each space in the menu, marking the chosen one', fakeAsync(() => {
+        loadPage(spaced, [general, finance]);
+        tick();
+        component.setSpaceFilter(finance.id);
+
+        (toolbar().querySelector('[data-testid="space-filter"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        flush();
+        const items = Array.from(document.querySelectorAll('.list-filter-menu [role="menuitemradio"]')) as HTMLElement[];
+        expect(items.map(item => (item.textContent || '').replace('check', '').replace(/\s+/g, ' ').trim()))
+          .toEqual(['All spaces', 'No space', 'General (Default)', 'Finance']);
+        expect(items.map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false', 'true']);
+
+        items[1].click();
+        fixture.detectChanges();
+        flush();
+        expect(component.spaceFilter).toBe(component.noSpaceFilter);
+        expect(cardCount()).toBe(1);
+      }));
+    });
 
     it('clears the search with Escape and with the clear button', fakeAsync(() => {
       loadPage(typed);
