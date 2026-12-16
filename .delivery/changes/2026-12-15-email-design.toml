@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-15-email-design"
+title = "Emails: one shared, designed layout, and redesigned decision emails"
+summary = "Shared core: notifications.py gains render_email(), one email-client-safe layout (tables, inline styles, about 600 px, system font stack, hidden preheader, lang en-GB, color-scheme light dark with dark-mode rules in a head style block, no remote images, fonts, styles or scripts) and small building blocks (button, quote, details table, status chip). Every email built in notifications.py uses it: new decision, decision edited, status changed, owner assigned, set-up, account set-up and recovery links, feedback, contact and sponsorship messages, the welcome and operator sign-up emails, and two moved from app.py: the verification email (build_verification_email) and the administrator test email (build_test_email). Decision emails lead with what happened, show the id, title, a status chip, who and when (for a status change from the latest history entry with a new status), the note as a quotation, a button to /<domain>/decision/<id> on APP_BASE_URL or the request host (left out when neither exists), the three sections under the organisation's template headings (decision_templates.get_template via TenantSettings), each cut to about 600 characters with a link to the rest, and a footer naming why the person received it with a link to the profile page. Subjects now put the display id first; account email subjects are in sentence case. Recipients, timing and the after-commit behaviour are unchanged; decision_lifecycle.py is untouched. No ee/ change. Tests in tests/test_notifications.py (layout on every email, escaping, template headings, truncation, link, plain-text parity, no remote resources) and updated tests/test_signup_emails.py."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"

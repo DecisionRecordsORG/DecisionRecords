@@ -114,6 +114,287 @@ def send_email(email_config, to_email, subject, html_content, text_content=None)
         return False
 
 
+# ==================== The shared email layout ====================
+#
+# Every email the app builds goes through render_email(): one white card about
+# 600 px wide on a light grey page, the "Decision Records" wordmark above it and
+# a line of fine print below it. Email clients ignore most of CSS, so the layout
+# is tables with inline styles. A small <style> block in the head only refines
+# it where it is understood (phones, dark mode); without it the email still
+# reads correctly. Nothing is loaded from elsewhere: no web fonts, no images, no
+# scripts, no external style sheets.
+#
+# Every value that came from a person goes through _h() (or _url() for an
+# address) before it is placed in the HTML. Plain-text parts are built from the
+# same facts and are not escaped.
+
+EMAIL_LANG = 'en-GB'
+EMAIL_FONT = ("-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', "
+              "Arial, sans-serif")
+
+# Brand and text colours. Navy is the one accent: the wordmark and the main button.
+NAVY = '#1e3a8a'
+BLUE = '#3b82f6'
+GOLD = '#fbbf24'
+INK = '#111827'
+MUTED = '#4b5563'
+FAINT = '#6b7280'
+RULE = '#e5e7eb'
+PAGE = '#f3f4f6'
+LINK = '#1d4ed8'
+
+# The decision statuses, with the colours the web app's decision list uses
+# (text darkened where needed for contrast). A chip always shows the word.
+STATUS_CHIP_COLOURS = {
+    'proposed': ('#fff3e0', '#a63400'),
+    'accepted': ('#e8f5e9', '#1b5e20'),
+    'archived': ('#eceff1', '#455a64'),
+    'superseded': ('#e3f2fd', '#0d47a1'),
+}
+
+# How much of each text section a decision email shows before "Read the rest"
+SECTION_PREVIEW_CHARS = 600
+
+_EMAIL_STYLE = f"""
+    :root {{ color-scheme: light dark; supported-color-schemes: light dark; }}
+    body {{ margin: 0; padding: 0; }}
+    a {{ color: {LINK}; }}
+    @media only screen and (max-width: 620px) {{
+      .dr-outer {{ padding: 16px 8px !important; }}
+      .dr-pad {{ padding: 24px 20px !important; }}
+      .dr-h1 {{ font-size: 20px !important; }}
+      .dr-button {{ width: 100% !important; }}
+      .dr-button a {{ display: block !important; text-align: center !important; }}
+    }}
+    @media (prefers-color-scheme: dark) {{
+      .dr-page, .dr-outer {{ background-color: #0f172a !important; }}
+      .dr-card {{ background-color: #1e293b !important; border-color: #334155 !important; }}
+      .dr-ink {{ color: #f1f5f9 !important; }}
+      .dr-muted {{ color: #cbd5e1 !important; }}
+      .dr-faint {{ color: #94a3b8 !important; }}
+      .dr-brand {{ color: #bfdbfe !important; }}
+      .dr-rule {{ border-color: #334155 !important; }}
+      .dr-quote {{ background-color: #0f172a !important; }}
+      .dr-link {{ color: #93c5fd !important; }}
+      .dr-button td, .dr-button a {{ background-color: #2563eb !important; border-color: #2563eb !important; color: #ffffff !important; }}
+      .dr-chip-proposed {{ background-color: #4a2a0a !important; color: #ffcc80 !important; }}
+      .dr-chip-accepted {{ background-color: #12381a !important; color: #a5d6a7 !important; }}
+      .dr-chip-archived {{ background-color: #2b3338 !important; color: #cfd8dc !important; }}
+      .dr-chip-superseded {{ background-color: #102a4c !important; color: #90caf9 !important; }}
+    }}
+    [data-ogsc] .dr-page, [data-ogsc] .dr-outer {{ background-color: #0f172a !important; }}
+    [data-ogsc] .dr-card {{ background-color: #1e293b !important; }}
+    [data-ogsc] .dr-ink {{ color: #f1f5f9 !important; }}
+    [data-ogsc] .dr-muted {{ color: #cbd5e1 !important; }}
+    [data-ogsc] .dr-faint {{ color: #94a3b8 !important; }}
+    [data-ogsc] .dr-brand {{ color: #bfdbfe !important; }}
+    [data-ogsc] .dr-link {{ color: #93c5fd !important; }}
+"""
+
+
+def render_email(*, heading, body_html, preheader='', footer_html='', app_name="Decision Records",
+                 lang=EMAIL_LANG):
+    """The complete HTML of an email in the shared layout.
+
+    heading: the one line that says what the email is about (plain text, escaped here).
+    body_html: the card's content, built with the helpers below (already escaped).
+    preheader: the line inbox lists show next to the subject (plain text, escaped here).
+
+    Plain text means text already passed through _plain() or written here: it is
+    escaped but not stripped again, so '<b>' typed as text shows as '<b>'.
+    footer_html: fine print under the card (already escaped).
+    """
+    hidden = ''
+    if preheader:
+        # The filler keeps the start of the body out of the inbox preview
+        hidden = (f'<div style="display: none; max-height: 0; overflow: hidden; mso-hide: all; '
+                  f'font-size: 1px; line-height: 1px; color: {PAGE}; opacity: 0;">'
+                  f'{_e(preheader)}{"&#847; &zwnj; &nbsp; " * 30}</div>')
+    footer = (f'<tr><td class="dr-faint" style="padding: 20px 8px 0 8px; font-family: {EMAIL_FONT}; '
+              f'font-size: 13px; line-height: 1.5; color: {FAINT};">{footer_html}</td></tr>'
+              if footer_html else '')
+    return f"""<!DOCTYPE html>
+<html lang="{_url(lang)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<meta name="x-apple-disable-message-reformatting">
+<title>{_e(heading)}</title>
+<style>{_EMAIL_STYLE}</style>
+</head>
+<body class="dr-page" style="margin: 0; padding: 0; background-color: {PAGE};">
+{hidden}
+<table role="presentation" class="dr-outer" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: {PAGE}; padding: 32px 12px;">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 600px; width: 100%;">
+<tr><td class="dr-brand" style="padding: 0 8px 14px 8px; font-family: {EMAIL_FONT}; font-size: 15px; font-weight: 700; letter-spacing: 0.2px; color: {NAVY};">{_h(app_name)}</td></tr>
+<tr><td class="dr-card" style="background-color: #ffffff; border: 1px solid {RULE}; border-radius: 10px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td class="dr-pad" style="padding: 32px 36px; font-family: {EMAIL_FONT}; font-size: 16px; line-height: 1.55; color: {INK};">
+<h1 class="dr-ink dr-h1" style="margin: 0 0 16px 0; font-family: {EMAIL_FONT}; font-size: 22px; line-height: 1.3; font-weight: 700; color: {INK};">{_e(heading)}</h1>
+{body_html}
+</td></tr>
+</table>
+</td></tr>
+{footer}
+</table>
+</td></tr>
+</table>
+</body>
+</html>
+"""
+
+
+def _p(content_html, *, muted=False, size=16, margin='0 0 16px 0'):
+    """A paragraph. content_html is already escaped."""
+    colour, cls = (MUTED, 'dr-muted') if muted else (INK, 'dr-ink')
+    return (f'<p class="{cls}" style="margin: {margin}; font-size: {size}px; line-height: 1.55; '
+            f'color: {colour};">{content_html}</p>')
+
+
+def _link(url, label=None):
+    """A link: the label (text, escaped) or else the address itself."""
+    shown = _h(label) if label else _url(url)
+    return (f'<a class="dr-link" href="{_url(url)}" style="color: {LINK}; text-decoration: underline;">'
+            f'{shown}</a>')
+
+
+def _button(url, label):
+    """The email's main action: a button that works in every client (a link on a filled cell)."""
+    return f"""<table role="presentation" class="dr-button" cellpadding="0" cellspacing="0" border="0" style="margin: 8px 0 24px 0;">
+<tr><td bgcolor="{NAVY}" style="border-radius: 6px; background-color: {NAVY};">
+<a href="{_url(url)}" style="display: inline-block; padding: 12px 22px; border: 1px solid {NAVY}; border-radius: 6px; background-color: {NAVY}; font-family: {EMAIL_FONT}; font-size: 16px; font-weight: 600; line-height: 1.2; color: #ffffff; text-decoration: none;">{_h(label)}</a>
+</td></tr>
+</table>"""
+
+
+def _address_fallback(url):
+    """The address in full, for when a button does not open."""
+    return (_p('If the button does not open, copy this address into your browser:', muted=True, size=14,
+               margin='0 0 6px 0')
+            + f'<p class="dr-muted" style="margin: 0 0 16px 0; font-size: 13px; line-height: 1.5; color: {MUTED}; '
+              f'word-break: break-all;">{_link(url)}</p>')
+
+
+def _rule():
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            f'<tr><td class="dr-rule" style="border-top: 1px solid {RULE}; font-size: 0; line-height: 0; '
+            f'height: 1px; padding: 0;">&nbsp;</td></tr></table>')
+
+
+def _quote(content_html, *, label=None):
+    """Words a person wrote (a note, a message), set apart. content_html is already escaped."""
+    label_html = (f'<p class="dr-faint" style="margin: 0 0 4px 0; font-size: 13px; line-height: 1.4; '
+                  f'color: {FAINT};">{_h(label)}</p>' if label else '')
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            f'style="margin: 0 0 20px 0;"><tr><td class="dr-quote" style="border-left: 3px solid {GOLD}; '
+            f'background-color: #fafafa; padding: 12px 16px; border-radius: 0 6px 6px 0;">{label_html}'
+            f'<p class="dr-ink" style="margin: 0; font-size: 15px; line-height: 1.55; color: {INK};">'
+            f'{content_html}</p></td></tr></table>')
+
+
+def _details(rows):
+    """Label and value pairs (text, escaped here). A value may be (text, url) to link it."""
+    cells = []
+    for label, value in rows:
+        if isinstance(value, tuple):
+            shown = _link(value[1], value[0])
+        else:
+            shown = _h(value)
+        cells.append(
+            f'<tr><td class="dr-faint dr-rule" valign="top" style="padding: 8px 12px 8px 0; border-bottom: 1px solid {RULE}; '
+            f'font-size: 14px; line-height: 1.45; color: {FAINT}; width: 38%;">{_h(label)}</td>'
+            f'<td class="dr-ink dr-rule" valign="top" style="padding: 8px 0; border-bottom: 1px solid {RULE}; '
+            f'font-size: 14px; line-height: 1.45; color: {INK}; word-break: break-word;">{shown}</td></tr>')
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            f'style="margin: 0 0 20px 0;">{"".join(cells)}</table>')
+
+
+def _e(text):
+    """Plain text (see _plain) escaped for HTML, without removing anything from it."""
+    return html.escape(str(text or ''), quote=True)
+
+
+def _multiline(text):
+    """Plain text (see _plain) escaped for HTML, with its line breaks kept."""
+    return _e(text).replace('\n', '<br>')
+
+
+def status_label(status):
+    return (status or '').strip().capitalize()
+
+
+def _status_chip(status):
+    key = (status or '').strip().lower()
+    background, colour = STATUS_CHIP_COLOURS.get(key, ('#eceff1', '#37474f'))
+    return (f'<span class="dr-chip-{_url(key)}" style="display: inline-block; padding: 2px 10px; '
+            f'border-radius: 999px; background-color: {background}; color: {colour}; font-size: 13px; '
+            f'font-weight: 600; line-height: 1.6; white-space: nowrap;">{_h(status_label(status))}</span>')
+
+
+def _plain(value):
+    """Stored text as plain text: line breaks from <br> and </p> kept, other tags removed."""
+    if value is None:
+        return ''
+    text = re.sub(r'<br\s*/?>|</p\s*>', '\n', str(value), flags=re.IGNORECASE)
+    text = html.unescape(_TAG.sub('', text))
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    return re.sub(r'\n{3,}', '\n\n', text).strip()
+
+
+def preview_text(value, limit=SECTION_PREVIEW_CHARS):
+    """(text, shortened): at most about `limit` characters, cut at a word, with '…' when cut."""
+    text = _plain(value)
+    if len(text) <= limit:
+        return text, False
+    cut = text[:limit]
+    space = max(cut.rfind(' '), cut.rfind('\n'))
+    if space > limit * 0.7:
+        cut = cut[:space]
+    return cut.rstrip(' ,.;:\n') + '…', True
+
+
+def _header_text(value):
+    """Text for a header line such as the subject: on one line, whatever was supplied."""
+    return ' '.join(str(value or '').split())
+
+
+def format_when(moment):
+    """'15 December 2026 at 14:32 UTC'. A time without a zone is taken as UTC."""
+    if moment is None:
+        return ''
+    from datetime import timezone
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return f"{moment.day} {moment.strftime('%B %Y')} at {moment.strftime('%H:%M')} UTC"
+
+
+def app_base_url():
+    """The web app's address for links in emails: APP_BASE_URL, else this request's host, else ''.
+
+    Outside a request with no APP_BASE_URL there is no reliable address, and the
+    emails leave their links out rather than guess one.
+    """
+    import os
+    configured = os.environ.get('APP_BASE_URL')
+    if configured:
+        return configured.rstrip('/')
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            base = request.host_url.rstrip('/')
+            if not base.startswith('https://') and 'localhost' not in base and '127.0.0.1' not in base:
+                base = base.replace('http://', 'https://')
+            return base
+    except Exception:
+        pass
+    return ''
+
+
+# ==================== Decisions in emails ====================
+
 def decision_heading(decision):
     """The decision as people refer to it: 'XYZ-003: Title', or the title alone.
 
@@ -122,6 +403,259 @@ def decision_heading(decision):
     """
     display_id = decision.get_display_id()
     return f"{display_id}: {decision.title}" if display_id else decision.title
+
+
+def decision_url(decision, base_url=None):
+    """The decision in the web app (the route /<organisation domain>/decision/<id>), or None."""
+    base = (base_url if base_url is not None else app_base_url()) or ''
+    base = base.rstrip('/')
+    return f"{base}/{decision.domain}/decision/{decision.id}" if base else None
+
+
+def profile_url(domain, base_url=None):
+    base = (base_url if base_url is not None else app_base_url()) or ''
+    base = base.rstrip('/')
+    return f"{base}/{domain}/profile" if base and domain else None
+
+
+def section_labels(decision):
+    """The headings of the three text sections in the decision's organisation's template."""
+    from decision_templates import get_template, SECTION_KEYS
+    template_id = None
+    try:
+        from models import TenantSettings, Tenant
+        tenant_id = decision.tenant_id
+        if not tenant_id:
+            tenant = Tenant.query.filter_by(domain=decision.domain).first()
+            tenant_id = tenant.id if tenant else None
+        if tenant_id:
+            settings = TenantSettings.query.filter_by(tenant_id=tenant_id).first()
+            template_id = settings.decision_template_id if settings else None
+    except Exception as e:  # pragma: no cover - the default headings are always right to fall back to
+        logger.warning(f"Could not read the decision template for an email: {type(e).__name__}")
+    template = get_template(template_id)
+    return [(key, template['sections'][key]['label']) for key in SECTION_KEYS]
+
+
+def organisation_name(decision):
+    try:
+        from models import Tenant
+        tenant = decision.tenant if decision.tenant_id else Tenant.query.filter_by(domain=decision.domain).first()
+        if tenant is not None and tenant.name:
+            return tenant.name
+    except Exception:  # pragma: no cover
+        pass
+    return decision.domain
+
+
+def _person_name(user):
+    if user is None:
+        return None
+    name = getattr(user, 'name', None) or (user.get_full_name() if hasattr(user, 'get_full_name') else None)
+    return _header_text(_plain(name)) or None
+
+
+def _latest_status_entry(decision):
+    """The history entry of the decision's latest status change, or None."""
+    try:
+        from models import DecisionHistory
+        return (DecisionHistory.query
+                .filter(DecisionHistory.decision_id == decision.id, DecisionHistory.new_status.isnot(None))
+                .order_by(DecisionHistory.changed_at.desc(), DecisionHistory.id.desc())
+                .first())
+    except Exception:  # pragma: no cover
+        return None
+
+
+class DecisionEvent:
+    """What happened to a decision, said once, for both parts of an email."""
+
+    def __init__(self, decision, kind, *, note=None, base_url=None):
+        self.record = decision
+        self.kind = kind  # 'created', 'edited' or 'status_changed'
+        self.note = _plain(note) if note else ''
+        self.display_id = decision.get_display_id()
+        self.reference = self.display_id or 'this decision'
+        self.title_text = _plain(decision.title)
+        self.status_text = status_label(decision.status)
+        self.url = decision_url(decision, base_url)
+        self.organisation = organisation_name(decision)
+        self.previous_status = None
+
+        if kind == 'created':
+            self.actor = _person_name(decision.creator)
+            self.when = decision.created_at
+        elif kind == 'status_changed':
+            entry = _latest_status_entry(decision)
+            if entry is not None and entry.new_status == decision.status:
+                self.actor = _person_name(entry.changed_by)
+                self.when = entry.changed_at
+                self.previous_status = status_label(entry.previous_status) or None
+            else:
+                self.actor = _person_name(decision.updated_by)
+                self.when = decision.updated_at
+        else:
+            self.actor = _person_name(decision.updated_by)
+            self.when = decision.updated_at
+
+    @property
+    def heading_text(self):
+        """'XYZ-003: Title' in plain text, or the title alone."""
+        return f"{self.display_id}: {self.title_text}" if self.display_id else self.title_text
+
+    @property
+    def lead(self):
+        """The one line a person would say about it."""
+        if self.kind == 'created':
+            return f"{self.actor} recorded a new decision" if self.actor else "A new decision was recorded"
+        if self.kind == 'status_changed':
+            change = (f"from {self.previous_status} to {self.status_text}"
+                      if self.previous_status and self.previous_status != self.status_text else f"to {self.status_text}")
+            if self.actor:
+                return f"{self.actor} changed {self.reference} {change}"
+            return f"{self.reference[0].upper()}{self.reference[1:]} is now {self.status_text}"
+        return f"{self.actor} edited {self.reference}" if self.actor else f"{self.reference[0].upper()}{self.reference[1:]} was edited"
+
+    @property
+    def subject(self):
+        title = _header_text(self.title_text)
+        if self.kind == 'created':
+            what = 'recorded'
+        elif self.kind == 'status_changed':
+            what = f"now {self.status_text.lower()}"
+        else:
+            what = 'edited'
+        if self.display_id:
+            return f"{self.display_id} {what}: {title}"
+        if self.kind == 'created':
+            return f"New decision: {title}"
+        return f"Decision {what}: {title}"
+
+    def _byline_parts(self):
+        verb = {'created': 'Recorded', 'status_changed': 'Changed'}.get(self.kind, 'Edited')
+        who = f"{verb} by {self.actor}" if self.actor else verb
+        when = f"on {format_when(self.when)}" if self.when else ''
+        return (who, when) if (self.actor or self.when) else ('', '')
+
+    @property
+    def byline(self):
+        """'Edited by Priya Raman on 15 December 2026 at 14:32 UTC', or '' when neither is known."""
+        return ' '.join(part for part in self._byline_parts() if part)
+
+    @property
+    def byline_html(self):
+        who, when = self._byline_parts()
+        if not who:
+            return ''
+        when_html = f' <span style="white-space: nowrap;">{_e(when)}</span>' if when else ''
+        return _e(who) + when_html
+
+    @property
+    def note_label(self):
+        return 'Note' if self.kind == 'status_changed' else 'Reason for the change'
+
+
+def _decision_card_html(event):
+    """The decision's id, title, status chip and who and when."""
+    id_line = (f'<p class="dr-faint" style="margin: 0 0 2px 0; font-size: 14px; line-height: 1.4; '
+               f'font-weight: 600; color: {FAINT};">{_h(event.display_id)}</p>' if event.display_id else '')
+    title = _e(event.title_text)
+    byline = (f'<span class="dr-muted" style="font-size: 14px; color: {MUTED};">&nbsp; {event.byline_html}</span>'
+              if event.byline else '')
+    return (f'{id_line}<p class="dr-ink" style="margin: 0 0 10px 0; font-size: 19px; line-height: 1.35; '
+            f'font-weight: 600; color: {INK};">{title}</p>'
+            f'<p style="margin: 0 0 20px 0; line-height: 1.9;">{_status_chip(event.record.status)}{byline}</p>')
+
+
+def _decision_sections(decision, url):
+    """[(heading, text, shortened)] for the sections that hold text."""
+    sections = []
+    for key, label in section_labels(decision):
+        text, shortened = preview_text(getattr(decision, key, None))
+        if text:
+            sections.append((label, text, shortened))
+    return sections
+
+
+def _sections_html(sections, url):
+    parts = []
+    for label, text, shortened in sections:
+        more = ''
+        if shortened:
+            more = (f'<p class="dr-ink" style="margin: 6px 0 0 0; font-size: 15px; line-height: 1.5; color: {INK};">'
+                    f'{_link(url, "Read the rest in Decision Records")}</p>' if url else
+                    f'<p class="dr-faint" style="margin: 6px 0 0 0; font-size: 14px; color: {FAINT};">'
+                    f'The full text is in Decision Records.</p>')
+        parts.append(
+            f'<h2 class="dr-ink" style="margin: 24px 0 6px 0; font-size: 16px; line-height: 1.35; font-weight: 700; '
+            f'color: {INK};">{_h(label)}</h2>'
+            f'<p class="dr-ink" style="margin: 0; font-size: 15px; line-height: 1.6; color: {INK};">'
+            f'{_multiline(text)}</p>{more}')
+    return ''.join(parts)
+
+
+def _sections_text(sections, url):
+    parts = []
+    for label, text, shortened in sections:
+        block = f"{label}\n{'-' * len(label)}\n{text}"
+        if shortened:
+            block += f"\n\nRead the rest in Decision Records: {url}" if url else "\n\nThe full text is in Decision Records."
+        parts.append(block)
+    return '\n\n'.join(parts)
+
+
+SUBSCRIPTION_REASONS = {
+    'created': 'you chose to hear about new decisions',
+    'edited': 'you chose to hear when decisions are edited',
+    'status_changed': "you chose to hear when a decision's status changes",
+}
+
+
+def _subscriber_footer(reason, organisation, settings_url):
+    """One sentence: why this person got the email and where to change it. Returns (html, text)."""
+    start = f"You received this because {reason} at {organisation}, which you can change in Notification preferences on "
+    if settings_url:
+        return (f"{_h(start)}{_link(settings_url, 'your profile page')}.",
+                f"{start}your profile page: {settings_url}")
+    return _h(start + "your profile page."), start + "your profile page."
+
+
+def build_decision_email(decision, kind, *, note=None, base_url=None, reason=None):
+    """A subscriber's email about a decision. Returns (subject, html, text).
+
+    kind: 'created', 'edited' or 'status_changed'. reason: why this person gets
+    it (a SUBSCRIPTION_REASONS key); defaults to `kind`.
+    """
+    event = DecisionEvent(decision, kind, note=note, base_url=base_url)
+    sections = _decision_sections(decision, event.url)
+    settings_url = profile_url(decision.domain, base_url)
+    footer_html, footer_text = _subscriber_footer(
+        SUBSCRIPTION_REASONS.get(reason or kind, SUBSCRIPTION_REASONS[kind]), event.organisation, settings_url)
+
+    body = _decision_card_html(event)
+    if event.note:
+        body += _quote(_multiline(event.note), label=event.note_label)
+    if event.url:
+        body += _button(event.url, 'Open the decision')
+    if sections:
+        body += _rule() + _sections_html(sections, event.url)
+
+    preheader = f"{event.title_text}. Status: {event.status_text}." if event.title_text else f"Status: {event.status_text}."
+    html_content = render_email(heading=event.lead, preheader=preheader, body_html=body, footer_html=footer_html)
+
+    lines = [event.lead, '', event.heading_text,
+             f"Status: {event.status_text}"]
+    if event.byline:
+        lines.append(event.byline)
+    if event.note:
+        lines += ['', f"{event.note_label}:", event.note]
+    if event.url:
+        lines += ['', f"Open the decision: {event.url}"]
+    if sections:
+        lines += ['', _sections_text(sections, event.url)]
+    lines += ['', '--', footer_text]
+    text_content = '\n'.join(lines) + '\n'
+    return event.subject, html_content, text_content
 
 
 def without_notifications_switched_off(users):
@@ -153,57 +687,13 @@ def notify_subscribers_new_decision(db, decision, email_config):
         Subscription.notify_on_create == True
     ).all()
     subscribers = without_notifications_switched_off(subscribers)
+    subscribers = [subscriber for subscriber in subscribers
+                   if not (decision.created_by_id and subscriber.id == decision.created_by_id)]
+    if not subscribers:
+        return
 
-    subject = f"New decision: {decision.title}"
-
+    subject, html_content, text_content = build_decision_email(decision, 'created')
     for subscriber in subscribers:
-        # Don't notify the creator
-        if decision.created_by_id and subscriber.id == decision.created_by_id:
-            continue
-
-        html_content = f"""
-        <html>
-        <body>
-            <h2>New decision record</h2>
-            <p><strong>{_h(decision_heading(decision))}</strong></p>
-            <p><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
-            <p><strong>Created by:</strong> {_h(decision.creator.name if decision.creator else 'Unknown')}</p>
-
-            <h3>Context</h3>
-            <p>{_h(decision.context)}</p>
-
-            <h3>Decision</h3>
-            <p>{_h(decision.decision)}</p>
-
-            <h3>Consequences</h3>
-            <p>{_h(decision.consequences)}</p>
-
-            <hr>
-            <p><small>You are receiving this because you subscribed to new decision notifications.</small></p>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-New decision record
-
-{decision_heading(decision)}
-Status: {decision.status.capitalize()}
-Created by: {decision.creator.name if decision.creator else 'Unknown'}
-
-Context:
-{decision.context}
-
-Decision:
-{decision.decision}
-
-Consequences:
-{decision.consequences}
-
----
-You are receiving this because you subscribed to new decision notifications.
-        """
-
         send_email(email_config, subscriber.email, subject, html_content, text_content)
 
 
@@ -216,71 +706,32 @@ def notify_subscribers_decision_updated(db, decision, email_config, change_reaso
 
     # Build filter based on notification type
     if status_changed:
-        subscribers = db.session.query(User).join(Subscription).filter(
+        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
             User.sso_domain == decision.domain,
             (Subscription.notify_on_update == True) | (Subscription.notify_on_status_change == True)
         ).all()
     else:
-        subscribers = db.session.query(User).join(Subscription).filter(
+        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
             User.sso_domain == decision.domain,
             Subscription.notify_on_update == True
         ).all()
-    subscribers = without_notifications_switched_off(subscribers)
+    subscription_of = {user.id: subscription for user, subscription in rows}
+    subscribers = without_notifications_switched_off([user for user, _ in rows])
+    # Don't notify the person who made the update
+    subscribers = [subscriber for subscriber in subscribers
+                   if not (decision.updated_by_id and subscriber.id == decision.updated_by_id)]
+    if not subscribers:
+        return
 
-    subject = f"Decision updated: {decision.title}"
-    if status_changed:
-        subject = f"Decision status changed: {decision.title} is now {decision.status.capitalize()}"
-
+    kind = 'status_changed' if status_changed else 'edited'
+    built = {}
     for subscriber in subscribers:
-        # Don't notify the person who made the update
-        if decision.updated_by_id and subscriber.id == decision.updated_by_id:
-            continue
-
-        html_content = f"""
-        <html>
-        <body>
-            <h2>Decision record updated</h2>
-            <p><strong>{_h(decision_heading(decision))}</strong></p>
-            <p><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
-            <p><strong>Updated by:</strong> {_h(decision.updated_by.name if decision.updated_by else 'Unknown')}</p>
-            {f'<p><strong>Change reason:</strong> {_h(change_reason)}</p>' if change_reason else ''}
-
-            <h3>Context</h3>
-            <p>{_h(decision.context)}</p>
-
-            <h3>Decision</h3>
-            <p>{_h(decision.decision)}</p>
-
-            <h3>Consequences</h3>
-            <p>{_h(decision.consequences)}</p>
-
-            <hr>
-            <p><small>You are receiving this because you subscribed to decision update notifications.</small></p>
-        </body>
-        </html>
-        """
-
-        text_content = f"""
-Decision record updated
-
-{decision_heading(decision)}
-Status: {decision.status.capitalize()}
-Updated by: {decision.updated_by.name if decision.updated_by else 'Unknown'}
-{f'Change reason: {change_reason}' if change_reason else ''}
-
-Context:
-{decision.context}
-
-Decision:
-{decision.decision}
-
-Consequences:
-{decision.consequences}
-
----
-You are receiving this because you subscribed to decision update notifications.
-        """
-
+        reason = kind
+        if status_changed and not subscription_of[subscriber.id].notify_on_status_change:
+            reason = 'edited'  # subscribed to edits only; a status change is one
+        if reason not in built:
+            built[reason] = build_decision_email(decision, kind, note=change_reason, reason=reason)
+        subject, html_content, text_content = built[reason]
         send_email(email_config, subscriber.email, subject, html_content, text_content)
 
 
@@ -343,6 +794,47 @@ def notify_status_changes(db, channel=None):
         notify_decision_event(db, decision, 'status_changed', note=change.note, channel=channel)
 
 
+def build_owner_email(decision, owner_name, *, base_url=None, has_account=True):
+    """The email to a person made the owner of a decision. Returns (subject, html, text)."""
+    event = DecisionEvent(decision, 'edited', base_url=base_url)
+    assigner = _person_name(decision.updated_by) or _person_name(decision.creator)
+    reference = event.display_id or 'a decision'
+    lead = f"{assigner} made you the owner of {reference}" if assigner else f"You are now the owner of {reference}"
+    subject = (f"{event.display_id} assigned to you: {_header_text(event.title_text)}" if event.display_id
+               else f"Assigned to you: {_header_text(event.title_text)}")
+    greeting = f"Hello {_header_text(owner_name)}," if owner_name else "Hello,"
+    explain = ("As the owner, you are recorded as the person who made this decision. "
+               "People may contact you with questions about it.")
+
+    card_event = DecisionEvent(decision, 'created', base_url=base_url)
+    body = _p(_h(greeting)) + _decision_card_html(card_event) + _p(_h(explain), muted=True, size=15)
+    if event.url:
+        body += _button(event.url, 'Open the decision')
+
+    settings_url = profile_url(decision.domain, base_url) if has_account else None
+    if has_account:
+        sentence = (f"You received this because you were made the owner of a decision at {event.organisation}, "
+                    f"and you can turn these emails off with the Email notifications switch on ")
+        footer_html = _h(sentence) + (_link(settings_url, 'your profile page') + '.' if settings_url
+                                      else _h('your profile page.'))
+        footer_text = sentence + (f"your profile page: {settings_url}" if settings_url else "your profile page.")
+    else:
+        footer_text = (f"You received this because someone at {event.organisation} named you as the owner "
+                       f"of a decision in Decision Records.")
+        footer_html = _h(footer_text)
+
+    html_content = render_email(heading=lead, preheader=f"{event.title_text}. Status: {event.status_text}.",
+                                body_html=body, footer_html=footer_html)
+    lines = [lead, '', greeting, '', event.heading_text, f"Status: {event.status_text}"]
+    if card_event.byline:
+        lines.append(card_event.byline)
+    lines += ['', explain]
+    if event.url:
+        lines += ['', f"Open the decision: {event.url}"]
+    lines += ['', '--', footer_text]
+    return subject, html_content, '\n'.join(lines) + '\n'
+
+
 def notify_decision_owner(email_config, decision, owner_email, owner_name=None, base_url=None):
     """Notify a person that they've been assigned as the owner of a decision.
 
@@ -351,7 +843,8 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
         decision: The ArchitectureDecision object
         owner_email: Email address of the new owner
         owner_name: Name of the owner (optional, will use email if not provided)
-        base_url: Base URL for links (e.g., https://decisionrecords.org)
+        base_url: Base URL for links (e.g., https://decisionrecords.org); APP_BASE_URL
+            or the request's host when not given
     """
     if not email_config or not email_config.enabled:
         logger.warning("Decision owner notification not sent: Email configuration is missing or disabled")
@@ -367,259 +860,134 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
         return False
 
     name = owner_name or owner_email.split('@')[0]
-    decision_url = f"{base_url}/{decision.domain}/decision/{decision.id}" if base_url else None
-    creator_name = decision.creator.name if decision.creator else 'Unknown'
-
-    subject = f"You've been assigned as the owner of: {decision.title}"
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">Decision owner assignment</h2>
-
-            <p>Hi {_h(name)},</p>
-
-            <p>You have been assigned as the <strong>decision owner</strong> for the following decision:</p>
-
-            <div style="background-color: #f5f5f5; padding: 16px; border-radius: 8px; margin: 20px 0;">
-                <h3 style="margin: 0 0 8px 0; color: #1976d2;">{_h(decision_heading(decision))}</h3>
-                <p style="margin: 4px 0;"><strong>Status:</strong> {_h(decision.status.capitalize())}</p>
-                <p style="margin: 4px 0;"><strong>Created by:</strong> {_h(creator_name)}</p>
-            </div>
-
-            {f'<div style="text-align: center; margin: 20px 0;"><a href="{_url(decision_url)}" style="display: inline-block; background-color: #3f51b5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold;">View Decision</a></div>' if decision_url else ''}
-
-            <p style="color: #666; font-size: 14px;">
-                As the decision owner, you are recorded as the person who made this decision.
-                People may contact you with questions about it.
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;">
-            <p style="color: #999; font-size: 12px;">
-                This is an automated notification from Decision Records.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-Decision owner assignment
-
-Hi {name},
-
-You have been assigned as the decision owner for the following decision:
-
-{decision_heading(decision)}
-Status: {decision.status.capitalize()}
-Created by: {creator_name}
-
-{f'View decision: {decision_url}' if decision_url else ''}
-
-As the decision owner, you are recorded as the person who made this decision.
-People may contact you with questions about it.
-
----
-This is an automated notification from Decision Records.
-    """
-
+    subject, html_content, text_content = build_owner_email(
+        decision, name, base_url=base_url, has_account=recipient is not None)
     return send_email(email_config, owner_email, subject, html_content, text_content)
+
+
+# ==================== Account emails ====================
+
+def _link_email(*, heading, greeting_name, lines, button_label, url, expires_in_hours, ignore_line, preheader):
+    """A set-up or recovery link email. Returns (html, text)."""
+    greeting = f"Hello {_header_text(greeting_name)}," if greeting_name else "Hello,"
+    expiry = f"The link works for {expires_in_hours} hours."
+    body = _p(_h(greeting)) + ''.join(_p(_h(line)) for line in lines)
+    body += _button(url, button_label)
+    body += _p(_h(expiry), muted=True, size=14) + _address_fallback(url)
+    html_content = render_email(heading=heading, preheader=preheader, body_html=body,
+                                footer_html=_h(ignore_line))
+    text_content = '\n\n'.join([heading, greeting, *lines, f"{button_label}: {url}", expiry, '--\n' + ignore_line]) + '\n'
+    return html_content, text_content
 
 
 def send_setup_token_email(email_config, user_name, user_email, setup_url, expires_in_hours, app_name="Decision Records"):
     """Send a setup token email to a user so they can set up their login credentials."""
-    subject = f"Set Up Your {app_name} Account"
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}!</h2>
-
-            <p>Hi {_h(user_name)},</p>
-
-            <p>Your account has been approved! Please click the button below to set up your login credentials (passkey or password).</p>
-
-            <div style="text-align: center; margin: 30px 0;">
-                <a href="{_url(setup_url)}"
-                   style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
-                          text-decoration: none; border-radius: 6px; font-weight: bold;">
-                    Set Up Your Account
-                </a>
-            </div>
-
-            <p style="color: #666; font-size: 14px;">
-                <strong>Important:</strong> This link will expire in <strong>{expires_in_hours} hours</strong>.
-            </p>
-
-            <p style="color: #666; font-size: 14px;">
-                If the button doesn't work, copy and paste this link into your browser:
-            </p>
-            <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {_url(setup_url)}
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                If you didn't request access to {_h(app_name)}, you can safely ignore this email.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-Welcome to {app_name}!
-
-Hi {user_name},
-
-Your account has been approved! Please use the link below to set up your login credentials (passkey or password).
-
-Set Up Your Account:
-{setup_url}
-
-Important: This link will expire in {expires_in_hours} hours.
-
----
-If you didn't request access to {app_name}, you can safely ignore this email.
-    """
-
+    subject = f"Set up your {app_name} account"
+    html_content, text_content = _link_email(
+        heading="Your access was approved",
+        greeting_name=user_name,
+        lines=[f"Your request to use {app_name} was approved. Choose how you will sign in, "
+               f"with a passkey or a password."],
+        button_label="Set up your account",
+        url=setup_url,
+        expires_in_hours=expires_in_hours,
+        ignore_line=f"If you did not ask for access to {app_name}, you can ignore this email.",
+        preheader=f"Choose how you will sign in. The link works for {expires_in_hours} hours.",
+    )
     return send_email(email_config, user_email, subject, html_content, text_content)
 
 
 def send_account_setup_email(email_config, user_name, user_email, setup_url, expires_in_hours, tenant_name=None, app_name="Decision Records"):
     """Send an email to a new user to complete their account setup (for auto-approved signups)."""
-    subject = f"Complete Your {app_name} Account Setup"
-
+    subject = f"Finish setting up your {app_name} account"
     org_text = f" for {tenant_name}" if tenant_name else ""
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">Complete Your Account Setup</h2>
-
-            <p>Hi {_h(user_name)},</p>
-
-            <p>Your account{_h(org_text)} has been created! Please click the button below to set up your login credentials (passkey or password).</p>
-
-            <div style="text-align: center; margin: 30px 0;">
-                <a href="{_url(setup_url)}"
-                   style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
-                          text-decoration: none; border-radius: 6px; font-weight: bold;">
-                    Complete Account Setup
-                </a>
-            </div>
-
-            <p style="color: #666; font-size: 14px;">
-                <strong>Important:</strong> This link will expire in <strong>{expires_in_hours} hours</strong>.
-            </p>
-
-            <p style="color: #666; font-size: 14px;">
-                If the button doesn't work, copy and paste this link into your browser:
-            </p>
-            <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {_url(setup_url)}
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                If you didn't sign up for {_h(app_name)}, you can safely ignore this email.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-Complete Your Account Setup
-
-Hi {user_name},
-
-Your account{org_text} has been created! Please use the link below to set up your login credentials (passkey or password).
-
-Complete Account Setup:
-{setup_url}
-
-Important: This link will expire in {expires_in_hours} hours.
-
----
-If you didn't sign up for {app_name}, you can safely ignore this email.
-    """
-
+    html_content, text_content = _link_email(
+        heading="Finish setting up your account",
+        greeting_name=user_name,
+        lines=[f"Your account{org_text} is ready. Choose how you will sign in, with a passkey or a password."],
+        button_label="Finish setting up",
+        url=setup_url,
+        expires_in_hours=expires_in_hours,
+        ignore_line=f"If you did not sign up for {app_name}, you can ignore this email.",
+        preheader=f"Choose how you will sign in. The link works for {expires_in_hours} hours.",
+    )
     return send_email(email_config, user_email, subject, html_content, text_content)
 
 
 def send_account_recovery_email(email_config, user_name, user_email, recovery_url, expires_in_hours, app_name="Decision Records"):
     """Send an account recovery email to a user so they can reset their credentials."""
-    subject = f"Reset Your {app_name} Credentials"
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">Account Recovery</h2>
-
-            <p>Hi {_h(user_name)},</p>
-
-            <p>We received a request to reset your login credentials for {_h(app_name)}. Click the button below to set up a new passkey or password.</p>
-
-            <div style="text-align: center; margin: 30px 0;">
-                <a href="{_url(recovery_url)}"
-                   style="display: inline-block; background-color: #3f51b5; color: white; padding: 14px 28px;
-                          text-decoration: none; border-radius: 6px; font-weight: bold;">
-                    Reset My Credentials
-                </a>
-            </div>
-
-            <p style="color: #666; font-size: 14px;">
-                <strong>Important:</strong> This link will expire in <strong>{expires_in_hours} hours</strong>.
-            </p>
-
-            <p style="color: #666; font-size: 14px;">
-                If the button doesn't work, copy and paste this link into your browser:
-            </p>
-            <p style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; word-break: break-all; font-size: 13px;">
-                {_url(recovery_url)}
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                If you didn't request this password reset, you can safely ignore this email. Your current credentials will remain unchanged.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-Account Recovery - {app_name}
-
-Hi {user_name},
-
-We received a request to reset your login credentials for {app_name}. Use the link below to set up a new passkey or password.
-
-Reset My Credentials:
-{recovery_url}
-
-Important: This link will expire in {expires_in_hours} hours.
-
----
-If you didn't request this password reset, you can safely ignore this email. Your current credentials will remain unchanged.
-    """
-
+    subject = f"Reset how you sign in to {app_name}"
+    html_content, text_content = _link_email(
+        heading="Reset how you sign in",
+        greeting_name=user_name,
+        lines=[f"A reset was requested for your {app_name} account. "
+               f"If it was you, set up a new passkey or password."],
+        button_label="Reset sign-in",
+        url=recovery_url,
+        expires_in_hours=expires_in_hours,
+        ignore_line=("If you did not ask for this, you can ignore this email. "
+                     "Your current way of signing in stays as it is."),
+        preheader=f"Set up a new passkey or password. The link works for {expires_in_hours} hours.",
+    )
     return send_email(email_config, user_email, subject, html_content, text_content)
 
+
+def build_verification_email(verify_url, purpose, app_name="Decision Records"):
+    """The email that confirms an address. Returns (subject, html, text)."""
+    if purpose == 'signup':
+        subject = f'Verify your email - {app_name}'
+        heading = "Confirm your email address"
+        line = f"Confirm this address to finish signing up for {app_name}."
+        button = "Confirm email address"
+    elif purpose == 'access_request':
+        subject = f'Verify your email to request access - {app_name}'
+        heading = "Confirm your email address"
+        line = f"Confirm this address and your request for access to {app_name} is sent."
+        button = "Confirm and send the request"
+    else:
+        subject = f'Verify your email - {app_name}'
+        heading = "Confirm your email address"
+        line = "Confirm this address to continue."
+        button = "Confirm email address"
+    expiry = "The link works for 24 hours."
+    ignore = "If you did not ask for this, you can ignore this email."
+    body = _p(_h(line)) + _button(verify_url, button) + _p(_h(expiry), muted=True, size=14) + _address_fallback(verify_url)
+    html_content = render_email(heading=heading, preheader=line, body_html=body, footer_html=_h(ignore))
+    text_content = '\n\n'.join([heading, line, f"{button}: {verify_url}", expiry, '--\n' + ignore]) + '\n'
+    return subject, html_content, text_content
+
+
+def build_test_email(note="This is a test email from Decision Records."):
+    """The administrator's test email. Returns (subject, html, text)."""
+    subject = 'Decision Records - Test Email'
+    line = "If you can read this, the email settings work."
+    html_content = render_email(heading="Test email", preheader=note,
+                                body_html=_p(_h(note)) + _p(_h(line), muted=True, size=15))
+    return subject, html_content, f"Test email\n\n{note}\n\n{line}\n"
+
+
+# ==================== Messages to the operator ====================
 
 def default_contact_recipient():
     """Where form messages go when the caller names no recipient: the default
     of the Contact Form Email setting. One address for all three forms."""
     from models import SystemConfig
     return SystemConfig.DEFAULT_SUPPORT_EMAIL
+
+
+def _operator_message(*, heading, rows, message_label, message, footer):
+    """An operator's copy of a form message. rows: (label, text or (text, url)). Returns (html, text)."""
+    body = _details(rows) + _quote(_multiline(_plain(message)), label=message_label)
+    html_content = render_email(heading=heading, preheader=_header_text(_plain(message))[:120],
+                                body_html=body, footer_html=_h(footer))
+    text_rows = '\n'.join(f"{label}: {value[0] if isinstance(value, tuple) else value}" for label, value in rows)
+    text_content = f"{heading}\n\n{text_rows}\n\n{message_label}:\n{message}\n\n--\n{footer}\n"
+    return html_content, text_content
+
+
+def _team_focus_rows(team_focus):
+    """The optional "What does your team make decisions about?" answer, as a details row."""
+    return [("Team decides about", team_focus)] if team_focus else []
 
 
 def send_feedback_email(email_config, sender_name, sender_email, feedback_message, contact_consent=False, app_name="Decision Records", recipient_email=None):
@@ -630,75 +998,17 @@ def send_feedback_email(email_config, sender_name, sender_email, feedback_messag
     """
     subject = f"[{app_name}] New Feedback from {sender_name}"
     consent_text = "Yes, okay to contact" if contact_consent else "No, do not contact"
-    consent_badge = "✅ Can contact" if contact_consent else "❌ Do not contact"
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">New Feedback Received</h2>
-
-            <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 140px;">From:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(sender_name)}</td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(sender_email)}">{_h(sender_email)}</a></td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Consent:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{consent_badge}</td>
-                </tr>
-            </table>
-
-            <h3 style="color: #555;">Feedback Message:</h3>
-            <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{_h(feedback_message)}</p>
-            </div>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                This feedback was submitted through the {_h(app_name)} website.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-New Feedback Received - {app_name}
-
-From: {sender_name}
-Email: {sender_email}
-Contact Consent: {consent_text}
-
-Feedback Message:
-{feedback_message}
-
----
-This feedback was submitted through the {app_name} website.
-    """
-
+    html_content, text_content = _operator_message(
+        heading="New feedback",
+        rows=[("From", sender_name), ("Email", (sender_email, f"mailto:{sender_email}")),
+              ("Contact consent", consent_text)],
+        message_label="Feedback message",
+        message=feedback_message,
+        footer=f"This feedback was submitted through the {app_name} website.",
+    )
     # The Contact Form Email setting, passed in by the caller, or its default
     target_email = recipient_email or default_contact_recipient()
     return send_email(email_config, target_email, subject, html_content, text_content)
-
-
-def _team_focus_email_parts(team_focus, label_width=None):
-    """(html table row, text line) for the optional "What does your team make
-    decisions about?" answer. Both are empty when there is no answer."""
-    if not team_focus:
-        return '', ''
-    width = f" width: {label_width}px;" if label_width else ''
-    html_row = f"""
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;{width}">Team decides about:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(team_focus)}</td>
-                </tr>"""
-    return html_row, f"Team decides about: {team_focus}\n"
 
 
 def send_contact_email(email_config, sender_name, sender_email, message, app_name="Decision Records", recipient_email=None, team_focus=None):
@@ -708,56 +1018,15 @@ def send_contact_email(email_config, sender_name, sender_email, message, app_nam
         recipient_email: The configured contact form address. If None, uses the default.
         team_focus: Optional answer to "What does your team make decisions about?".
     """
-    from models import SystemConfig
-
     subject = f"[{app_name}] Contact form message from {sender_name}"
-    team_focus_row, team_focus_line = _team_focus_email_parts(team_focus)
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">New Contact Form Message</h2>
-
-            <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 140px;">From:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(sender_name)}</td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(sender_email)}">{_h(sender_email)}</a></td>
-                </tr>{team_focus_row}
-            </table>
-
-            <h3 style="color: #555;">Message:</h3>
-            <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{_h(message)}</p>
-            </div>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                This message was submitted through the {_h(app_name)} website contact form.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-New Contact Form Message - {app_name}
-
-From: {sender_name}
-Email: {sender_email}
-{team_focus_line}
-Message:
-{message}
-
----
-This message was submitted through the {app_name} website contact form.
-    """
-
+    html_content, text_content = _operator_message(
+        heading="New contact form message",
+        rows=[("From", sender_name), ("Email", (sender_email, f"mailto:{sender_email}")),
+              *_team_focus_rows(team_focus)],
+        message_label="Message",
+        message=message,
+        footer=f"This message was submitted through the {app_name} website contact form.",
+    )
     target_email = recipient_email or default_contact_recipient()
     return send_email(email_config, target_email, subject, html_content, text_content)
 
@@ -767,93 +1036,22 @@ def send_sponsorship_inquiry_email(email_config, org_name, contact_email, contac
                                     team_focus=None, recipient_email=None):
     """Send a sponsorship inquiry to the Contact Form Email address (or its default)."""
     subject = f"[{app_name}] Sponsorship Inquiry from {org_name}"
-    team_focus_row, team_focus_line = _team_focus_email_parts(team_focus)
-
-    contact_display = contact_name if contact_name else "Not provided"
-    area_display = area_of_interest if area_of_interest else "Not specified"
-    message_display = message if message else "No additional message"
-
-    html_content = f"""
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-            <h2 style="color: #3f51b5;">New Sponsorship Inquiry</h2>
-
-            <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold; width: 150px;">Organisation:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(org_name)}</td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Email:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="mailto:{_url(contact_email)}">{_h(contact_email)}</a></td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Person:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(contact_display)}</td>
-                </tr>
-                <tr>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Area of Interest:</td>
-                    <td style="padding: 10px; border-bottom: 1px solid #eee;">{_h(area_display)}</td>
-                </tr>{team_focus_row}
-            </table>
-
-            <h3 style="color: #555;">Message:</h3>
-            <div style="background-color: #f5f5f5; padding: 20px; border-radius: 8px; border-left: 4px solid #3f51b5;">
-                <p style="white-space: pre-wrap; margin: 0;">{_h(message_display)}</p>
-            </div>
-
-            <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-
-            <p style="color: #999; font-size: 12px;">
-                This sponsorship inquiry was submitted through the {_h(app_name)} website.
-            </p>
-        </div>
-    </body>
-    </html>
-    """
-
-    text_content = f"""
-New Sponsorship Inquiry - {app_name}
-
-Organisation: {org_name}
-Contact Email: {contact_email}
-Contact Person: {contact_display}
-Area of Interest: {area_display}
-{team_focus_line}
-Message:
-{message_display}
-
----
-This sponsorship inquiry was submitted through the {app_name} website.
-    """
-
+    html_content, text_content = _operator_message(
+        heading="New sponsorship inquiry",
+        rows=[("Organisation", org_name), ("Contact email", (contact_email, f"mailto:{contact_email}")),
+              ("Contact person", contact_name or "Not provided"),
+              ("Area of interest", area_of_interest or "Not specified"),
+              *_team_focus_rows(team_focus)],
+        message_label="Message",
+        message=message or "No additional message",
+        footer=f"This sponsorship inquiry was submitted through the {app_name} website.",
+    )
     # The Contact Form Email setting, passed in by the caller, or its default
     target_email = recipient_email or default_contact_recipient()
     return send_email(email_config, target_email, subject, html_content, text_content)
 
 
 # ==================== Sign-up emails (see signup_emails.py) ====================
-
-_BODY_OPEN = """
-    <html>
-    <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-        <div style="max-width: 600px; margin: 0 auto; padding: 20px;">"""
-_BODY_CLOSE = """
-        </div>
-    </body>
-    </html>
-    """
-
-
-def _header_text(value):
-    """Text for a header line such as the subject: on one line, whatever was supplied."""
-    return ' '.join(str(value or '').split())
-
-
-def _link(url, label=None):
-    return f'<a href="{_url(url)}">{_h(label) if label else _url(url)}</a>'
-
 
 def build_welcome_email(*, first_name, organisation_name, organisation_url, new_decision_url,
                         is_first_member, login_url=None, settings_url=None, integrations=(),
@@ -868,8 +1066,10 @@ def build_welcome_email(*, first_name, organisation_name, organisation_url, new_
     a decision. Returns (subject, html, text).
     """
     subject = f"Welcome to {app_name}"
+    heading = f"Welcome to {app_name}"
     greeting = f"Hello {first_name}," if first_name else "Hello,"
     help_text = (f"If you have a question, write to {support_email}." if support_email else None)
+    help_html = _p(_h(help_text), muted=True, size=15, margin='16px 0 0 0') if help_text else ''
 
     if is_first_member:
         steps = [
@@ -892,17 +1092,14 @@ def build_welcome_email(*, first_name, organisation_name, organisation_url, new_
         setup_line = f"{count} things to do next:"
 
         html_steps = ''.join(
-            f'<li style="margin-bottom: 12px;"><strong>{_link(url, title) if url else _h(title)}</strong><br>'
-            f'{_h(detail)}</li>'
+            f'<li class="dr-ink" style="margin: 0 0 14px 0; padding-left: 4px; font-size: 16px; line-height: 1.55; color: {INK};">'
+            f'<strong>{_link(url, title) if url else _h(title)}</strong><br>'
+            f'<span class="dr-muted" style="font-size: 15px; color: {MUTED};">{_h(detail)}</span></li>'
             for title, url, detail in steps
         )
-        html_content = f"""{_BODY_OPEN}
-            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}</h2>
-            <p>{_h(greeting)}</p>
-            <p>{_h(intro)}</p>
-            <p>{_h(setup_line)}</p>
-            <ol style="padding-left: 20px;">{html_steps}</ol>
-            {f'<p style="color: #666; font-size: 14px;">{_h(help_text)}</p>' if help_text else ''}{_BODY_CLOSE}"""
+        body = (_p(_h(greeting)) + _p(_h(intro)) + _p(_h(setup_line), margin='0 0 10px 0')
+                + f'<ol style="margin: 0; padding-left: 22px;">{html_steps}</ol>' + help_html)
+        html_content = render_email(heading=heading, preheader=_plain(intro), body_html=body, app_name=app_name)
 
         text_steps = '\n\n'.join(
             f"{index}. {title}{': ' + url if url else ''}\n   {detail}"
@@ -926,13 +1123,10 @@ def build_welcome_email(*, first_name, organisation_name, organisation_url, new_
     how_to = ("To record one, choose New Decision. Say what the situation was, what was decided "
               "and what follows from it, and save it as proposed until it is agreed.")
 
-    html_content = f"""{_BODY_OPEN}
-            <h2 style="color: #3f51b5;">Welcome to {_h(app_name)}</h2>
-            <p>{_h(greeting)}</p>
-            <p>{_h(intro)}</p>
-            <p>{_link(organisation_url, "See your organisation's decisions")}</p>
-            <p>{_h(how_to)} You can also start one here: {_link(new_decision_url)}</p>
-            {f'<p style="color: #666; font-size: 14px;">{_h(help_text)}</p>' if help_text else ''}{_BODY_CLOSE}"""
+    body = (_p(_h(greeting)) + _p(_h(intro))
+            + _button(organisation_url, "See your organisation's decisions")
+            + _p(f"{_h(how_to)} You can also start one here: {_link(new_decision_url)}") + help_html)
+    html_content = render_email(heading=heading, preheader=_plain(intro), body_html=body, app_name=app_name)
 
     text_content = f"""Welcome to {app_name}
 
@@ -981,24 +1175,18 @@ def build_signup_notification_email(*, name, email, organisation_name, organisat
     ]
     footer = ("You get this email because \"Email me when someone signs up\" is on in the "
               "super admin email settings.")
+    intro = f"Someone has created an account in {app_name}."
 
-    html_rows = ''.join(
-        f'<tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold; width: 170px;">'
-        f'{_h(label)}</td><td style="padding: 8px; border-bottom: 1px solid #eee;">{_h(value)}</td></tr>'
-        for label, value in rows
-    )
-    tenants_html = (f'<p>Organisations: {_link(tenants_url)}</p>' if tenants_url else '')
-    html_content = f"""{_BODY_OPEN}
-            <h2 style="color: #3f51b5;">{_h(heading)}</h2>
-            <p>Someone has created an account in {_h(app_name)}.</p>
-            <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">{html_rows}</table>
-            {tenants_html}
-            <p style="color: #999; font-size: 12px;">{_h(footer)}</p>{_BODY_CLOSE}"""
+    body = _p(_h(intro)) + _details(rows)
+    if tenants_url:
+        body += _button(tenants_url, "Open the organisations list")
+    html_content = render_email(heading=heading, preheader=f"{who}, {domain}", body_html=body,
+                                footer_html=_h(footer), app_name=app_name)
 
     text_rows = '\n'.join(f"{label}: {value}" for label, value in rows)
     text_content = f"""{heading}
 
-Someone has created an account in {app_name}.
+{intro}
 
 {text_rows}
 {chr(10) + 'Organisations: ' + tenants_url + chr(10) if tenants_url else ''}

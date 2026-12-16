@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Emails: one designed layout, and clearer decision emails
+
+- Every email the app sends (decision notifications, the owner email, set-up, recovery and verification links, the welcome and sign-up emails, the administrator test email and the operator's copies of feedback, contact and sponsorship messages) uses one layout: a white card about 600 px wide with the "Decision Records" wordmark, the system font, a hidden preview line, a button for the main action, fine print below, and dark-mode colours where the client supports them. It is built from tables with inline styles and loads nothing from elsewhere. Every email keeps a plain-text part with the same facts
+- Emails about a decision lead with what happened ("Priya Raman changed NFC-014 from Proposed to Accepted", "Priya Raman edited NFC-014", "Priya Raman recorded a new decision"), then the id and title, the status as a labelled chip, who and when, and the note or reason for the change as a quotation. For a status change, the person and time come from the decision's history entry for that change, so a decision superseded by another one names the person who linked it
+- A button opens the decision in the web app (`/<domain>/decision/<id>`, on `APP_BASE_URL` or else the request's address). Without an address the button and links are left out
+- The three sections use the organisation's template headings instead of Context, Decision and Consequences. Each shows its first 600 characters or so, cut at a word and ended with "…", followed by "Read the rest in Decision Records"; line breaks are kept. An empty section is left out
+- The footer says in one sentence why the person received the email and links to the profile page, where Notification preferences and the Email notifications switch are
+- Subjects put the id first: "NFC-014 recorded: …", "NFC-014 edited: …", "NFC-014 now accepted: …", "NFC-014 assigned to you: …" (before: "New decision: …", "Decision updated: …", "Decision status changed: … is now Accepted", "You've been assigned as the owner of: …"). A decision without a number keeps a word in front ("New decision: …", "Decision edited: …")
+- Account emails are reworded without exclamation marks and in sentence case: "Set up your Decision Records account", "Finish setting up your Decision Records account" and "Reset how you sign in to Decision Records" (before: "Set Up Your …", "Complete Your … Account Setup", "Reset Your … Credentials"). The verification and operator emails keep their subjects. The welcome email's wording is unchanged
+- The plain-text part of a decision email now reads like the HTML part: stored markup is removed and entities read as characters (before, it carried the stored text as it was, tags included)
+- Who gets which email, and when, is unchanged
+
 ### Decision list: a tidier decision card
 
 - The status shows once, as the chip with its icon and word. The id, which repeated the status in its colour, is now a plain grey label

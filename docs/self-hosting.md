@@ -131,7 +131,11 @@ docker run -d \
 | `SMTP_PASSWORD` | SMTP authentication password | - |
 | `SMTP_ENCRYPTION_KEY` | Fernet key that encrypts the secrets saved in the admin UI: SMTP passwords and SSO client secrets. If unset, they are stored unencrypted. Once you set it, secrets saved earlier are encrypted at the next start. Keep it stable and back it up: without the same key, saved SMTP passwords and SSO client secrets cannot be read, and SSO sign-in stops until the client secret is entered again. | - |
 
+| `APP_BASE_URL` | The web app's public address, such as `https://decisions.example.org`. Emails use it for their links (open the decision, the profile page, set-up links). When unset, the address of the request that caused the email is used; an email sent outside a request (none today) would then have no links | request host |
+
 Email can also be configured through the admin UI after setup.
+
+Every email the app sends uses one layout (`render_email` in `notifications.py`): a single column about 600 px wide built from tables with inline styles, the system font, no images, web fonts or remote files, a hidden preview line, a plain-text part with the same facts, and colours for dark mode in clients that support it. Emails about a decision say what happened in one line, show the decision's id, title and status, the note given for the change, a button that opens the decision, and its three sections under the organisation's template headings. Each section shows its first 600 characters or so, with a link to read the rest.
 
 ### Database URLs
 
