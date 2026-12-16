@@ -80,13 +80,68 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** The href of an a tag when it is an http, https or mailto address; otherwise null. */
+/**
+ * The attributes of a tag as name and value pairs, read the way a browser reads them:
+ * a name, then optionally "=" and a double-quoted, single-quoted or bare value. Text inside
+ * a quoted value is never read as another attribute.
+ */
+export function parseAttributes(attrs: string): Array<[string, string]> {
+  const result: Array<[string, string]> = [];
+  const length = attrs.length;
+  const isSpace = (c: string) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '/';
+  let i = 0;
+  while (i < length) {
+    while (i < length && isSpace(attrs[i])) {
+      i++;
+    }
+    if (i >= length) {
+      break;
+    }
+    const nameStart = i;
+    // A name runs to white space, "/", ">" or "=" (an "=" at the very start belongs to the name)
+    i++;
+    while (i < length && !isSpace(attrs[i]) && attrs[i] !== '=' && attrs[i] !== '>') {
+      i++;
+    }
+    const name = attrs.slice(nameStart, i).toLowerCase();
+    while (i < length && (attrs[i] === ' ' || attrs[i] === '\t' || attrs[i] === '\n' || attrs[i] === '\r' || attrs[i] === '\f')) {
+      i++;
+    }
+    let value = '';
+    if (attrs[i] === '=') {
+      i++;
+      while (i < length && (attrs[i] === ' ' || attrs[i] === '\t' || attrs[i] === '\n' || attrs[i] === '\r' || attrs[i] === '\f')) {
+        i++;
+      }
+      const quote = attrs[i];
+      if (quote === '"' || quote === "'") {
+        const close = attrs.indexOf(quote, i + 1);
+        const stop = close < 0 ? length : close;
+        value = attrs.slice(i + 1, stop);
+        i = stop + 1;
+      } else {
+        const valueStart = i;
+        while (i < length && !(attrs[i] === ' ' || attrs[i] === '\t' || attrs[i] === '\n' || attrs[i] === '\r' || attrs[i] === '\f')) {
+          i++;
+        }
+        value = attrs.slice(valueStart, i);
+      }
+    }
+    result.push([name, value]);
+  }
+  return result;
+}
+
+/**
+ * The href of an a tag when it is an http, https or mailto address; otherwise null. Only the
+ * real href attribute counts (the first one, as in a browser), never text inside another value.
+ */
 export function safeHref(attrs: string): string | null {
-  const match = /(?:^|[\s/])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-  if (!match) {
+  const attribute = parseAttributes(attrs).find(([name]) => name === 'href');
+  if (!attribute) {
     return null;
   }
-  const value = decodeEntities(match[1] ?? match[2] ?? match[3] ?? '').trim();
+  const value = decodeEntities(attribute[1]).trim();
   // Browsers ignore control characters and white space inside a scheme ("java\tscript:"):
   // refuse any address that has them instead of guessing how it would be read.
   if (/[\u0000- \u007f-\u009f]/.test(value)) {
@@ -98,9 +153,54 @@ export function safeHref(attrs: string): string | null {
   return value;
 }
 
+/** Text without white space up to and including its first line break, when only white space comes before it. */
+function dropLeadingBlankLine(text: string): string {
+  const firstBreak = text.indexOf('\n');
+  if (firstBreak < 0 || text.slice(0, firstBreak).trim() !== '') {
+    return text;
+  }
+  return text.slice(firstBreak + 1);
+}
+
+/**
+ * Splits top-level text at blank lines (a line break, optional spaces or tabs, one or more
+ * line breaks), in one pass.
+ */
+function splitAtBlankLines(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let i = text.indexOf('\n');
+  while (i >= 0) {
+    let j = i + 1;
+    while (j < text.length && (text[j] === ' ' || text[j] === '\t')) {
+      j++;
+    }
+    if (j < text.length && text[j] === '\n') {
+      parts.push(text.slice(start, i));
+      while (j < text.length && text[j] === '\n') {
+        j++;
+      }
+      start = j;
+      i = text.indexOf('\n', j);
+    } else {
+      i = text.indexOf('\n', i + 1);
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+interface OpenElement {
+  name: string;
+  /** The block the text inside this element is in: p, li, ul, ol, pre, or null at the top level. */
+  container: string | null;
+}
+
 class HtmlBuilder {
   private readonly out: string[] = [];
-  private readonly stack: string[] = [];
+  private readonly stack: OpenElement[] = [];
+  /** How many of each element are open, so a stray closing tag is ignored without a search. */
+  private readonly openCounts = new Map<string, number>();
 
   build(tokens: Token[]): string {
     for (const token of tokens) {
@@ -119,45 +219,68 @@ class HtmlBuilder {
   }
 
   private get top(): string | undefined {
-    return this.stack[this.stack.length - 1];
+    return this.stack[this.stack.length - 1]?.name;
   }
 
   /** The block the text is in: a list item, a paragraph, a list, pre, or null at the top level. */
   private container(): string | null {
-    for (let i = this.stack.length - 1; i >= 0; i--) {
-      const name = this.stack[i];
-      if (name === LOOSE_PARAGRAPH) {
-        return null;
-      }
-      if (BLOCK_TAGS.has(name)) {
-        return name;
-      }
-    }
-    return null;
+    return this.stack.length ? this.stack[this.stack.length - 1].container : null;
+  }
+
+  private count(name: string): number {
+    return this.openCounts.get(name) || 0;
   }
 
   private inPre(): boolean {
-    return this.stack.includes('pre');
+    return this.count('pre') > 0;
   }
 
   private push(name: string, html: string): void {
-    this.stack.push(name);
+    let container: string | null;
+    if (name === LOOSE_PARAGRAPH) {
+      container = null;
+    } else if (BLOCK_TAGS.has(name)) {
+      container = name;
+    } else {
+      container = this.container();
+    }
+    if (this.inPre()) {
+      container = 'pre';
+    }
+    this.stack.push({ name, container });
+    this.openCounts.set(name, this.count(name) + 1);
     this.out.push(html);
   }
 
   private pop(): void {
-    const name = this.stack.pop();
+    const element = this.stack.pop();
+    if (!element) {
+      return;
+    }
+    const name = element.name;
+    this.openCounts.set(name, this.count(name) - 1);
     if (name === LOOSE_PARAGRAPH) {
       // A line break just before the paragraph ends shows nothing but space
-      while (this.out.length && this.out[this.out.length - 1].endsWith('<br>')) {
-        const last = this.out.pop()!.replace(/(?:<br>)+$/, '');
+      while (this.out.length) {
+        let last = this.out[this.out.length - 1];
+        if (!last.endsWith('<br>')) {
+          break;
+        }
+        this.out.pop();
+        while (last.endsWith('<br>')) {
+          last = last.slice(0, -4);
+        }
         if (last) {
           this.out.push(last);
           break;
         }
       }
       this.out.push('</p>');
-    } else if (name && name !== PLAIN_LINK) {
+    } else if (name !== PLAIN_LINK) {
+      if (name === 'a') {
+        // Every link opens in a new tab: say so to people who cannot see the address
+        this.out.push('<span class="visually-hidden"> (opens in a new tab)</span>');
+      }
       this.out.push(`</${name}>`);
     }
   }
@@ -170,7 +293,7 @@ class HtmlBuilder {
   }
 
   private inlineWithBreaks(text: string): void {
-    this.out.push(escapeHtml(text).replace(/\n/g, '<br>'));
+    this.out.push(escapeHtml(text).split('\n').join('<br>'));
   }
 
   private text(text: string): void {
@@ -190,7 +313,7 @@ class HtmlBuilder {
       return;
     }
     // Top level: a blank line starts a new paragraph, a single line break is a <br>.
-    const parts = text.split(/\n[ \t]*\n+/);
+    const parts = splitAtBlankLines(text);
     parts.forEach((rawPart, index) => {
       let part = rawPart;
       if (index > 0) {
@@ -204,10 +327,10 @@ class HtmlBuilder {
         }
       }
       if (index < parts.length - 1) {
-        part = part.replace(/\s+$/, '');
+        part = part.trimEnd();
       }
       if (this.stack.length === 0) {
-        part = part.replace(/^\s*\n/, '');
+        part = dropLeadingBlankLine(part);
         if (!part.trim()) {
           return;
         }
@@ -237,10 +360,11 @@ class HtmlBuilder {
     if (INLINE_TAGS.has(name)) {
       this.ensureParagraph();
       if (name === 'a') {
-        const insideLink = this.stack.includes('a') || this.stack.includes(PLAIN_LINK);
+        const insideLink = this.count('a') > 0 || this.count(PLAIN_LINK) > 0;
         const href = insideLink ? null : safeHref(attrs);
         if (href) {
-          this.push('a', `<a href="${escapeHtml(href)}" rel="noopener noreferrer nofollow" target="_blank">`);
+          const address = escapeHtml(href);
+          this.push('a', `<a href="${address}" title="${address}" rel="noopener noreferrer nofollow" target="_blank">`);
         } else {
           this.push(PLAIN_LINK, '');
         }
@@ -258,13 +382,16 @@ class HtmlBuilder {
     if (name === 'br') {
       return;
     }
-    const matches = (entry: string) => entry === name || (name === 'a' && entry === PLAIN_LINK);
-    const at = this.stack.map(matches).lastIndexOf(true);
-    if (at < 0) {
+    const isMatch = (entry: string) => entry === name || (name === 'a' && entry === PLAIN_LINK);
+    if (this.count(name) === 0 && !(name === 'a' && this.count(PLAIN_LINK) > 0)) {
       return;
     }
-    while (this.stack.length > at) {
+    while (this.stack.length) {
+      const top = this.stack[this.stack.length - 1].name;
       this.pop();
+      if (isMatch(top)) {
+        return;
+      }
     }
   }
 }
@@ -290,26 +417,32 @@ export function decisionTextPlain(stored: string | null | undefined): string {
       parts.push('\n');
     }
   }
-  return parts.join('').replace(/\s*\n\s*/g, '\n').trim();
+  // Each line trimmed, empty lines dropped: one pass, no backtracking on long runs of spaces
+  return parts.join('').split('\n').map((line) => line.trim()).filter((line) => line).join('\n');
 }
+
+const ENTITY_AFTER_AMP = /(?:#|[A-Za-z][A-Za-z0-9]*;)/y;
+const TAG_AFTER_LT = /[A-Za-z/!?]/y;
 
 /**
  * The stored text for the edit form. Tags the server kept are shown as typed ("<b>x</b>"),
  * and the escapes it added are undone where saving would put them back exactly:
- * "&amp;" becomes "&" unless it stands before something that reads as an entity
- * ("&amp;lt;" stays, so a typed "&lt;" is kept as typed), "&lt;" becomes "<" unless a
+ * "&amp;" becomes "&" unless "#" or a name and ";" follow (then saving could read it as an
+ * entity: "&amp;lt;" stays, so a typed "&lt;" is kept as typed), "&lt;" becomes "<" unless a
  * letter, "/", "!" or "?" follows (which would make it a tag), and "&gt;" becomes ">".
  * Saving the result unchanged stores the same string again.
  */
 export function storedTextForEditing(stored: string | null | undefined): string {
   const value = stored ?? '';
   return value.replace(/&(?:amp|lt|gt);/g, (entity: string, offset: number) => {
-    const rest = value.slice(offset + entity.length);
+    const after = offset + entity.length;
     if (entity === '&amp;') {
-      return /^(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);/.test(rest) ? entity : '&';
+      ENTITY_AFTER_AMP.lastIndex = after;
+      return ENTITY_AFTER_AMP.test(value) ? entity : '&';
     }
     if (entity === '&lt;') {
-      return /^[A-Za-z/!?]/.test(rest) ? entity : '<';
+      TAG_AFTER_LT.lastIndex = after;
+      return TAG_AFTER_LT.test(value) ? entity : '<';
     }
     return '>';
   });

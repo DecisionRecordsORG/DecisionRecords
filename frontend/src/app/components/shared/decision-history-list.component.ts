@@ -45,7 +45,7 @@ export const HISTORY_COLLAPSED_COUNT = 5;
       @for (row of visibleRows; track row.item.id) {
         <li class="history-entry" [class.open]="isOpen(row)" data-testid="history-entry">
           <button type="button" class="entry-toggle" data-testid="history-toggle"
-                  [attr.aria-expanded]="isOpen(row)" [attr.aria-controls]="detailsId(row)"
+                  [attr.aria-expanded]="isOpen(row)" [attr.aria-controls]="isOpen(row) ? detailsId(row) : null"
                   (click)="toggle(row)">
             <span class="entry-text">
               <span class="entry-what" data-testid="history-summary">
@@ -109,7 +109,7 @@ export const HISTORY_COLLAPSED_COUNT = 5;
                     <p class="note-text">{{ row.note.label }}</p>
                   }
                   @if (row.note.note) {
-                    <p class="note-text">{{ row.note.note | decisionPlainText }}</p>
+                    <p class="note-text">{{ row.note.note }}</p>
                   }
                 </div>
               }
@@ -142,7 +142,8 @@ export const HISTORY_COLLAPSED_COUNT = 5;
       }
     </ol>
     @if (rows.length > collapsedCount) {
-      <button type="button" class="show-all" data-testid="history-show-all" (click)="showAll = !showAll">
+      <button type="button" class="show-all" data-testid="history-show-all"
+              [attr.aria-expanded]="showAll" (click)="showAll = !showAll">
         {{ showAll ? 'Show the latest ' + collapsedCount : 'Show all ' + rows.length }}
       </button>
     }

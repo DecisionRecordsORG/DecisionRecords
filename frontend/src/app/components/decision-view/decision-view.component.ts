@@ -19,7 +19,7 @@ import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { openStatusDialog } from '../shared/status-change-dialog.component';
 import { DecodeEntitiesPipe } from '../shared/decode-entities';
-import { DecisionPlainTextPipe, decisionTextHtml, decisionTextPlain } from '../shared/decision-text';
+import { decisionTextHtml, decisionTextPlain } from '../shared/decision-text';
 import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { statusIcon, statusLabel, undoSupersedeWhoText } from '../shared/decision-status';
 
@@ -56,8 +56,7 @@ const INFRA_ICONS: Record<string, string> = {
     MatDialogModule,
     DecisionHistoryListComponent,
     DecisionLockNoticeComponent,
-    DecodeEntitiesPipe,
-    DecisionPlainTextPipe
+    DecodeEntitiesPipe
   ],
   template: `
     <div class="decision-page">
@@ -249,7 +248,7 @@ const INFRA_ICONS: Record<string, string> = {
                           </a>
                         }
                         @if (relationship.notes) {
-                          <span class="link-notes">{{ relationship.notes | decisionPlainText }}</span>
+                          <span class="link-notes">{{ relationship.notes }}</span>
                         }
                       </li>
                     }
@@ -651,8 +650,28 @@ const INFRA_ICONS: Record<string, string> = {
   `]
 })
 export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestroy {
-  copy: DecisionFormCopy = DECISION_FORM_COPY;
-  decision: Decision | null = null;
+  /** The organisation's headings. Setting it works the sections out again. */
+  get copy(): DecisionFormCopy {
+    return this.formCopy;
+  }
+  set copy(value: DecisionFormCopy) {
+    this.formCopy = value;
+    this.sections = this.buildSections();
+  }
+
+  /** The decision shown. Setting it works the sections out again, once, not on every check. */
+  get decision(): Decision | null {
+    return this.current;
+  }
+  set decision(value: Decision | null) {
+    this.current = value;
+    this.sections = this.buildSections();
+  }
+
+  /** The three sections under the organisation's headings, with the formatting the text was stored with. */
+  sections: DocumentSection[] = [];
+  private formCopy: DecisionFormCopy = DECISION_FORM_COPY;
+  private current: Decision | null = null;
   isLoading = true;
   loadFailed = false;
   tenant = '';
@@ -769,15 +788,14 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     return new Date(decision.updated_at).getTime() - new Date(decision.created_at).getTime() > 60_000;
   }
 
-  /** The three sections under the organisation's headings, with the formatting the text was stored with. */
-  get sections(): DocumentSection[] {
-    const decision = this.decision;
+  private buildSections(): DocumentSection[] {
+    const decision = this.current;
     if (!decision) {
       return [];
     }
     return (['context', 'decision', 'consequences'] as const).map((key) => ({
       key,
-      heading: this.copy[key].label,
+      heading: this.formCopy[key].label,
       html: decisionTextPlain(decision[key]) ? decisionTextHtml(decision[key]) : ''
     }));
   }

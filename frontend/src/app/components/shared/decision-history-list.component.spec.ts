@@ -102,6 +102,8 @@ describe('DecisionHistoryListComponent', () => {
     expect(toggle.tagName).toBe('BUTTON');
     expect(toggle.getAttribute('type')).toBe('button');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // Points at the details only while they exist
+    expect(toggle.hasAttribute('aria-controls')).toBeFalse();
 
     open(status);
 
@@ -116,6 +118,7 @@ describe('DecisionHistoryListComponent', () => {
 
     open(status);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.hasAttribute('aria-controls')).toBeFalse();
     expect(status.querySelector('[data-testid="history-details"]')).toBeNull();
   });
 
@@ -148,6 +151,19 @@ describe('DecisionHistoryListComponent', () => {
     expect(snapshot.textContent).toContain('Nothing written.');
   });
 
+  it('shows a note exactly as it was typed (notes are stored as typed, not escaped)', () => {
+    fixture.componentInstance.history = [{
+      ...base, id: 9, status: 'accepted', event_type: 'status_changed', previous_status: 'proposed', new_status: 'accepted',
+      changed_by: dana, change_reason: 'Use <b>x</b> &amp; R&D'
+    } as DecisionHistory];
+    fixture.detectChanges();
+    open(entries()[0]);
+
+    const note = fixture.nativeElement.querySelector('[data-testid="history-note"]') as HTMLElement;
+    expect(note.querySelector('b')).toBeNull();
+    expect(textOf(note)).toBe('Note Use <b>x</b> &amp; R&D');
+  });
+
   it('shows the latest five and a "Show all" control for a longer history', () => {
     const long = Array.from({ length: 12 }, (_, index) => ({
       ...base, id: 100 - index, status: 'proposed', event_type: 'edited', changed_fields: ['context'], changed_by: dana
@@ -158,11 +174,13 @@ describe('DecisionHistoryListComponent', () => {
     expect(entries().length).toBe(5);
     const showAll = fixture.nativeElement.querySelector('[data-testid="history-show-all"]') as HTMLButtonElement;
     expect(textOf(showAll)).toBe('Show all 12');
+    expect(showAll.getAttribute('aria-expanded')).toBe('false');
 
     showAll.click();
     fixture.detectChanges();
     expect(entries().length).toBe(12);
     expect(textOf(showAll)).toBe('Show the latest 5');
+    expect(showAll.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('has no "Show all" control for five entries or fewer', () => {

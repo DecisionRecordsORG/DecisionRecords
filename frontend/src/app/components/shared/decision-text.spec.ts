@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   DecisionTextPipe,
   decisionTextHtml,
+  parseAttributes,
   decisionTextPlain,
   safeHref,
   storedTextForEditing
@@ -16,6 +17,12 @@ import {
 })
 class HostComponent {
   @Input() text = '';
+}
+
+/** The HTML the renderer writes for a kept link. */
+function linkHtml(href: string, words: string): string {
+  return `<a href="${href}" title="${href}" rel="noopener noreferrer nofollow" target="_blank">${words}`
+    + '<span class="visually-hidden"> (opens in a new tab)</span></a>';
 }
 
 function renderInDom(text: string): HTMLElement {
@@ -80,14 +87,14 @@ describe('decision text', () => {
       expect(decisionTextHtml('<p class="a" id="b">x</p>')).toBe('<p>x</p>');
       expect(decisionTextHtml('<code title="t">x</code>')).toBe('<p><code>x</code></p>');
       expect(decisionTextHtml('<a href="https://example.org" title="Example" onmouseover="alert(1)">x</a>'))
-        .toBe('<p><a href="https://example.org" rel="noopener noreferrer nofollow" target="_blank">x</a></p>');
+        .toBe(`<p>${linkHtml('https://example.org', 'x')}</p>`);
       expect(decisionTextHtml('one<br class="x"/>two')).toBe('<p>one<br>two</p>');
     });
 
     it('keeps only http, https and mailto links', () => {
       const link = (href: string) => decisionTextHtml(`<a href="${href}">site</a>`);
       expect(link('https://example.org/a?b=1&amp;c=2'))
-        .toBe('<p><a href="https://example.org/a?b=1&amp;c=2" rel="noopener noreferrer nofollow" target="_blank">site</a></p>');
+        .toBe(`<p>${linkHtml('https://example.org/a?b=1&amp;c=2', 'site')}</p>`);
       expect(link('http://example.org')).toContain('href="http://example.org"');
       expect(link('mailto:team@example.org')).toContain('href="mailto:team@example.org"');
       expect(link('javascript:alert(1)')).toBe('<p>site</p>');
@@ -107,6 +114,29 @@ describe('decision text', () => {
         .toBe('<p>q</p>');
     });
 
+    it('takes only the real href attribute', () => {
+      // "href=" inside another attribute's value is not an address
+      expect(decisionTextHtml('<a title=" href=https://ok.com">x</a>')).toBe('<p>x</p>');
+      expect(decisionTextHtml(`<a title='href="https://a.com"' href="javascript:x">x</a>`)).toBe('<p>x</p>');
+      expect(decisionTextHtml('<a xhref="https://ok.com" data-href="https://ok.com">x</a>')).toBe('<p>x</p>');
+      // Single quotes, no quotes, upper case, and the first of two (as a browser reads it)
+      expect(safeHref(" href='https://ok.com/a'")).toBe('https://ok.com/a');
+      expect(safeHref(' href=https://ok.com/b')).toBe('https://ok.com/b');
+      expect(safeHref(' HREF="https://ok.com/c"')).toBe('https://ok.com/c');
+      expect(safeHref(' href = "https://ok.com/d"')).toBe('https://ok.com/d');
+      expect(safeHref(' href="https://ok.com/first" href="https://ok.com/second"')).toBe('https://ok.com/first');
+      expect(safeHref(' href="javascript:x" href="https://ok.com"')).toBeNull();
+      expect(safeHref(' title="x" href="https://ok.com" href="javascript:x"')).toBe('https://ok.com');
+      expect(safeHref('/href="https://ok.com"')).toBe('https://ok.com');
+      expect(safeHref(' href')).toBeNull();
+      expect(safeHref(' href="https://ok.com')).toBe('https://ok.com');
+    });
+
+    it('reads attributes as name and value pairs', () => {
+      expect(parseAttributes(' a="1" b=\'2\' c=3 d')).toEqual([['a', '1'], ['b', '2'], ['c', '3'], ['d', '']]);
+      expect(parseAttributes(' title=" href=x"')).toEqual([['title', ' href=x']]);
+    });
+
     it('checks the address with safeHref', () => {
       expect(safeHref(' href="https://example.org"')).toBe('https://example.org');
       expect(safeHref(' title="x"')).toBeNull();
@@ -116,7 +146,7 @@ describe('decision text', () => {
 
     it('does not nest one link in another', () => {
       expect(decisionTextHtml('<a href="https://a.example">a <a href="https://b.example">b</a> c</a>'))
-        .toBe('<p><a href="https://a.example" rel="noopener noreferrer nofollow" target="_blank">a b c</a></p>');
+        .toBe(`<p>${linkHtml('https://a.example', 'a b c')}</p>`);
     });
 
     it('closes unclosed tags and ignores stray closing tags', () => {
@@ -141,8 +171,55 @@ describe('decision text', () => {
       expect(links[0].getAttribute('href')).toBe('https://example.org');
       expect(links[0].getAttribute('rel')).toBe('noopener noreferrer nofollow');
       expect(links[0].getAttribute('target')).toBe('_blank');
+      // Angular's sanitiser keeps the title and the words for screen readers
+      expect(links[0].getAttribute('title')).toBe('https://example.org');
+      expect(links[0].querySelector('.visually-hidden')?.textContent).toBe(' (opens in a new tab)');
       expect(shown.querySelector('b')?.textContent).toBe('Bold');
       expect(shown.textContent).toContain('bad');
+    });
+  });
+
+  describe('speed', () => {
+    const LIMIT_MS = 100;
+    const time = (work: () => unknown): number => {
+      const start = performance.now();
+      work();
+      return performance.now() - start;
+    };
+    const spaces = ' \t\u00a0'.repeat(34000).slice(0, 100000);
+
+    it('renders and strips 100,000 white space characters in well under 100 ms', () => {
+      const inputs = [
+        'a' + spaces + 'b',
+        'a' + spaces + 'b\n\nc',
+        '<b>a' + spaces + '</b>',
+        '<b>a' + spaces + '\n\nb</b>',
+        '\n' + spaces + '\n' + spaces,
+        'x' + '\n '.repeat(50000) + 'y',
+        '<li>' + spaces,
+        'x' + '<br>'.repeat(25000)
+      ];
+      for (const input of inputs) {
+        expect(time(() => decisionTextHtml(input))).withContext(`html of ${JSON.stringify(input.slice(0, 12))}`).toBeLessThan(LIMIT_MS);
+        expect(time(() => decisionTextPlain(input))).withContext(`plain of ${JSON.stringify(input.slice(0, 12))}`).toBeLessThan(LIMIT_MS);
+      }
+    });
+
+    it('handles deep nesting, stray closing tags and long attributes quickly', () => {
+      const inputs = [
+        '<b>'.repeat(30000) + 'x',
+        '<b>x' + '</i>'.repeat(25000),
+        '<b>'.repeat(20000) + 'x' + '</i>'.repeat(20000),
+        '<b>'.repeat(20000) + 'x<b>y'.repeat(10000),
+        '<a '.repeat(30000),
+        '<a ' + 'href '.repeat(20000) + '>',
+        '<a href="' + 'x'.repeat(100000),
+        '<b><i>' + 'x\n\n'.repeat(30000)
+      ];
+      for (const input of inputs) {
+        expect(time(() => decisionTextHtml(input))).withContext(JSON.stringify(input.slice(0, 12))).toBeLessThan(LIMIT_MS);
+      }
+      expect(time(() => storedTextForEditing('&amp;'.repeat(20000) + '&lt;'.repeat(20000)))).toBeLessThan(LIMIT_MS);
     });
   });
 
@@ -171,6 +248,12 @@ describe('decision text', () => {
       expect(storedTextForEditing('&amp;#60;')).toBe('&amp;#60;');
       expect(storedTextForEditing('a&lt;b')).toBe('a&lt;b');
       expect(storedTextForEditing('&lt;/p&gt;')).toBe('&lt;/p>');
+      // "&amp;" before "#" stays: "&#b;" and the like would be read again as a character reference
+      expect(storedTextForEditing('&amp;#b;')).toBe('&amp;#b;');
+      expect(storedTextForEditing('&amp;#x";')).toBe('&amp;#x";');
+      expect(storedTextForEditing('&amp;#;')).toBe('&amp;#;');
+      expect(storedTextForEditing('&amp;# x')).toBe('&amp;# x');
+      expect(storedTextForEditing('&amp;x y')).toBe('&x y');
     });
   });
 });

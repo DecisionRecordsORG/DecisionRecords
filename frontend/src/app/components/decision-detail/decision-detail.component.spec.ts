@@ -830,6 +830,24 @@ describe('DecisionDetailComponent', () => {
       expect(sent.context).toBe('<b>Fish</b> & chips');
     });
 
+    it('puts a link note in the form exactly as stored, and sends it back unchanged', () => {
+      const note = 'See <b>minutes</b> &amp; R&D';
+      const stored = {
+        ...mockDecision,
+        outgoing_relationships: [{ id: 1, relationship_type: 'relates_to', notes: note,
+                                   counterpart: { id: 7, display_id: 'DR-7', title: 'Other', status: 'accepted' } } as any]
+      };
+      decisionService.getDecision.and.returnValue(of(stored));
+      decisionService.updateDecision.and.returnValue(of(stored));
+      createPage('42');
+
+      expect(component.editableRelationships[0].notes).toBe(note);
+      expect(component.hasUnsavedChanges()).toBeFalse();
+      component.onSubmit();
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect(sent.relationships[0].notes).toBe(note);
+    });
+
     it('shows locked text with its formatting', () => {
       decisionService.getDecision.and.returnValue(of({
         ...mockDecision,

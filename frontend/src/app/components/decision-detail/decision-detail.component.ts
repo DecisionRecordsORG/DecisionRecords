@@ -1133,7 +1133,8 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     this.editableRelationships = (decision.outgoing_relationships || []).map((relationship) => ({
       target_decision_id: relationship.counterpart?.id ?? null,
       relationship_type: relationship.relationship_type,
-      notes: storedTextForEditing(relationship.notes)
+      // Notes are stored as typed (the server does not escape them): the form holds them unchanged
+      notes: relationship.notes ?? ''
     }));
     this.applyTextLock(true);
     this.markSaved();

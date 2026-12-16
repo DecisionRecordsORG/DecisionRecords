@@ -266,7 +266,7 @@ describe('DecisionViewComponent', () => {
         title: 'R&amp;D 5 &lt; 6',
         context: 'Fish &amp; chips &lt;b&gt;not bold&lt;/b&gt;',
         outgoing_relationships: [relationship({ counterpart: { id: 40, display_id: 'FZV-040', title: 'Q&amp;A', status: 'accepted' } as any,
-                                                notes: 'A &amp; B' })]
+                                                notes: '<b>A</b> &amp; B' })]
       }));
 
       expect(text(byTestId(root, 'decision-title'))).toBe('R&D 5 < 6');
@@ -274,7 +274,9 @@ describe('DecisionViewComponent', () => {
       expect(text(context)).toContain('Fish & chips <b>not bold</b>');
       expect(context.querySelector('b')).toBeNull();
       expect(text(byTestId(root, 'linked-decisions'))).toContain('Q&A');
-      expect(text(byTestId(root, 'linked-decisions'))).toContain('A & B');
+      // Notes are stored as typed: shown exactly as typed, never as markup
+      expect(text(byTestId(root, 'linked-decisions'))).toContain('<b>A</b> &amp; B');
+      expect(byTestId(root, 'linked-decisions')!.querySelector('b')).toBeNull();
     });
   });
 
