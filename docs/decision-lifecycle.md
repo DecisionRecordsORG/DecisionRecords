@@ -79,7 +79,7 @@ A create whose title (trimmed, case-insensitive) matches a decision created in t
 
 ## Notifications
 
-After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is shown as text: tags and comments are removed, everything else (a `<` in "x < 5", for example) is escaped.
+After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is shown as text: tags and comments are removed, everything else (a `<` in "x < 5", for example) is escaped. Every email, the flow that sends it and who receives it are listed in [Emails](emails.md).
 
 ## The history trail
 
