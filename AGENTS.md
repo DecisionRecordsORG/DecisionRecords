@@ -30,6 +30,7 @@ Decision Records is a Flask backend with an Angular frontend. The public reposit
 - Check that `Dockerfile.community` ships every module `app.py` imports with `uv run python scripts/check_ce_image_modules.py`.
 - With Docker available, boot a locally built Community image with `scripts/smoke_test_ce_image.sh <image>`, and again with `SMOKE_DATABASE=postgres` to start it against a PostgreSQL container; CI and the release workflow run both.
 - Run the fixture-based backend tests against PostgreSQL with `TEST_DATABASE_URL=postgresql://user:password@localhost:5432/decisions_test uv run pytest tests/ -q --tb=short`. The database name must contain "test"; every table in it is dropped.
+- CI and the deploy pre-flight run the backend suite in parallel: `pytest tests/ -n auto --dist worksteal -m "not serial"`, then `pytest tests/ -p no:xdist -m serial` (install `pytest-xdist==3.9.0`). Each worker has its own in-memory SQLite, or its own PostgreSQL database (`<name>_gw0`, ...) when `TEST_DATABASE_URL` is set. Mark a test that asserts elapsed wall-clock time `@pytest.mark.serial`. Details: `tests/README.md`, "Running in parallel".
 - `requirements.txt` is a complete list of exact pins. Change a version deliberately, following the note at the top of the file.
 - Check the open-source artifact boundary with `uv run python scripts/check_public_artifacts.py --mode staged`.
 - Validate the staged delivery contract with `uv run python scripts/check_delivery_contract.py --mode staged`.

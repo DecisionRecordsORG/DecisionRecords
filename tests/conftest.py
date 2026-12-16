@@ -13,6 +13,47 @@ from models import db, User, Tenant, TenantMembership, TenantSettings, Space, De
     LoginHistory, log_login_attempt, EmailVerification, MasterAccount
 from flask import Flask
 from sqlalchemy.engine import make_url
+import werkzeug.security
+import models as _models_module
+
+
+# Password hashing at test cost. Werkzeug's default (scrypt, N=2**15) takes
+# about 75 ms a password on purpose; the master account the real app creates
+# on start-up and the accounts the fixtures create made it some 40% of the
+# suite's time. Tests hash with the same algorithm at a cost of N=2**10. The
+# method is written into every hash ("scrypt:1024:8:1$..."), so
+# check_password_hash verifies these hashes exactly as it verifies production
+# ones; only the work factor differs. Production code is not touched: this
+# replaces the default in the test process only, and a caller that names a
+# method still gets that method.
+TEST_PASSWORD_HASH_METHOD = 'scrypt:1024:8:1'
+_production_generate_password_hash = werkzeug.security.generate_password_hash
+
+
+def _test_cost_generate_password_hash(password, method=TEST_PASSWORD_HASH_METHOD, salt_length=16):
+    return _production_generate_password_hash(password, method=method, salt_length=salt_length)
+
+
+werkzeug.security.generate_password_hash = _test_cost_generate_password_hash
+# models.py imported the name before this ran; app.py imports it when it hashes.
+_models_module.generate_password_hash = _test_cost_generate_password_hash
+
+
+def _worker_sqlite_file_url(url, worker):
+    """``sqlite:///test.db`` -> ``sqlite:///test-gw0.db``; any other URL unchanged."""
+    prefix = 'sqlite:///'
+    if not worker or not url.startswith(prefix) or url == 'sqlite:///:memory:':
+        return url
+    stem, extension = os.path.splitext(url[len(prefix):])
+    return f'{prefix}{stem}-{worker}{extension or ".db"}'
+
+
+# CI sets DATABASE_URL to a SQLite file. A test that imports the real app
+# without load_test_app() opens that file; run in parallel, every worker would
+# open the same one. Each worker gets a file of its own instead.
+if os.environ.get('PYTEST_XDIST_WORKER') and os.environ.get('DATABASE_URL'):
+    os.environ['DATABASE_URL'] = _worker_sqlite_file_url(
+        os.environ['DATABASE_URL'], os.environ['PYTEST_XDIST_WORKER'])
 
 
 def fixture_database_url():
@@ -24,6 +65,12 @@ def fixture_database_url():
 
     Every test drops all tables afterwards, so a database whose name does not
     contain "test" is refused rather than emptied.
+
+    Run in parallel (pytest-xdist), each worker process gets a database of its
+    own, named after the requested one plus the worker id
+    (``decisions_test_gw0``, ``decisions_test_gw1``...), so no two workers ever
+    create or drop tables in the same database. In-memory SQLite is already
+    private to each process.
     """
     url = os.environ.get('TEST_DATABASE_URL', '').strip()
     if not url:
@@ -34,7 +81,56 @@ def fixture_database_url():
             'TEST_DATABASE_URL must name a database containing "test" '
             f'(got {database_name!r}): the test fixtures drop every table.'
         )
+    worker = xdist_worker_id()
+    if worker and not url.startswith('sqlite'):
+        return make_url(url).set(database=f'{database_name}_{worker}').render_as_string(hide_password=False)
     return url
+
+
+def xdist_worker_id():
+    """The pytest-xdist worker this process is ("gw0", "gw1"...), or None when not run in parallel."""
+    worker = os.environ.get('PYTEST_XDIST_WORKER', '').strip()
+    return worker or None
+
+
+def _create_worker_database():
+    """Create this worker's own PostgreSQL database if it does not exist yet.
+
+    Connects to the requested database (which CI's service creates) only to
+    issue CREATE DATABASE; no table is ever made or dropped in it while
+    running in parallel.
+    """
+    requested = os.environ.get('TEST_DATABASE_URL', '').strip()
+    target = fixture_database_url()
+    if not requested or target == requested or requested.startswith('sqlite'):
+        return
+    from sqlalchemy import create_engine, text
+    name = make_url(target).database
+    engine = create_engine(requested, isolation_level='AUTOCOMMIT')
+    try:
+        with engine.connect() as connection:
+            exists = connection.execute(
+                text('SELECT 1 FROM pg_database WHERE datname = :name'), {'name': name}
+            ).scalar()
+            if not exists:
+                connection.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        engine.dispose()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        'markers',
+        'serial: measures wall-clock time, so CI runs it on its own after the parallel run '
+        '(python -m pytest tests/ -m serial), not beside other tests competing for the CPU.',
+    )
+
+
+@pytest.fixture(scope='session', autouse=True)
+def worker_database():
+    """Give each parallel worker its own PostgreSQL test database (see fixture_database_url)."""
+    _create_worker_database()
+    yield
 
 
 @pytest.fixture

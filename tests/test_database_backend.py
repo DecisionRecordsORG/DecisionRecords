@@ -47,8 +47,45 @@ class TestFixtureDatabase:
     def test_uses_requested_test_database(self, monkeypatch):
         url = 'postgresql://decisions:secret@localhost:5432/decisions_test'
         monkeypatch.setenv('TEST_DATABASE_URL', url)
+        monkeypatch.delenv('PYTEST_XDIST_WORKER', raising=False)
 
         assert fixture_database_url() == url
+
+    def test_each_parallel_worker_gets_its_own_database(self, monkeypatch):
+        """Run with pytest-xdist, two workers never create and drop tables in one database."""
+        monkeypatch.setenv('TEST_DATABASE_URL', 'postgresql://decisions:secret@localhost:5432/decisions_test')
+        monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw0')
+        first = fixture_database_url()
+        monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw3')
+        second = fixture_database_url()
+
+        assert first == 'postgresql://decisions:secret@localhost:5432/decisions_test_gw0'
+        assert second == 'postgresql://decisions:secret@localhost:5432/decisions_test_gw3'
+
+    def test_parallel_workers_still_refuse_a_database_not_named_as_a_test_database(self, monkeypatch):
+        monkeypatch.setenv('TEST_DATABASE_URL', 'postgresql://decisions:secret@localhost:5432/production')
+        monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw0')
+
+        with pytest.raises(RuntimeError, match='must name a database containing "test"'):
+            fixture_database_url()
+
+    def test_in_memory_sqlite_is_not_renamed_for_parallel_workers(self, monkeypatch):
+        monkeypatch.delenv('TEST_DATABASE_URL', raising=False)
+        monkeypatch.setenv('PYTEST_XDIST_WORKER', 'gw1')
+
+        assert fixture_database_url() == 'sqlite:///:memory:'
+
+    @pytest.mark.parametrize('url,expected', [
+        ('sqlite:///test.db', 'sqlite:///test-gw2.db'),
+        ('sqlite:////tmp/ci/app.sqlite', 'sqlite:////tmp/ci/app-gw2.sqlite'),
+        ('sqlite:///:memory:', 'sqlite:///:memory:'),
+        ('postgresql://u:p@h:5432/app', 'postgresql://u:p@h:5432/app'),
+    ])
+    def test_real_app_database_file_is_per_worker(self, url, expected):
+        from tests.conftest import _worker_sqlite_file_url
+
+        assert _worker_sqlite_file_url(url, 'gw2') == expected
+        assert _worker_sqlite_file_url(url, None) == url
 
     @pytest.mark.parametrize('url', [
         'postgresql://decisions:secret@localhost:5432/decisions',

@@ -38,6 +38,29 @@ pytest tests/ -v
 pytest tests/ --cov=. --cov-report=html
 ```
 
+### Running in parallel (what CI does)
+
+CI and the deploy pre-flight run the suite with `pytest-xdist`, one worker per CPU, and then the few tests marked `serial` on their own:
+
+```bash
+pip install pytest pytest-cov pytest-xdist==3.9.0
+python -m pytest tests/ -q --tb=short -n auto --dist worksteal -m "not serial"
+python -m pytest tests/ -q --tb=short -p no:xdist -m serial
+```
+
+Every test still runs, once. Plain `pytest tests/` (one process, everything) works as before.
+
+How the workers stay apart:
+
+- **In-memory SQLite** (the default) is private to each worker process.
+- **PostgreSQL** (`TEST_DATABASE_URL`): each worker creates and uses a database of its own named after the requested one plus its id (`decisions_test_gw0`, `decisions_test_gw1`, ...), see `fixture_database_url()` in `conftest.py`. The requested database itself is only used to issue `CREATE DATABASE`. The name must still contain "test".
+- **A SQLite file in `DATABASE_URL`** (CI sets `sqlite:///test.db`): each worker uses its own file (`test-gw0.db`, ...), so a test that imports the real app without `load_test_app()` never shares one.
+- Within a worker, isolation is what it always was: the `app` fixture creates the schema before each test and drops it afterwards, and every test that loads the real app gets a fresh in-memory database.
+
+`@pytest.mark.serial` is for tests that assert how long something took (the OAuth client-document fetch deadlines). Beside other workers competing for the CPU they could fail at random, so CI runs them afterwards in a single process. Mark a new wall-clock test the same way rather than widening its margin.
+
+Password hashing: `conftest.py` makes Werkzeug hash with scrypt at N=2**10 in the test process instead of the production default N=2**15 (about 75 ms a password, which was some 40% of the suite's time). Hashes still name their method, so they verify exactly as production ones do; the application's own code is unchanged (`tests/test_auth.py::TestPasswordHashCostInTests`).
+
 ### Run Specific Test Files
 
 ```bash

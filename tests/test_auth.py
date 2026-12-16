@@ -152,6 +152,24 @@ class TestExtractDomainFromEmail:
         assert domain is None
 
 
+class TestPasswordHashCostInTests:
+    """tests/conftest.py lowers the scrypt work factor for the test process only."""
+
+    def test_tests_hash_with_scrypt_at_test_cost(self, sample_user):
+        from werkzeug.security import check_password_hash
+        sample_user.set_password('testpassword')
+        assert sample_user.password_hash.startswith('scrypt:1024:8:1$')
+        assert check_password_hash(sample_user.password_hash, 'testpassword')
+
+    def test_production_default_is_untouched(self):
+        """The application itself still hashes with Werkzeug's default (scrypt, N=2**15)."""
+        from tests import conftest
+        from werkzeug.security import check_password_hash
+        production_hash = conftest._production_generate_password_hash('testpassword')
+        assert production_hash.startswith('scrypt:32768:8:1$')
+        assert check_password_hash(production_hash, 'testpassword')
+
+
 class TestUserModel:
     """Test User model methods."""
 
