@@ -1036,7 +1036,7 @@ def _deliver_inquiry(inquiry, source, send, success_message, failure_message):
     email is our concern, shown to the super admin as "not emailed". An error
     is returned only when the message was neither stored nor emailed.
     """
-    email_config = EmailConfig.query.filter_by(enabled=True).first()
+    email_config = system_email_configured()
     sent = False
     if email_config:
         try:
@@ -1045,7 +1045,8 @@ def _deliver_inquiry(inquiry, source, send, success_message, failure_message):
             logger.error(f"Sending the {source} notification email raised: {e}")
             capture_exception(e, endpoint_name=f'api_{source}_email')
     else:
-        logger.warning(f"{source} message received but no email config available")
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable(source)
 
     if inquiry is not None and sent:
         try:
@@ -4005,9 +4006,11 @@ def api_update_decision(decision_id):
     # Check if there are actual changes. Every field is compared: an edit that
     # changes the text and the status is a status change too.
     has_changes = decision_type_changed
+    text_changed = False
     for field in ['title', 'context', 'decision', 'consequences']:
         if field in sanitized and sanitized[field] != getattr(decision, field):
             has_changes = True
+            text_changed = True
 
     # Check for owner changes and track if owner is being assigned/changed
     owner_changed = False
@@ -4121,7 +4124,11 @@ def api_update_decision(decision_id):
     email_config = EmailConfig.query.filter_by(domain=g.current_user.sso_domain, enabled=True).first()
     if not email_config:
         email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
-    notify_subscribers_decision_updated(db, decision, email_config, change_reason, status_changed)
+    # "Edited" is about the words: sent when the title or one of the three text
+    # sections changed, not for a save that changed only the owner, the type, the
+    # spaces or the links (a new owner gets their own email below)
+    if text_changed or status_changed:
+        notify_subscribers_decision_updated(db, decision, email_config, change_reason, status_changed)
 
     # Notify new decision owner if owner was changed
     if owner_changed and (decision.owner_id or decision.owner_email):
@@ -4541,11 +4548,9 @@ def api_get_subscription():
 
     subscription = Subscription.query.filter_by(user_id=g.current_user.id).first()
     if not subscription:
-        return jsonify({
-            'notify_on_create': False,
-            'notify_on_update': False,
-            'notify_on_status_change': False
-        })
+        # Never saved: the defaults, which are what decides their emails
+        # (notifications.py chooses recipients with the same Subscription.DEFAULTS)
+        return jsonify(dict(Subscription.DEFAULTS))
     return jsonify(subscription.to_dict())
 
 
@@ -6372,17 +6377,13 @@ def get_tenant_user_count(domain):
 
 
 def system_email_configured():
-    """The enabled system email configuration used for account emails, or None."""
-    return EmailConfig.query.filter_by(domain='system', enabled=True).first()
-
-
-def account_email_config(domain):
-    """The email configuration that sends an organisation's account emails, or None.
-
-    The system configuration when there is one, otherwise the organisation's
-    own. Never another organisation's.
+    """The email settings that send system mail (account, access-request and form
+    mail), or None. See notifications.system_email_config: the system settings,
+    or on an installation with exactly one organisation that organisation's own.
+    Never another organisation's.
     """
-    return system_email_configured() or EmailConfig.query.filter_by(domain=domain, enabled=True).first()
+    from notifications import system_email_config
+    return system_email_config()
 
 
 def email_setup_link_after_approval(access_request, setup_url):
@@ -6395,8 +6396,10 @@ def email_setup_link_after_approval(access_request, setup_url):
     from notifications import send_account_setup_email
 
     recipient = access_request.email
-    email_config = account_email_config(access_request.domain)
+    email_config = system_email_configured()
     if not email_config:
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable('account set-up')
         return False, f'Email is not set up, so no email was sent. Give this link to {recipient} yourself.'
 
     try:
@@ -6726,7 +6729,7 @@ def _api_get_tenant_status_impl(domain):
         'email_verification_required': email_verification_required,
         # Whether an approved requester can be emailed their setup link. Without
         # it the approving administrator passes the link on.
-        'email_available': account_email_config(domain) is not None,
+        'email_available': system_email_configured() is not None,
     })
 
 
@@ -6800,14 +6803,11 @@ def send_verification_email(email, token, purpose, domain):
     """Send email verification message."""
     from notifications import build_verification_email, send_email
 
-    # Get email config for this domain or a global one
-    email_config = EmailConfig.query.filter_by(domain=domain, enabled=True).first()
+    # System mail: never another organisation's email settings
+    from notifications import log_system_email_unavailable
+    email_config = system_email_configured()
     if not email_config:
-        # Try to find any enabled email config (for new tenants)
-        email_config = EmailConfig.query.filter_by(enabled=True).first()
-
-    if not email_config:
-        app.logger.warning(f"No email config available for verification to {email}")
+        log_system_email_unavailable('verification')
         return False
 
     base_url = request.host_url.rstrip('/')
@@ -7072,13 +7072,11 @@ def api_request_setup_link():
         logger.info(f"Rate limited setup link request for: {email}")
         return jsonify({'message': success_message})
 
-    # Get email config for sending
-    email_config = EmailConfig.query.filter_by(domain=user.sso_domain, enabled=True).first()
+    # System mail: never another organisation's email settings
+    email_config = system_email_configured()
     if not email_config:
-        email_config = EmailConfig.query.filter_by(enabled=True).first()
-
-    if not email_config:
-        logger.warning(f"No email config available to send setup link for: {email}")
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable('set-up link')
         return jsonify({'message': success_message})
 
     # Generate new setup token
@@ -7545,7 +7543,7 @@ def api_submit_access_request():
     email_config = system_email_configured()
     # What happens on approval: the requester is emailed their setup link when
     # email is available, otherwise the administrator passes the link on.
-    approval_email = account_email_config(domain) is not None
+    approval_email = email_config is not None
     if approval_email:
         pending_message = (
             'Your request has been submitted. When an administrator of your organization approves it, '
@@ -7694,14 +7692,12 @@ def api_request_account_recovery():
         logger.info(f"Rate limited recovery request for: {email}")
         return jsonify({'message': success_message})
 
-    # Get email configuration
-    email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    # System mail: never an organisation's own email settings (see system_email_configured)
+    email_config = system_email_configured()
     if not email_config:
-        email_config = EmailConfig.query.filter_by(domain=user.sso_domain, enabled=True).first()
-
-    if not email_config:
-        # No email config, but still return success message
-        logger.warning(f"Account recovery requested but no email config for domain: {user.sso_domain}")
+        # Not sent, but the same answer: it must not reveal whether the account exists
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable('account recovery')
         return jsonify({'message': success_message})
 
     # Generate recovery token (2-hour expiry)
@@ -7968,14 +7964,15 @@ def api_send_setup_email(user_id):
             'has_password': has_password
         }), 400
 
-    # Get email configuration - prioritize system config (super admin), fall back to domain config
-    email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    # System mail: never an organisation's own email settings (see system_email_configured)
+    email_config = system_email_configured()
     if not email_config:
-        email_config = EmailConfig.query.filter_by(domain=user.sso_domain, enabled=True).first()
-
-    if not email_config:
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable('set-up link')
         return jsonify({
-            'error': 'Email not configured. Please configure SMTP settings in the admin panel first.'
+            'error': ('Email is not set up for sign-in links on this installation, so no email was sent. '
+                      'Copy the set-up link and give it to the person yourself.'),
+            'code': 'system_email_not_configured',
         }), 400
 
     # Generate new setup token (48hr expiry by default)

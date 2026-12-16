@@ -101,10 +101,13 @@ Update rules:
 
 ## Emails (found while documenting them on 2026-12-16; see `docs/emails.md`)
 
-- [ ] The verification email and a set-up link a person asks for fall back to any enabled email settings when there are no system settings, which can be another organisation's server. Send these with the system settings only, and say so on the page when none are configured.
-- [ ] Contact, feedback and sponsorship messages are sent with the first enabled email settings of any kind. Use the system settings only.
-- [ ] A person gets no decision emails until they save their notification preferences once, because only that creates their `Subscription` row. Decide the default (the profile switch says emails are on by default) and make the code match it.
-- [ ] Every successful web save sends the "edited" email, even one that changed only the owner, the spaces or the links. Send it only when the title or text changed, or say what changed.
+- [x] The verification email and a set-up link a person asks for fall back to any enabled email settings when there are no system settings, which can be another organisation's server. Send these with the system settings only, and say so on the page when none are configured. Done 2026-12-16: every system email uses `notifications.system_email_config()` (system settings, or the only organisation's own on a single-organisation installation).
+- [x] Contact, feedback and sponsorship messages are sent with the first enabled email settings of any kind. Use the system settings only. Done 2026-12-16.
+- [x] A person gets no decision emails until they save their notification preferences once, because only that creates their `Subscription` row. Decide the default (the profile switch says emails are on by default) and make the code match it. Done 2026-12-16: no row means `Subscription.DEFAULTS` (new decisions and status changes on, edits off), read at send time; the profile page shows the same.
+- [x] Every successful web save sends the "edited" email, even one that changed only the owner, the spaces or the links. Send it only when the title or text changed, or say what changed. Done 2026-12-16: only for a title or text change.
+- [ ] Decision emails are sent after the response but still one SMTP connection per recipient, one after the other, in the request's worker thread, with no queue or cap: a large organisation keeps a worker thread busy for the whole batch, and emails not yet sent when the process stops are lost. Reuse one connection per batch, or move sending to a queue. Found 2026-12-16 when decision emails became on by default.
+- [ ] `PUT /api/decisions/<id>` with only a different `space_ids` (the decision page sends it on every save) answers 200 without changing the spaces: `has_changes` in `api_update_decision` does not count a space change, so the route returns before `apply_decision_space_links`. Found 2026-12-16 while testing the "edited" email rule; not changed there.
+- [ ] Recipients of decision emails are matched by `User.sso_domain`, not by membership: a member whose account has another domain gets none (see `docs/emails.md`, known limits).
 - [ ] The owner email ("assigned to you") is sent only from the web app, not when the owner is set from Slack, Teams, MCP or the AI REST API.
 - [ ] The emails have not been looked at in real mail clients (Gmail, Outlook, Apple Mail, dark mode). Do it once and note the result in `docs/emails.md`.
 - [ ] The notification emails do not show the decision's type.

@@ -511,7 +511,8 @@ class TestApprovalEmailsTheRequester:
         assert AccessRequest.query.filter_by(status='approved').count() == 1
         assert complete_setup_and_read_decisions(test_app, body['setup_url']) == ['Internal decision']
 
-    def test_the_organisation_s_own_email_settings_are_used_when_there_are_no_system_ones(self, real_app):
+    def test_a_single_organisation_s_own_settings_are_used_when_there_are_no_system_ones(self, real_app):
+        """A self-hosted installation with one organisation (notifications.system_email_config)."""
         _, test_app = real_app
         make_organisation(GlobalRole.ADMIN)
         db.session.add(EmailConfig(
@@ -524,6 +525,24 @@ class TestApprovalEmailsTheRequester:
         assert send.call_count == 1
         assert send.call_args.args[0].domain == DOMAIN
         assert body['email_sent'] is True
+
+    def test_with_two_organisations_the_organisation_s_own_settings_are_not_used(self, real_app):
+        """Set-up links are system mail: with more than one organisation on the
+        installation, only the system settings send them."""
+        _, test_app = real_app
+        make_organisation(GlobalRole.ADMIN)
+        make_organisation(GlobalRole.ADMIN, domain='globex.test')
+        db.session.add(EmailConfig(
+            domain=DOMAIN, smtp_server='smtp.acme.test', smtp_port=587, smtp_username='mailer',
+            smtp_password='secret', from_email=f'noreply@{DOMAIN}', enabled=True))
+        db.session.commit()
+
+        body, send = self._request_and_approve(test_app)
+
+        assert send.call_count == 0
+        assert body['email_sent'] is False
+        assert body['delivery_message'] == (
+            f'Email is not set up, so no email was sent. Give this link to newcomer@{DOMAIN} yourself.')
 
     def test_another_organisation_s_email_settings_are_never_used(self, real_app):
         _, test_app = real_app
@@ -647,7 +666,9 @@ class TestRequesterIsToldWhatWillHappen:
         assert status.status_code == 200, status.get_json()
         assert status.get_json()['email_available'] is email_configured
 
-    def test_tenant_status_counts_the_organisation_s_own_email_settings_only(self, real_app):
+    def test_tenant_status_does_not_count_an_organisation_s_own_settings_with_two_organisations(self, real_app):
+        """The set-up link is system mail: an organisation's own settings never send it
+        on an installation with more than one organisation, its own included."""
         _, test_app = real_app
         make_organisation(GlobalRole.ADMIN)
         make_organisation(GlobalRole.ADMIN, domain='globex.test')
@@ -658,5 +679,15 @@ class TestRequesterIsToldWhatWillHappen:
 
         client = test_app.test_client()
 
-        assert client.get('/api/auth/tenant/globex.test').get_json()['email_available'] is True
+        assert client.get('/api/auth/tenant/globex.test').get_json()['email_available'] is False
         assert client.get(f'/api/auth/tenant/{DOMAIN}').get_json()['email_available'] is False
+
+    def test_tenant_status_counts_the_only_organisation_s_own_settings(self, real_app):
+        _, test_app = real_app
+        make_organisation(GlobalRole.ADMIN)
+        db.session.add(EmailConfig(
+            domain=DOMAIN, smtp_server='smtp.acme.test', smtp_port=587, smtp_username='mailer',
+            smtp_password='secret', from_email=f'noreply@{DOMAIN}', enabled=True))
+        db.session.commit()
+
+        assert test_app.test_client().get(f'/api/auth/tenant/{DOMAIN}').get_json()['email_available'] is True

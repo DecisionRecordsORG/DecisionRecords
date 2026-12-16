@@ -4,6 +4,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,52 @@ def _url(value):
     return html.escape(str(value), quote=True) if value is not None else ''
 
 
+def _secret_store_smtp_credentials():
+    """The SMTP login of the system email settings: (username, password).
+
+    Enterprise reads them from the secret store (which falls back to the
+    environment). The Community Edition has no secret store: the login is
+    SMTP_USERNAME and SMTP_PASSWORD from the environment, the same values the
+    super admin's System Email page checks before it saves.
+    """
+    try:
+        from ee.backend.azure.keyvault_client import keyvault_client
+    except ImportError:
+        return os.environ.get('SMTP_USERNAME'), os.environ.get('SMTP_PASSWORD')
+    return keyvault_client.get_smtp_credentials()
+
+
+def system_email_config():
+    """The email settings that send system mail, or None.
+
+    System mail is everything that is not about a decision: verification, set-up
+    and recovery links, access-request mail, the welcome and sign-up notices,
+    contact, feedback and sponsorship messages. It goes out with the system
+    email settings (the `domain='system'` row a super admin sets up), and never
+    with an organisation's own settings, which belong to that organisation and
+    send only its decision emails.
+
+    One exception keeps a self-hosted installation with a single organisation
+    working without system settings: when the installation has exactly one
+    organisation (one tenant not deleted), that organisation's own settings send
+    the system mail. With two or more organisations there is no such fallback.
+    """
+    from models import EmailConfig, Tenant
+
+    config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    if config:
+        return config
+    tenants = Tenant.query.filter(Tenant.deleted_at.is_(None)).limit(2).all()
+    if len(tenants) != 1:
+        return None
+    return EmailConfig.query.filter_by(domain=tenants[0].domain, enabled=True).first()
+
+
+def log_system_email_unavailable(kind):
+    """Log that a system email was not sent because no system settings exist. No addresses."""
+    logger.warning(f"System email is not set up: the {kind} email was not sent")
+
+
 def send_email(email_config, to_email, subject, html_content, text_content=None):
     """Send an email using the provided SMTP configuration.
 
@@ -58,8 +105,7 @@ def send_email(email_config, to_email, subject, html_content, text_content=None)
 
         # If config uses Key Vault placeholders, fetch from Key Vault
         if smtp_username == 'from-keyvault' or smtp_password == 'from-keyvault':
-            from ee.backend.azure.keyvault_client import keyvault_client
-            kv_username, kv_password = keyvault_client.get_smtp_credentials()
+            kv_username, kv_password = _secret_store_smtp_credentials()
 
             if not kv_username or not kv_password:
                 logger.error("SMTP credentials not available in Key Vault")
@@ -665,47 +711,101 @@ def without_notifications_switched_off(users):
     return [user for user in users if user.id not in switched_off]
 
 
-def notify_subscribers_new_decision(db, decision, email_config):
-    """Notify subscribers about a new decision."""
+def _decision_recipients(db, decision, wanted):
+    """(user, subscription or None) for every member of the decision's organisation
+    who wants this email by their preferences, saved or default.
+
+    Members are the accounts of the decision's domain (`User.sso_domain`), not
+    anonymised or deleted. A member who never saved Notification preferences has
+    no Subscription row and gets the defaults (`Subscription.DEFAULTS`).
+    The "Email notifications" switch and the actor are filtered by the callers.
+    """
     from models import User, Subscription
+
+    return db.session.query(User, Subscription).outerjoin(
+        Subscription, Subscription.user_id == User.id
+    ).filter(
+        User.sso_domain == decision.domain,
+        User.is_anonymized.isnot(True),
+        User.deleted_at.is_(None),
+        wanted,
+    ).order_by(User.id).all()
+
+
+def _send_decision_emails(email_config, messages):
+    """Send the emails about one decision event: [(to, subject, html, text), ...].
+
+    In a request they are sent after the response has gone out, so a large
+    organisation does not hold up the request that made the change; outside a
+    request (a script, a background thread) they are sent now.
+    """
+    if not messages:
+        return
+    from flask import after_this_request, current_app, has_request_context
+
+    if not has_request_context() or getattr(email_config, 'id', None) is None:
+        _send_batch(email_config, messages)
+        return
+
+    app = current_app._get_current_object()
+    config_id = email_config.id
+
+    def run_after_close():
+        with app.app_context():
+            from models import db, EmailConfig
+            try:
+                _send_batch(db.session.get(EmailConfig, config_id), messages)
+            except Exception as e:
+                logger.error(f"Decision emails failed after the response: {type(e).__name__}: {e}")
+
+    try:
+        @after_this_request
+        def register(response):
+            response.call_on_close(run_after_close)
+            return response
+    except Exception as e:
+        # after_this_request is refused once the response is being built
+        logger.warning(f"Could not defer decision emails, sending them now: {type(e).__name__}")
+        _send_batch(email_config, messages)
+
+
+def _send_batch(email_config, messages):
+    for to_email, subject, html_content, text_content in messages:
+        send_email(email_config, to_email, subject, html_content, text_content)
+
+
+def notify_subscribers_new_decision(db, decision, email_config):
+    """Email the members who want to hear about new decisions, except the creator."""
+    from models import Subscription
 
     if not email_config or not email_config.enabled:
         return
 
-    # Get all subscribers in the same domain who want to be notified on create
-    subscribers = db.session.query(User).join(Subscription).filter(
-        User.sso_domain == decision.domain,
-        Subscription.notify_on_create == True
-    ).all()
-    subscribers = without_notifications_switched_off(subscribers)
+    rows = _decision_recipients(db, decision, Subscription.wants('notify_on_create'))
+    subscribers = without_notifications_switched_off([user for user, _ in rows])
     subscribers = [subscriber for subscriber in subscribers
                    if not (decision.created_by_id and subscriber.id == decision.created_by_id)]
     if not subscribers:
         return
 
     subject, html_content, text_content = build_decision_email(decision, 'created')
-    for subscriber in subscribers:
-        send_email(email_config, subscriber.email, subject, html_content, text_content)
+    _send_decision_emails(email_config, [
+        (subscriber.email, subject, html_content, text_content) for subscriber in subscribers])
 
 
 def notify_subscribers_decision_updated(db, decision, email_config, change_reason=None, status_changed=False):
-    """Notify subscribers about an updated decision."""
-    from models import User, Subscription
+    """Email the members who want to hear about an edit or a status change, except
+    the person who made it (`decision.updated_by_id`)."""
+    from models import Subscription
 
     if not email_config or not email_config.enabled:
         return
 
-    # Build filter based on notification type
     if status_changed:
-        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
-            User.sso_domain == decision.domain,
-            (Subscription.notify_on_update == True) | (Subscription.notify_on_status_change == True)
-        ).all()
+        wanted = db.or_(Subscription.wants('notify_on_update'), Subscription.wants('notify_on_status_change'))
     else:
-        rows = db.session.query(User, Subscription).join(Subscription, Subscription.user_id == User.id).filter(
-            User.sso_domain == decision.domain,
-            Subscription.notify_on_update == True
-        ).all()
+        wanted = Subscription.wants('notify_on_update')
+    rows = _decision_recipients(db, decision, wanted)
     subscription_of = {user.id: subscription for user, subscription in rows}
     subscribers = without_notifications_switched_off([user for user, _ in rows])
     # Don't notify the person who made the update
@@ -716,14 +816,16 @@ def notify_subscribers_decision_updated(db, decision, email_config, change_reaso
 
     kind = 'status_changed' if status_changed else 'edited'
     built = {}
+    messages = []
     for subscriber in subscribers:
         reason = kind
-        if status_changed and not subscription_of[subscriber.id].notify_on_status_change:
+        if status_changed and not Subscription.preference(subscription_of[subscriber.id], 'notify_on_status_change'):
             reason = 'edited'  # subscribed to edits only; a status change is one
         if reason not in built:
             built[reason] = build_decision_email(decision, kind, note=change_reason, reason=reason)
         subject, html_content, text_content = built[reason]
-        send_email(email_config, subscriber.email, subject, html_content, text_content)
+        messages.append((subscriber.email, subject, html_content, text_content))
+    _send_decision_emails(email_config, messages)
 
 
 def notify_decision_event(db, decision, event, note=None, channel=None):

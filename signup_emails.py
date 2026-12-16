@@ -62,8 +62,9 @@ SIGNUP_NOTICE_HOURLY_LIMIT = 30
 # ==================== Shared helpers ====================
 
 def _system_email_config():
-    from models import EmailConfig
-    return EmailConfig.query.filter_by(domain='system', enabled=True).first()
+    """System mail settings (notifications.system_email_config): never another organisation's."""
+    from notifications import system_email_config
+    return system_email_config()
 
 
 def _base_url():
@@ -400,6 +401,8 @@ def send_signup_notification(user_id, channel, base_url='', created_at_iso=None)
         return False
     email_config = _system_email_config()
     if not email_config:
+        from notifications import log_system_email_unavailable
+        log_system_email_unavailable('sign-up notice')
         return False
 
     user = db.session.get(User, user_id)

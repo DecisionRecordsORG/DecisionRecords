@@ -56,6 +56,7 @@ def _settings(tenant, **values):
 def _create(client, expect=201, **body):
     body.setdefault('title', f'Decision {datetime.now().timestamp()}')
     response = client.post('/api/decisions', json=body)
+    response.close()  # what the WSGI server does: decision emails go out after the response
     assert response.status_code == expect, response.get_json()
     return response.get_json()
 
@@ -295,9 +296,9 @@ class TestSanitisingAtCreation:
         for name in ('context', 'decision', 'consequences'):
             assert getattr(decision, name) == sanitize_text_field(body[name], max_length=50000)
 
-    def test_web_create_sends_no_live_markup(self, user_client, mailbox):
+    def test_web_create_sends_no_live_markup(self, user_client, mailbox, admin_user):
         _create(user_client, **HOSTILE)
-        [email] = mailbox
+        [email] = [email for email in mailbox if email['to'] == admin_user.email]
         assert_no_live_markup(email['html'])
         assert 'Click' in email['html'] and 'context link' in email['html']
 

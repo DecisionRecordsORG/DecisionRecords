@@ -492,7 +492,8 @@ class TestDecisionEmailDesign:
 
     def test_plain_text_carries_the_same_facts(self, session, email_config, sent, monkeypatch):
         monkeypatch.setenv('APP_BASE_URL', BASE)
-        author = make_user(session, f'author@{DOMAIN}')
+        # The author chose no status emails (without a saved choice they would get one)
+        author = make_user(session, f'author@{DOMAIN}', notify_on_status_change=False)
         changer = make_user(session, f'changer@{DOMAIN}')
         make_user(session, f'reader@{DOMAIN}', notify_on_status_change=True)
         decision = make_decision(session, author)
