@@ -470,32 +470,58 @@ test.describe('Decision page', () => {
   test('back-after-the-form: Back after Save, Cancel or Create does not reopen the form', async ({ page }) => {
     const created = await createDecision(admin, 'Page back ' + Date.now());
     await loginAsUser(page, ADMIN, PASSWORD);
+    const listPath = `/${TENANT}`;
+    const pagePath = `/${TENANT}/decision/${created.id}`;
 
-    // Save
-    await openDecisionPage(page, created.id);
-    await openEditForm(page, created.id);
-    await page.locator('[data-testid="title-input"]').fill(created.title + ' (saved)');
+    /** From the list, open the decision page from its card, then Edit. */
+    async function listThenPageThenEdit(): Promise<void> {
+      await page.goto(listPath);
+      const open = page.locator('.decision-card', { hasText: created.title }).locator('[data-testid="decision-card-open"]');
+      await open.click({ timeout: 20000 });
+      await page.waitForURL((url) => url.pathname === pagePath, { timeout: 10000 });
+      await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
+      await openEditForm(page, created.id);
+    }
+
+    // Save from a form opened with Edit: back one step, fresh text, the message, focus on the heading,
+    // no question about unsaved changes; one more Back lands on the list
+    await listThenPageThenEdit();
+    const savedTitle = created.title + ' (saved)';
+    await page.locator('[data-testid="title-input"]').fill(savedTitle);
     await page.locator('[data-testid="save-decision-button"]').click();
-    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await page.waitForURL((url) => url.pathname === pagePath, { timeout: 10000 });
+    await expect(page.locator('h1[data-testid="decision-title"]')).toHaveText(savedTitle, { timeout: 20000 });
+    await expect(snackbar(page, 'Changes saved')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('[data-testid="decision-title"]')).toBeFocused();
+    await expect(leaveDialog(page)).toHaveCount(0);
     await page.goBack();
-    await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/edit$/);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(listPath);
 
-    // Cancel
-    await openDecisionPage(page, created.id);
-    await openEditForm(page, created.id);
+    // Cancel from a form opened with Edit: back one step; one more Back lands on the list
+    await listThenPageThenEdit();
     await page.locator('[data-testid="cancel-edit-button"]').click();
-    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await page.waitForURL((url) => url.pathname === pagePath, { timeout: 10000 });
+    await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(listPath);
+
+    // A form opened directly (deep link): the page takes its place, so Back does not reopen it
+    await page.goto(`${pagePath}/edit`);
+    await expect(page.locator('[data-testid="form-title"]')).toHaveText('Edit decision', { timeout: 20000 });
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => url.pathname === pagePath, { timeout: 10000 });
+    await expect(snackbar(page, 'Changes saved')).toBeVisible({ timeout: 10000 });
     await page.goBack();
     await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/edit$/);
 
-    // Create
-    await page.goto(`/${TENANT}`);
+    // Create: the new decision's page takes the form's place
+    await page.goto(listPath);
     await openNewForm(page);
     await page.locator('[data-testid="title-input"]').fill('Page back created ' + Date.now());
     await page.locator('[data-testid="save-decision-button"]').click();
     await page.waitForURL((url) => /\/decision\/\d+$/.test(url.pathname), { timeout: 10000 });
     await page.goBack();
-    await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/new$/);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(listPath);
   });
 
   test('status-change-with-required-note: when the organisation requires a note, the status changes only with one', async ({ page }) => {

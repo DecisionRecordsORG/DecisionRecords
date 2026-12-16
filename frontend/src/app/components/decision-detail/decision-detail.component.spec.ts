@@ -13,6 +13,8 @@ import { DecisionTemplateService } from '../../services/decision-template.servic
 import { governanceTenantTemplate, tenantTemplate } from '../../services/decision-template.testing';
 import { CreationRules, Decision, Space, StatusRules, TenantMember } from '../../models/decision.model';
 import { DuplicateDecisionDialogComponent } from '../shared/duplicate-decision-dialog.component';
+import { DecisionPageMessageService } from '../../services/decision-page-message.service';
+import { Location } from '@angular/common';
 import { By } from '@angular/platform-browser';
 import { CdkTextareaAutosize } from '@angular/cdk/text-field';
 
@@ -90,11 +92,15 @@ describe('DecisionDetailComponent', () => {
    * Create the page for `/example.com/decision/new` (no id) or `/example.com/decision/<id>`.
    * Spaces arrive after the page has initialised, as they do over HTTP.
    */
-  function createPage(id?: string, spacesArrive = true, queryParams: Record<string, string> = {}): void {
+  function createPage(id?: string, spacesArrive = true, queryParams: Record<string, string> = {}, fromView = false): void {
     const params: Record<string, string> = id ? { tenant: 'example.com', id } : { tenant: 'example.com' };
     TestBed.overrideProvider(ActivatedRoute, {
       useValue: { snapshot: { params, paramMap: convertToParamMap(params), queryParamMap: convertToParamMap(queryParams) } }
     });
+    if (fromView) {
+      // As the decision page's Edit button opens the form
+      spyOn(TestBed.inject(Router), 'getCurrentNavigation').and.returnValue({ extras: { state: { fromView: true } } } as any);
+    }
     fixture = TestBed.createComponent(DecisionDetailComponent);
     component = fixture.componentInstance;
     router = TestBed.inject(Router);
@@ -738,9 +744,55 @@ describe('DecisionDetailComponent', () => {
       component.form.patchValue({ title: 'Renamed' });
       component.onSubmit();
 
+      // Opened directly (a deep link or a reload): the page takes the form's place
       expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 42], { replaceUrl: true });
-      expect((component as any).snackBar.open).toHaveBeenCalledWith('Changes saved', 'Close', jasmine.anything());
+      // The decision page says it, once it has read the stored decision
+      expect(TestBed.inject(DecisionPageMessageService).take(42)).toBe('Changes saved');
       expect(component.hasUnsavedChanges()).toBeFalse();
+    });
+
+    it('a save from a form opened with Edit goes back one step, without asking about unsaved changes', () => {
+      decisionService.updateDecision.and.returnValue(of({ ...mockDecision, title: 'Renamed' }));
+      createPage('42', true, {}, true);
+      const back = spyOn(TestBed.inject(Location), 'back');
+
+      component.form.patchValue({ title: 'Renamed' });
+      component.onSubmit();
+
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(TestBed.inject(DecisionPageMessageService).take(42)).toBe('Changes saved');
+      // The guard lets the back step through: nothing is unsaved
+      expect(resolveLeave()).toBeTrue();
+    });
+
+    it('Cancel on a form opened with Edit goes back one step', () => {
+      createPage('42', true, {}, true);
+      const back = spyOn(TestBed.inject(Location), 'back');
+      fixture.detectChanges();
+
+      (fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]') as HTMLButtonElement).click();
+
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('Cancel with unsaved changes on a form opened with Edit asks first, then goes back without asking again', () => {
+      createPage('42', true, {}, true);
+      const back = spyOn(TestBed.inject(Location), 'back');
+      component.form.patchValue({ title: 'Typed' });
+
+      const keep = spyOnConfirm(false);
+      component.cancel();
+      expect(keep).toHaveBeenCalledTimes(1);
+      expect(back).not.toHaveBeenCalled();
+
+      keep.and.returnValue({ afterClosed: () => of(true) } as any);
+      component.cancel();
+      expect(back).toHaveBeenCalledTimes(1);
+      // The guard does not ask a second time on the way back
+      expect(component.hasUnsavedChanges()).toBeFalse();
+      expect(resolveLeave()).toBeTrue();
     });
 
     it('a failed save stays on the form', () => {

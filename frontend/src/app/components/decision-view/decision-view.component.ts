@@ -19,6 +19,7 @@ import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { openStatusDialog } from '../shared/status-change-dialog.component';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { statusIcon, statusLabel, undoSupersedeWhoText } from '../shared/decision-status';
 
 /** One of the three text sections, under the organisation's own heading. */
@@ -121,7 +122,7 @@ const INFRA_ICONS: Record<string, string> = {
             @if (!authService.isMasterAccount) {
               <div class="actions" role="group" aria-label="Decision actions">
                 <a mat-flat-button color="primary" class="action" [routerLink]="['/', tenant, 'decision', decision.id, 'edit']"
-                   data-testid="edit-decision-button">
+                   [state]="{ fromView: true }" data-testid="edit-decision-button">
                   <mat-icon aria-hidden="true">edit</mat-icon>
                   Edit
                 </a>
@@ -671,7 +672,8 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     public authService: AuthService,
     private templateService: DecisionTemplateService,
     private dialog: MatDialog,
-    private snackBar: MatSnackBar
+    private snackBar: MatSnackBar,
+    private pageMessages: DecisionPageMessageService
   ) {}
 
   ngOnInit(): void {
@@ -719,6 +721,11 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
         this.decision = decision;
         this.isLoading = false;
         this.focusPending = true;
+        // A message the form left on its way back here ("Changes saved")
+        const message = this.pageMessages.take(decision.id);
+        if (message) {
+          this.snackBar.open(message, 'Close', { duration: 3000 });
+        }
         if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
           window.scrollTo({ top: 0 });
         }

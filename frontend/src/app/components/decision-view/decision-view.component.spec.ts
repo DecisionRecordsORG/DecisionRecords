@@ -1,6 +1,8 @@
 import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
-import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink, convertToParamMap, provideRouter } from '@angular/router';
+import { By } from '@angular/platform-browser';
+import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { HttpErrorResponse } from '@angular/common/http';
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
@@ -334,6 +336,23 @@ describe('DecisionViewComponent', () => {
       const root = render();
       const edit = byTestId(root, 'edit-decision-button') as HTMLAnchorElement;
       expect(edit.getAttribute('href')).toBe('/example.org/decision/56/edit');
+      // The form knows it was opened from here, so Save and Cancel go back one step
+      const link = fixture.debugElement.query(By.css('[data-testid="edit-decision-button"]')).injector.get(RouterLink);
+      expect(link.state).toEqual({ fromView: true });
+    });
+
+    it('says "Changes saved" when the form left that message, and only for this decision', () => {
+      TestBed.inject(DecisionPageMessageService).set(56, 'Changes saved');
+      render();
+      expect((component as any).snackBar.open).toHaveBeenCalledWith('Changes saved', 'Close', jasmine.anything());
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(byTestId(fixture.nativeElement, 'decision-title'));
+
+      fixture.destroy();
+      (component as any).snackBar.open.calls.reset();
+      TestBed.inject(DecisionPageMessageService).set(99, 'Changes saved');
+      render();
+      expect((component as any).snackBar.open).not.toHaveBeenCalled();
     });
 
     it('offers Change status when the server allows it', () => {

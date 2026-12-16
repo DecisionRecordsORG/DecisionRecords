@@ -1,5 +1,5 @@
 import { AfterViewChecked, Component, ElementRef, HostListener, OnInit, ViewChild } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { CommonModule, Location } from '@angular/common';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule, FormsModule } from '@angular/forms';
 import { TextFieldModule } from '@angular/cdk/text-field';
@@ -24,7 +24,8 @@ import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-co
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 import { statusIcon, statusLabel } from '../shared/decision-status';
 import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCopyFor } from '../../services/decision-template.service';
-import { Observable, of } from 'rxjs';
+import { Observable, isObservable, of } from 'rxjs';
+import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { map, catchError } from 'rxjs/operators';
 
 /** The fields an organisation's "locked" setting keeps from being edited. */
@@ -679,6 +680,9 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
   // Decision relationships
   relationshipCatalog: DecisionRelationshipCatalog | null = null;
   decisionReferences: DecisionReference[] = [];
+  /** The form was opened with Edit on the decision page, so going back one step returns there. */
+  readonly openedFromPage: boolean;
+
   editableRelationships: Array<{ target_decision_id: number | null; relationship_type: string; notes: string }> = [];
 
   // Unsaved-changes tracking: snapshot of the input as last loaded or saved (null until loaded)
@@ -694,8 +698,13 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     private snackBar: MatSnackBar,
     private dialog: MatDialog,
     private templateService: DecisionTemplateService,
-    private host: ElementRef<HTMLElement>
+    private host: ElementRef<HTMLElement>,
+    private location: Location,
+    private pageMessages: DecisionPageMessageService
   ) {
+    // Set by the decision page's Edit button; absent on a deep link, a reload or a new tab
+    const state = this.router.getCurrentNavigation()?.extras?.state as { fromView?: boolean } | undefined;
+    this.openedFromPage = state?.fromView === true;
     this.form = this.fb.group({
       title: ['', Validators.required],
       status: ['proposed', Validators.required],
@@ -770,8 +779,43 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
 
   /** Cancel: back without saving (the unsaved-changes guard asks first when input would be lost). */
   cancel(): void {
-    // The form is replaced in the history, so Back does not reopen it
-    this.router.navigate(this.backLink, { replaceUrl: true });
+    if (this.isNew || !this.decision) {
+      // The form is replaced in the history, so Back does not reopen it
+      this.router.navigate(this.backLink, { replaceUrl: true });
+      return;
+    }
+    if (!this.openedFromPage) {
+      this.router.navigate(this.backLink, { replaceUrl: true });
+      return;
+    }
+    // Back one step to the page the form was opened from. The question about unsaved
+    // changes is asked here, before going back, so the guard does not interrupt a back step.
+    const id = this.decision.id;
+    const answer = this.confirmDiscardChanges();
+    const leave = (discard: boolean) => {
+      if (discard) {
+        this.savedState = null;
+        this.leaveToDecisionPage(id);
+      }
+    };
+    if (isObservable(answer)) {
+      answer.subscribe(leave);
+    } else {
+      leave(answer);
+    }
+  }
+
+  /**
+   * Back to the decision page without leaving the form in the history: one step back when
+   * the form was opened from that page (the history stays list → page), otherwise the page
+   * takes the form's place (a deep link, a reload or a new tab).
+   */
+  private leaveToDecisionPage(id: number): void {
+    if (this.openedFromPage) {
+      this.location.back();
+    } else {
+      this.router.navigate(['/', this.tenant, 'decision', id], { replaceUrl: true });
+    }
   }
 
   /** The title, context, decision and consequences cannot be edited (the organisation locks agreed decisions). */
@@ -1108,8 +1152,9 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     } else {
       this.saveEdits().subscribe((saved) => {
         if (saved) {
-          // Saved: back to the decision page, which shows what was stored
-          this.router.navigate(['/', this.tenant, 'decision', saved.id], { replaceUrl: true });
+          // Saved: back to the decision page, which reads what was stored and says so
+          this.pageMessages.set(saved.id, 'Changes saved');
+          this.leaveToDecisionPage(saved.id);
         }
       });
     }
@@ -1169,7 +1214,6 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
           // The form shows what was stored (the server may have cleaned up the text)
           this.resetFormToDecision(decision);
           this.isSaving = false;
-          this.snackBar.open('Changes saved', 'Close', { duration: 3000 });
           return decision as Decision | null;
         }),
         catchError((err) => {
