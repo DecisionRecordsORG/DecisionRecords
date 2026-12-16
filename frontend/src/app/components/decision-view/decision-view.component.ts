@@ -18,7 +18,8 @@ import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.comp
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { openStatusDialog } from '../shared/status-change-dialog.component';
-import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecodeEntitiesPipe } from '../shared/decode-entities';
+import { DecisionPlainTextPipe, decisionTextHtml, decisionTextPlain } from '../shared/decision-text';
 import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { statusIcon, statusLabel, undoSupersedeWhoText } from '../shared/decision-status';
 
@@ -26,7 +27,8 @@ import { statusIcon, statusLabel, undoSupersedeWhoText } from '../shared/decisio
 interface DocumentSection {
   key: 'context' | 'decision' | 'consequences';
   heading: string;
-  paragraphs: string[];
+  /** The text with its stored formatting, built by decisionTextHtml; '' when nothing is written. */
+  html: string;
 }
 
 const INFRA_ICONS: Record<string, string> = {
@@ -54,7 +56,8 @@ const INFRA_ICONS: Record<string, string> = {
     MatDialogModule,
     DecisionHistoryListComponent,
     DecisionLockNoticeComponent,
-    DecodeEntitiesPipe
+    DecodeEntitiesPipe,
+    DecisionPlainTextPipe
   ],
   template: `
     <div class="decision-page">
@@ -222,10 +225,8 @@ const INFRA_ICONS: Record<string, string> = {
               @for (section of sections; track section.key) {
                 <section class="document-section" [attr.data-testid]="'section-' + section.key">
                   <h2 class="section-heading">{{ section.heading }}</h2>
-                  @if (section.paragraphs.length > 0) {
-                    @for (paragraph of section.paragraphs; track $index) {
-                      <p class="section-text">{{ paragraph }}</p>
-                    }
+                  @if (section.html) {
+                    <div class="section-text decision-text" [innerHTML]="section.html"></div>
                   } @else {
                     <p class="section-text empty">Nothing written yet.</p>
                   }
@@ -248,7 +249,7 @@ const INFRA_ICONS: Record<string, string> = {
                           </a>
                         }
                         @if (relationship.notes) {
-                          <span class="link-notes">{{ relationship.notes | decodeEntities }}</span>
+                          <span class="link-notes">{{ relationship.notes | decisionPlainText }}</span>
                         }
                       </li>
                     }
@@ -568,14 +569,12 @@ const INFRA_ICONS: Record<string, string> = {
     }
 
     .section-text {
-      margin: 0 0 14px;
+      margin: 0;
       font-size: 16px;
       line-height: 1.65;
-      white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
 
-    .section-text:last-child { margin-bottom: 0; }
     .section-text.empty { color: var(--page-ink-secondary); font-style: italic; }
 
     .secondary {
@@ -770,7 +769,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     return new Date(decision.updated_at).getTime() - new Date(decision.created_at).getTime() > 60_000;
   }
 
-  /** The three sections under the organisation's headings, split into paragraphs at blank lines. */
+  /** The three sections under the organisation's headings, with the formatting the text was stored with. */
   get sections(): DocumentSection[] {
     const decision = this.decision;
     if (!decision) {
@@ -779,11 +778,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     return (['context', 'decision', 'consequences'] as const).map((key) => ({
       key,
       heading: this.copy[key].label,
-      paragraphs: decodeEntities(decision[key])
-        .replace(/\r\n?/g, '\n')
-        .split(/\n[ \t]*\n+/)
-        .map((paragraph) => paragraph.replace(/^\n+|\s+$/g, ''))
-        .filter((paragraph) => paragraph.trim().length > 0)
+      html: decisionTextPlain(decision[key]) ? decisionTextHtml(decision[key]) : ''
     }));
   }
 

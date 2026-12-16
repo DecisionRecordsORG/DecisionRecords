@@ -59,37 +59,126 @@ describe('DecisionHistoryListComponent', () => {
     return words.join(' ').replace(/\s+/g, ' ');
   }
 
-  it('summarises each entry without expanding it', () => {
+  function open(entry: HTMLElement): void {
+    (entry.querySelector('[data-testid="history-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+  }
+
+  it('shows each entry as two quiet lines: what happened, then when and who', () => {
     const [status, superseded, edited, created, old] = entries();
 
-    expect(textOf(status.querySelector('[data-testid="history-summary"]'))).toBe('Status Proposed → Accepted');
-    expect(textOf(status.querySelector('[data-testid="history-who"]'))).toBe('person Dana Okafor · via an AI client (Claude)');
-    expect(textOf(status.querySelector('[data-testid="history-note"]'))).toBe('“Ratified at the architecture review on 28 Nov”');
-
-    expect(textOf(superseded.querySelector('[data-testid="history-summary"]'))).toContain('Replaced by FZV-057');
-    expect(superseded.querySelector('[data-testid="history-related-link"]')?.getAttribute('href')).toBe('/example.com/decision/57');
-    // The reason the app wrote says the same as the summary: not repeated
-    expect(superseded.querySelector('[data-testid="history-note"]')).toBeNull();
-
-    expect(textOf(edited.querySelector('[data-testid="history-summary"]'))).toBe('Edited Context, Consequences');
-    expect(textOf(edited.querySelector('[data-testid="history-who"]'))).toContain('via Slack');
-
-    expect(textOf(created.querySelector('[data-testid="history-summary"]'))).toBe('Created Proposed');
-    expect(textOf(created.querySelector('[data-testid="history-who"]'))).toBe('person Dana Okafor');
-
-    expect(textOf(old.querySelector('[data-testid="history-summary"]'))).toBe('Edited (details not recorded)');
+    expect(textOf(status.querySelector('[data-testid="history-summary"]'))).toBe('Proposed → to Accepted');
+    expect(textOf(status.querySelector('[data-testid="history-date"]'))).toBe('30 Nov 2026');
+    expect(textOf(status.querySelector('[data-testid="history-who"]'))).toBe('Dana Okafor');
+    expect(textOf(superseded.querySelector('[data-testid="history-summary"]'))).toBe('Replaced by FZV-057');
+    expect(textOf(edited.querySelector('[data-testid="history-summary"]'))).toBe('Edited');
+    expect(textOf(created.querySelector('[data-testid="history-summary"]'))).toBe('Recorded as Proposed');
+    expect(textOf(old.querySelector('[data-testid="history-summary"]'))).toBe('Edited');
     expect(old.querySelector('[data-testid="history-who"]')).toBeNull();
   });
 
-  it('shows the snapshot when an entry is expanded', () => {
-    expect(fixture.nativeElement.querySelector('.history-snapshot')).toBeNull();
+  it('keeps the note, the channel and the snapshot hidden until the entry is opened', () => {
+    const [status, superseded, edited] = entries();
 
-    entries()[2].click();
+    // A small mark says there is a note; the note itself is not shown
+    const hint = status.querySelector('[data-testid="history-note-hint"]')!;
+    // The icon and the visible word are decoration; screen readers read "Has a note"
+    expect(hint.querySelector('mat-icon')!.getAttribute('aria-hidden')).toBe('true');
+    expect(textOf(hint.querySelector('span[aria-hidden="true"]'))).toBe('Note');
+    expect(textOf(hint.querySelector('.visually-hidden'))).toBe('Has a note');
+    expect(status.textContent).not.toContain('Ratified');
+    expect(status.querySelector('[data-testid="history-note"]')).toBeNull();
+    expect(status.textContent).not.toContain('AI client');
+    expect(status.textContent).not.toContain('14:14');
+    // The reason the app wrote says the same as the line: no note mark
+    expect(superseded.querySelector('[data-testid="history-note-hint"]')).toBeNull();
+    expect(edited.querySelector('[data-testid="history-note-hint"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="history-details"]')).toBeNull();
+  });
+
+  it('opens an entry with a disclosure button and shows the details', () => {
+    const status = entries()[0];
+    const toggle = status.querySelector('[data-testid="history-toggle"]') as HTMLButtonElement;
+    expect(toggle.tagName).toBe('BUTTON');
+    expect(toggle.getAttribute('type')).toBe('button');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    open(status);
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const details = status.querySelector('[data-testid="history-details"]') as HTMLElement;
+    expect(toggle.getAttribute('aria-controls')).toBe(details.id);
+    expect(textOf(details)).toContain('When');
+    expect(textOf(details)).toMatch(/30 Nov 2026, \d\d:\d\d/);
+    expect(textOf(details.querySelector('[data-testid="history-channel"]'))).toBe('AI client (Claude)');
+    expect(textOf(details.querySelector('[data-testid="history-note"]'))).toBe('Note Ratified at the architecture review on 28 Nov');
+    expect(textOf(details.querySelector('[data-testid="history-snapshot"]'))).toContain('Before this change');
+
+    open(status);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(status.querySelector('[data-testid="history-details"]')).toBeNull();
+  });
+
+  it('shows the edited fields, the linked decision and the old entries plainly when opened', () => {
+    const [, superseded, edited, , old] = entries();
+    open(superseded);
+    open(edited);
+    open(old);
+
+    expect(superseded.querySelector('[data-testid="history-related-link"]')?.getAttribute('href')).toBe('/example.com/decision/57');
+    expect(textOf(edited.querySelector('[data-testid="history-fields"]'))).toBe('Context, Consequences');
+    expect(textOf(edited.querySelector('[data-testid="history-channel"]'))).toBe('Slack');
+    expect(textOf(old.querySelector('[data-testid="history-details"]'))).toContain('The details of this change were not recorded.');
+  });
+
+  it('shows the snapshot text with its formatting', () => {
+    fixture.componentInstance.history = [{
+      ...base, id: 9, status: 'proposed', event_type: 'edited', changed_fields: ['context'],
+      context: '<b>Bold</b> <ul><li>one</li></ul> &lt;script&gt;x&lt;/script&gt; <a href="javascript:alert(1)">bad</a>',
+      decision: '', changed_by: dana, channel: 'web'
+    } as DecisionHistory];
+    fixture.detectChanges();
+    open(entries()[0]);
+
+    const snapshot = fixture.nativeElement.querySelector('[data-testid="history-snapshot"]') as HTMLElement;
+    expect(snapshot.querySelector('b')?.textContent).toBe('Bold');
+    expect(snapshot.querySelector('li')?.textContent).toBe('one');
+    expect(snapshot.querySelector('script, a')).toBeNull();
+    expect(snapshot.textContent).toContain('<script>x</script>');
+    expect(snapshot.textContent).toContain('Nothing written.');
+  });
+
+  it('shows the latest five and a "Show all" control for a longer history', () => {
+    const long = Array.from({ length: 12 }, (_, index) => ({
+      ...base, id: 100 - index, status: 'proposed', event_type: 'edited', changed_fields: ['context'], changed_by: dana
+    })) as DecisionHistory[];
+    fixture.componentInstance.history = long;
     fixture.detectChanges();
 
-    const snapshot = textOf(fixture.nativeElement.querySelector('.history-snapshot'));
-    expect(snapshot).toContain('Before this change');
-    expect(snapshot).toContain('Adopt a shared glossary');
-    expect(entries()[2].getAttribute('aria-expanded')).toBe('true');
+    expect(entries().length).toBe(5);
+    const showAll = fixture.nativeElement.querySelector('[data-testid="history-show-all"]') as HTMLButtonElement;
+    expect(textOf(showAll)).toBe('Show all 12');
+
+    showAll.click();
+    fixture.detectChanges();
+    expect(entries().length).toBe(12);
+    expect(textOf(showAll)).toBe('Show the latest 5');
+  });
+
+  it('has no "Show all" control for five entries or fewer', () => {
+    expect(entries().length).toBe(5);
+    expect(fixture.nativeElement.querySelector('[data-testid="history-show-all"]')).toBeNull();
+  });
+
+  it('keeps an opened entry open when a new entry arrives at the top', () => {
+    open(entries()[0]);
+    fixture.componentInstance.history = [
+      { ...base, id: 5, status: 'accepted', event_type: 'edited', changed_fields: ['title'], changed_by: dana } as DecisionHistory,
+      ...history
+    ];
+    fixture.detectChanges();
+
+    expect(entries()[0].querySelector('[data-testid="history-details"]')).toBeNull();
+    expect(entries()[1].querySelector('[data-testid="history-details"]')).not.toBeNull();
   });
 });

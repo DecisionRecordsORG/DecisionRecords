@@ -93,7 +93,7 @@ Update rules:
 
 ## Product / UX
 
-- [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). Every surface shows them as typed text, for example `<b>x</b>`. Decide whether to remove them on save or to show them as formatting.
+- [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). The web app shows them as formatting since the decision page change (2026-12-16; `frontend/src/app/components/shared/decision-text.ts`, list cards and search use the words without tags, the edit form shows the tags as typed). Slack, Teams, the Teams tab, notification emails, the MCP server and the AI REST API still pass the stored string on, so tags and escapes show there as typed. Decide per channel: convert to the channel's own formatting (Slack mrkdwn, Teams markdown) or strip to plain text.
 - [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
 - [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).

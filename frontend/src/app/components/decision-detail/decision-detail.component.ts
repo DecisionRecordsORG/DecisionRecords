@@ -21,7 +21,8 @@ import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.comp
 import { duplicateRefusal, openDuplicateDialog } from '../shared/duplicate-decision-dialog.component';
 import { HasUnsavedChanges } from '../../guards/unsaved-changes.guard';
 import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-copy';
-import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecodeEntitiesPipe } from '../shared/decode-entities';
+import { DecisionPlainTextPipe, DecisionTextPipe, storedTextForEditing } from '../shared/decision-text';
 import { statusIcon, statusLabel } from '../shared/decision-status';
 import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCopyFor } from '../../services/decision-template.service';
 import { Observable, isObservable, of } from 'rxjs';
@@ -57,7 +58,9 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     MatDialogModule,
     MatTooltipModule,
     DecisionLockNoticeComponent,
-    DecodeEntitiesPipe
+    DecodeEntitiesPipe,
+    DecisionTextPipe,
+    DecisionPlainTextPipe
   ],
   // Hints wrap onto as many lines as they need instead of running into the next field
   providers: [{ provide: MAT_FORM_FIELD_DEFAULT_OPTIONS, useValue: { subscriptSizing: 'dynamic' } }],
@@ -127,7 +130,11 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
               <h2 class="locked-title">{{ decision!.title | decodeEntities }}</h2>
               @for (key of textKeys; track key) {
                 <h3 class="locked-heading">{{ copy[key].label }}</h3>
-                <p class="locked-body">{{ (decision![key] | decodeEntities) || 'Nothing written yet.' }}</p>
+                @if (decision![key] | decisionPlainText) {
+                  <div class="locked-body decision-text" [innerHTML]="decision![key] | decisionText"></div>
+                } @else {
+                  <p class="locked-body empty">Nothing written yet.</p>
+                }
               }
             </section>
           } @else {
@@ -596,10 +603,10 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
       max-width: 68ch;
       font-size: 15px;
       line-height: 1.6;
-      white-space: pre-wrap;
       overflow-wrap: anywhere;
       color: #3c4043;
     }
+    .locked-body.empty { white-space: normal; font-style: italic; }
 
     /* Save and Cancel stay in reach at the bottom of the window while the form is long */
     .form-actions {
@@ -999,7 +1006,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
       return;
     }
     for (const name of TEXT_FIELDS) {
-      this.form.get(name)?.setValue(decodeEntities((this.decision as any)[name]), { emitEvent: false });
+      this.form.get(name)?.setValue(storedTextForEditing((this.decision as any)[name]), { emitEvent: false });
     }
   }
 
@@ -1008,7 +1015,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     if (!this.textLocked || !this.decision || this.authService.isMasterAccount) {
       return false;
     }
-    return TEXT_FIELDS.some((name) => (this.form.get(name)?.value ?? '') !== decodeEntities((this.decision as any)[name]));
+    return TEXT_FIELDS.some((name) => (this.form.get(name)?.value ?? '') !== storedTextForEditing((this.decision as any)[name]));
   }
 
   /** "Put back the saved text": the person chose to drop text that cannot be saved. */
@@ -1108,14 +1115,15 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
 
   /** Everything the form holds, as the stored decision has it; nothing left unsaved. */
   private resetFormToDecision(decision: Decision): void {
-    // The form holds the text as people read it: the server stores "R&D" as "R&amp;D" and
-    // escapes "R&D" again when it is saved, so unchanged text is stored unchanged
+    // The form holds the text as people typed it, formatting tags included: the server stores
+    // "R&D" as "R&amp;D" and escapes it again when it is saved. storedTextForEditing undoes only
+    // the escapes that saving puts back, so unchanged text is stored unchanged
     this.form.patchValue({
-      title: decodeEntities(decision.title),
+      title: storedTextForEditing(decision.title),
       status: decision.status,
-      context: decodeEntities(decision.context),
-      decision: decodeEntities(decision.decision),
-      consequences: decodeEntities(decision.consequences),
+      context: storedTextForEditing(decision.context),
+      decision: storedTextForEditing(decision.decision),
+      consequences: storedTextForEditing(decision.consequences),
       change_reason: ''
     }, { emitEvent: false });
     this.selectedSpaceIds = decision.spaces?.map(s => s.id) || [];
@@ -1125,7 +1133,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     this.editableRelationships = (decision.outgoing_relationships || []).map((relationship) => ({
       target_decision_id: relationship.counterpart?.id ?? null,
       relationship_type: relationship.relationship_type,
-      notes: decodeEntities(relationship.notes)
+      notes: storedTextForEditing(relationship.notes)
     }));
     this.applyTextLock(true);
     this.markSaved();

@@ -36,6 +36,7 @@ import {
   TenantDecisionTemplate
 } from '../../services/decision-template.service';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
+import { DecisionPlainTextPipe, decisionTextPlain } from '../shared/decision-text';
 
 /** Space filter value for "decisions in no space". */
 export const NO_SPACE_FILTER = 'none';
@@ -60,7 +61,8 @@ export const NO_SPACE_FILTER = 'none';
     MatFormFieldModule,
     MatSelectModule,
     MatDialogModule,
-    DecodeEntitiesPipe
+    DecodeEntitiesPipe,
+    DecisionPlainTextPipe
   ],
   template: `
     <div class="decision-list-container">
@@ -291,8 +293,8 @@ export const NO_SPACE_FILTER = 'none';
                 <a class="card-open" data-testid="decision-card-open"
                    [routerLink]="['/', userDomain, 'decision', decision.id]">{{ decision.title | decodeEntities }}</a>
               </h2>
-              @if (decision.context) {
-                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decodeEntities | slice:0:400 }}</p>
+              @if (decision.context | decisionPlainText) {
+                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decisionPlainText | slice:0:400 }}</p>
               }
               @if (decision.infrastructure && decision.infrastructure.length > 0) {
                 <div class="infrastructure-tags">
@@ -1903,8 +1905,8 @@ export class DecisionListComponent implements OnInit, OnDestroy {
       const term = this.searchTerm.toLowerCase();
       const matchesSearch = !this.searchTerm ||
         decodeEntities(d.title).toLowerCase().includes(term) ||
-        decodeEntities(d.context).toLowerCase().includes(term) ||
-        decodeEntities(d.decision).toLowerCase().includes(term);
+        decisionTextPlain(d.context).toLowerCase().includes(term) ||
+        decisionTextPlain(d.decision).toLowerCase().includes(term);
 
       const matchesStatus = !this.statusFilter || d.status === this.statusFilter;
 

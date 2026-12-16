@@ -2,7 +2,9 @@ import { DecisionHistory, GovernanceSettings, StatusRules } from '../../models/d
 import { DECISION_FORM_COPY } from './decision-form-copy';
 import {
   changedFieldsText,
+  historyChannelName,
   historyChannelText,
+  historyHeadline,
   historyNote,
   historySummary,
   undoSupersedeWhoText
@@ -49,6 +51,36 @@ describe('decision status helpers', () => {
         .toEqual({ label: 'Created', to: 'proposed' });
       expect(historySummary(entry({ event_type: 'deleted' })).label).toBe('Deleted');
       expect(historySummary(entry({ event_type: 'restored' })).label).toBe('Restored');
+    });
+  });
+
+  describe('historyHeadline', () => {
+    it('says what happened in a few words', () => {
+      expect(historyHeadline(entry({ event_type: 'created', new_status: 'accepted' }))).toEqual({ text: 'Recorded as Accepted' });
+      expect(historyHeadline(entry({ event_type: 'status_changed', previous_status: 'proposed', new_status: 'accepted' })))
+        .toEqual({ text: '', from: 'proposed', to: 'accepted' });
+      expect(historyHeadline(entry({ event_type: 'edited', changed_fields: ['context'] }))).toEqual({ text: 'Edited' });
+      expect(historyHeadline(entry({ event_type: 'superseded', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Replaced by CVN-004');
+      expect(historyHeadline(entry({ event_type: 'superseded', related_decision: { id: 4, display_id: null } })).text)
+        .toBe('Replaced by a deleted decision');
+      expect(historyHeadline(entry({ event_type: 'supersede_undone', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Replacement by CVN-004 undone');
+      expect(historyHeadline(entry({ event_type: 'relationship_changed', related_decision: { id: 4, display_id: 'CVN-004' } })).text)
+        .toBe('Links changed: CVN-004');
+      expect(historyHeadline(entry({ event_type: 'deleted' })).text).toBe('Deleted');
+      expect(historyHeadline(entry({ event_type: 'restored' })).text).toBe('Restored');
+    });
+  });
+
+  describe('historyChannelName', () => {
+    it('names each channel, and nothing for an entry that does not say', () => {
+      expect(historyChannelName(entry({ channel: 'web' }))).toBe('Web app');
+      expect(historyChannelName(entry({ channel: 'slack' }))).toBe('Slack');
+      expect(historyChannelName(entry({ channel: 'teams' }))).toBe('Microsoft Teams');
+      expect(historyChannelName(entry({ channel: 'mcp', client: { kind: 'oauth', id: 3, name: 'Claude' } }))).toBe('AI client (Claude)');
+      expect(historyChannelName(entry({ channel: 'system' }))).toBe('Automatic');
+      expect(historyChannelName(entry({ channel: null }))).toBe('');
     });
   });
 

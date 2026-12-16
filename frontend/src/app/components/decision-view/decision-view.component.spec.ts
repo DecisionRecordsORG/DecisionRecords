@@ -117,8 +117,8 @@ describe('DecisionViewComponent', () => {
   }
 
   function paragraphs(root: HTMLElement, key: string): string[] {
-    return Array.from(root.querySelectorAll(`[data-testid="section-${key}"] p.section-text`))
-      .map((p) => p.textContent || '');
+    return Array.from(root.querySelectorAll(`[data-testid="section-${key}"] .decision-text > p`))
+      .map((p) => p.innerHTML);
   }
 
   /** Open the More actions menu; its items render in the overlay container. */
@@ -318,8 +318,36 @@ describe('DecisionViewComponent', () => {
       }));
 
       expect(paragraphs(root, 'context')).toEqual([
-        'First paragraph\nstill the first', 'Second paragraph', 'Third paragraph', 'Fourth'
+        'First paragraph<br>still the first', 'Second paragraph', 'Third paragraph', 'Fourth'
       ]);
+    });
+
+    it('shows the stored formatting, and only the formatting the server allows', () => {
+      const root = render(decision({
+        context: '<p>We chose <b>PostgreSQL</b>, see <a href="https://www.postgresql.org/docs/">the manual</a>.</p>'
+          + '<ul><li>Run <code>make migrate</code></li><li>Then <i>restart</i></li></ul>'
+          + '<pre>psql -c "select 1"</pre>'
+          + '&lt;script&gt;alert(1)&lt;/script&gt;<a href="javascript:alert(1)">bad link</a>'
+      }));
+      const context = byTestId(root, 'section-context')!;
+
+      expect(context.querySelector('b')?.textContent).toBe('PostgreSQL');
+      expect(Array.from(context.querySelectorAll('li')).map((li) => text(li))).toEqual(['Run make migrate', 'Then restart']);
+      expect(context.querySelector('li code')?.textContent).toBe('make migrate');
+      expect(context.querySelector('pre')?.textContent).toBe('psql -c "select 1"');
+      const links = context.querySelectorAll('a');
+      expect(links.length).toBe(1);
+      expect(links[0].getAttribute('href')).toBe('https://www.postgresql.org/docs/');
+      expect(links[0].getAttribute('rel')).toBe('noopener noreferrer nofollow');
+      expect(links[0].getAttribute('target')).toBe('_blank');
+      expect(context.querySelector('script')).toBeNull();
+      expect(text(context)).toContain('<script>alert(1)</script>bad link');
+    });
+
+    it('keeps the title as plain text', () => {
+      const root = render(decision({ title: 'Use &lt;b&gt;tags&lt;/b&gt;' }));
+      expect(text(byTestId(root, 'decision-title'))).toBe('Use <b>tags</b>');
+      expect(byTestId(root, 'decision-title')!.querySelector('b')).toBeNull();
     });
 
     it('says "Nothing written yet." for an empty section', () => {
