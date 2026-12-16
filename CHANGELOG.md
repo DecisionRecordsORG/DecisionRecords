@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Comments on the decision page
+
+- The decision page has a Comments section under the three text sections: the comments oldest first, each with its author's name, the date and, for a comment written through an AI client, "via an AI client"; line breaks are kept and nothing is cut off. "No comments yet." when there are none, and the number of comments beside the heading
+- Anyone who can open the decision can add a comment in a plain box ("Add a comment", "Post comment"), on a decision of any status. After posting, the box is empty and keeps the focus, and screen readers hear "Comment posted." A counter appears near the 10,000-character limit; an empty or too long comment is explained under the box and the text stays
+- The author can delete their own comment, and admins and stewards anyone's, after a confirmation; deleting someone else's comment is recorded in the audit log. Comments cannot be edited. A super admin cannot comment
+- `GET/POST /api/decisions/<id>/comments` and `DELETE /api/decisions/<id>/comments/<comment_id>` (they existed without a page) now go through one module, `decision_comments.py`, which the MCP server uses too: one limit, counted on what was written and refused rather than cut (both used to cut longer text silently, after escaping), one sanitiser, one delete rule. The list gives each comment `channel` and `can_delete`, names the author without falling back to an email address, and reads the authors in the same query instead of one query per comment. Refusals have a `code` (`comment_empty`, `comment_invalid`, `comment_too_long`, `not_permitted`)
+- Each comment records where it was written (`decision_comments.channel`, added by the start-up migration `2.12.0`; older comments have none). The organisation export and the personal data export include it
+- Adding or deleting a comment writes no history entry and notifies nobody
+
 ### The decision page: a page to read, with editing as a second step
 
 - Opening a decision shows it as a page to read: its id and type, the title as the page heading, the status as one chip with its icon and word, the owner, who recorded it and when, and when it last changed. The three sections follow under the organisation's own template headings, set as text: line breaks and paragraphs kept, nothing cut off, nothing in a text box

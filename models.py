@@ -1798,11 +1798,14 @@ class ArchitectureDecision(db.Model):
             ]
         return result
 
-    def to_dict_with_history(self):
+    def to_dict_with_history(self, include_comments=True):
         import decision_lifecycle
         data = self.to_dict(include_spaces=True, include_relationships=True)
         events = decision_lifecycle.describe_history(self, self.history)
         data['history'] = [h.to_dict(events.get(h.id)) for h in self.history]
+        if not include_comments:
+            # The caller adds them (the web decision page: decision_comments.comments_payload)
+            return data
         data['comments'] = [
             c.to_dict() for c in self.comments.filter(
                 DecisionComment.deleted_at == None
@@ -2345,6 +2348,9 @@ class DecisionComment(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
     body = db.Column(db.Text, nullable=False)
     author_display = db.Column(db.String(255), nullable=True)
+    # The channel it was written through, with decision_history.channel's values
+    # ('web', 'mcp', ...); NULL for comments written before migration 2.12.0
+    channel = db.Column(db.String(20), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     deleted_at = db.Column(db.DateTime, nullable=True)
@@ -2368,6 +2374,7 @@ class DecisionComment(db.Model):
             'body': self.body,
             'author': self.get_author_name(),
             'user_id': self.user_id,
+            'channel': self.channel,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
         }

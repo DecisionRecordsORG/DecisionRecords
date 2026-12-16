@@ -669,6 +669,33 @@ class TestMCPToolHandlerExecuteTool:
         assert result['comment']['body'] == 'This should be discussed with platform owners.'
         assert DecisionComment.query.filter_by(decision_id=sample_decision.id).count() == 1
 
+    def test_execute_add_decision_comment_records_the_mcp_channel(self, app, session, handler_with_write,
+                                                                   sample_decision, sample_user):
+        """A comment added through MCP goes through decision_comments and says where it came from,
+        so the web decision page can show "via an AI client"."""
+        import decision_comments
+        success, result = handler_with_write.execute_tool('add_decision_comment', {
+            'id': str(sample_decision.id), 'body': 'Checked against the supplier list.'})
+        assert success is True
+        assert result['comment']['channel'] == 'mcp'
+        stored = DecisionComment.query.filter_by(decision_id=sample_decision.id).one()
+        assert stored.channel == 'mcp' and stored.user_id == sample_user.id
+        [web] = decision_comments.comments_payload(sample_decision, sample_user)
+        assert web['channel'] == 'mcp' and web['can_delete'] is True
+
+        success, listed = handler_with_write.execute_tool('list_decision_comments', {'id': str(sample_decision.id)})
+        assert success is True and listed['comments'][0]['channel'] == 'mcp'
+
+    def test_execute_add_decision_comment_limit_counts_what_was_written(self, app, session, handler_with_write,
+                                                                      sample_decision):
+        """The same limit as the web app, counted on what was written (escaping makes "<" longer)."""
+        import decision_comments
+        success, result = handler_with_write.execute_tool('add_decision_comment', {
+            'id': str(sample_decision.id), 'body': '<' * decision_comments.MAX_LENGTH})
+        assert success is True, 'escaping does not count against the limit'
+        assert result['comment']['body'] == '&lt;' * decision_comments.MAX_LENGTH
+        assert DecisionComment.query.filter_by(decision_id=sample_decision.id).count() == 1
+
     def test_execute_get_relationship_catalog(self, app, session, handler_read_only):
         success, result = handler_read_only.execute_tool('get_relationship_catalog', {})
         assert success is True

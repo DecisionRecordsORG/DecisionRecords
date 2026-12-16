@@ -15,6 +15,7 @@ from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
 from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
 import decision_lifecycle
+import decision_comments
 
 # EE:START - EE Model Imports
 # Enterprise Edition models (Slack, Teams, AI integration)
@@ -3721,7 +3722,8 @@ def lifecycle_error_response(exc):
 
 def _decision_payload(decision, user):
     """A decision with its history and comments, and what this user may do with its status and text."""
-    payload = decision.to_dict_with_history()
+    payload = decision.to_dict_with_history(include_comments=False)
+    payload['comments'] = decision_comments.comments_payload(decision, user)
     payload['status_rules'] = decision_lifecycle.status_rules_for(decision, user)
     return payload
 
@@ -4315,7 +4317,7 @@ def api_get_decision_history(decision_id):
 @app.route('/api/decisions/<int:decision_id>/comments', methods=['GET'])
 @login_required
 def api_get_decision_comments(decision_id):
-    """List comments for a decision."""
+    """The decision's comments, oldest first, each with `can_delete` for the signed-in user."""
     if is_master_account():
         return jsonify({'error': 'Super admin accounts cannot access tenant data'}), 403
 
@@ -4325,20 +4327,20 @@ def api_get_decision_comments(decision_id):
         deleted_at=None
     ).first_or_404()
 
-    comments = DecisionComment.query.filter_by(
-        decision_id=decision.id,
-        deleted_at=None
-    ).order_by(DecisionComment.created_at.asc()).all()
+    return jsonify(decision_comments.comments_payload(decision, g.current_user))
 
-    return jsonify([c.to_dict() for c in comments])
+
+def _comment_error_response(exc):
+    status = 403 if exc.code == decision_comments.CommentError.NOT_PERMITTED else 400
+    return jsonify({'error': exc.message, 'code': exc.code}), status
 
 
 @app.route('/api/decisions/<int:decision_id>/comments', methods=['POST'])
 @login_required
 def api_add_decision_comment(decision_id):
-    """Add a comment to a decision."""
+    """Add a comment to a decision: {"body": "..."}. Any status; not a deleted decision."""
     if is_master_account():
-        return jsonify({'error': 'Master accounts cannot comment on decisions. Please log in with a tenant account.'}), 403
+        return jsonify({'error': 'Super admin accounts cannot comment on decisions.'}), 403
 
     decision = ArchitectureDecision.query.filter_by(
         id=decision_id,
@@ -4347,43 +4349,26 @@ def api_add_decision_comment(decision_id):
     ).first_or_404()
 
     data = request.get_json(silent=True)
-    if not data:
+    if not isinstance(data, dict):
         return jsonify({'error': 'No data provided'}), 400
 
-    sanitized, errors = sanitize_request_data(data, {
-        'body': {'type': 'text', 'max_length': 10000, 'required': True},
-    })
-
-    if errors:
-        return jsonify({'error': errors[0]}), 400
-
-    body = sanitized.get('body', '').strip()
-    if not body:
-        return jsonify({'error': 'body is required'}), 400
-
-    tenant = decision.tenant or Tenant.query.filter_by(domain=g.current_user.sso_domain).first()
-    if not tenant:
-        return jsonify({'error': 'Tenant not found'}), 404
-
-    comment = DecisionComment(
-        decision_id=decision.id,
-        tenant_id=tenant.id,
-        user_id=g.current_user.id,
-        author_display=g.current_user.get_full_name() or g.current_user.email,
-        body=body
-    )
-    db.session.add(comment)
+    try:
+        comment = decision_comments.add_comment(
+            decision, author=g.current_user, body=data.get('body'),
+            channel=decision_lifecycle.CHANNEL_WEB)
+    except decision_comments.CommentError as exc:
+        return _comment_error_response(exc)
     db.session.commit()
 
-    return jsonify(comment.to_dict()), 201
+    return jsonify(decision_comments.comment_payload(comment, g.current_user, decision)), 201
 
 
 @app.route('/api/decisions/<int:decision_id>/comments/<int:comment_id>', methods=['DELETE'])
 @login_required
 def api_delete_decision_comment(decision_id, comment_id):
-    """Soft delete a decision comment."""
+    """Delete a comment: its author, or an admin or steward of the organisation."""
     if is_master_account():
-        return jsonify({'error': 'Master accounts cannot modify tenant comments'}), 403
+        return jsonify({'error': 'Super admin accounts cannot change comments.'}), 403
 
     decision = ArchitectureDecision.query.filter_by(
         id=decision_id,
@@ -4391,29 +4376,17 @@ def api_delete_decision_comment(decision_id, comment_id):
         deleted_at=None
     ).first_or_404()
 
-    comment = DecisionComment.query.filter_by(
-        id=comment_id,
-        decision_id=decision.id,
-        deleted_at=None
-    ).first_or_404()
+    comment = decision_comments.find_comment(decision, comment_id)
+    if comment is None:
+        return jsonify({'error': 'Comment not found'}), 404
 
-    membership = get_current_membership()
-    allowed_roles = [GlobalRole.ADMIN, GlobalRole.STEWARD]
-    if decision.tenant and decision.tenant.maturity_state == MaturityState.BOOTSTRAP:
-        allowed_roles.append(GlobalRole.PROVISIONAL_ADMIN)
-
-    can_delete = comment.user_id == g.current_user.id
-    if membership and membership.global_role in allowed_roles:
-        can_delete = True
-
-    if not can_delete:
-        return jsonify({'error': 'Permission denied'}), 403
-
-    comment.deleted_at = datetime.now(timezone.utc)
-    comment.deleted_by_id = g.current_user.id
+    try:
+        decision_comments.delete_comment(comment, actor=g.current_user, decision=decision)
+    except decision_comments.CommentError as exc:
+        return _comment_error_response(exc)
     db.session.commit()
 
-    return jsonify({'message': 'Comment deleted successfully'})
+    return jsonify({'message': 'Comment deleted'})
 
 
 # ==================== API Routes - User ====================
@@ -11293,6 +11266,33 @@ def set_test_tenant_maturity():
         db.session.rollback()
         logger.error(f"Set tenant maturity failed: {str(e)}")
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/test/add-comment', methods=['POST'])
+def add_test_comment():
+    """Add a comment as if written through another channel (for example MCP). TEST ONLY.
+
+    {"decision_id", "email", "body", "channel"}: the comment goes through
+    decision_comments.add_comment like every channel's.
+    """
+    if os.environ.get('FLASK_ENV') != 'testing':
+        return jsonify({'error': 'Not available'}), 403
+
+    data = request.get_json(silent=True) or {}
+    decision = db.session.get(ArchitectureDecision, data.get('decision_id')) if isinstance(
+        data.get('decision_id'), int) else None
+    author = User.query.filter_by(email=(data.get('email') or '').lower()).first()
+    channel = data.get('channel') or decision_lifecycle.CHANNEL_WEB
+    if decision is None or author is None or author.sso_domain != decision.domain:
+        return jsonify({'error': 'decision_id and the email of a member of its organisation are required'}), 400
+    if channel not in decision_lifecycle.CHANNELS:
+        return jsonify({'error': 'Unknown channel'}), 400
+    try:
+        comment = decision_comments.add_comment(decision, author=author, body=data.get('body'), channel=channel)
+    except decision_comments.CommentError as exc:
+        return _comment_error_response(exc)
+    db.session.commit()
+    return jsonify(decision_comments.comment_payload(comment)), 201
 
 
 @app.route('/api/test/create-incomplete-user', methods=['POST'])

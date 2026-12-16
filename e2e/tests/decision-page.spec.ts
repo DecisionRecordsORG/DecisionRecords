@@ -178,8 +178,9 @@ test.describe('Decision page', () => {
     await expect(page.locator('[data-testid="section-consequences"] h2')).toHaveText('Consequences');
     await expect(page.locator('[data-testid="section-consequences"]')).toContainText(CONSEQUENCES);
 
-    // Reading, not editing: nothing on the page is a form field
-    await expect(page.locator('app-decision-view').locator('input, textarea, select, mat-select')).toHaveCount(0);
+    // Reading, not editing: nothing on the page is a form field but the comment box
+    await expect(page.locator('app-decision-view').locator('input, textarea:not(#new-comment), select, mat-select'))
+      .toHaveCount(0);
     await expect(page.locator('[data-testid="edit-decision-button"]'))
       .toHaveAttribute('href', `/${TENANT}/decision/${created.id}/edit`);
 

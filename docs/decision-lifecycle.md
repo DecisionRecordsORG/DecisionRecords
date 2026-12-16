@@ -81,6 +81,20 @@ A create whose title (trimmed, case-insensitive) matches a decision created in t
 
 After the change is saved, creating a decision and every status change email the decision's subscribers and post to Slack (Enterprise, when connected), whichever channel made it. Slack does not post to Slack about its own action. A status change is notified once, whatever caused it: a direct change, a supersedes link added or removed in any channel, the web Undo, or deleting the superseding decision. A person who switched off email notifications on their profile gets no decision emails. Text in the HTML part of an email is shown as text: tags and comments are removed, everything else (a `<` in "x < 5", for example) is escaped. Every email, the flow that sends it and who receives it are listed in [Emails](emails.md).
 
+## Comments
+
+People can comment on a decision. On the decision page the comments sit under the three text sections, oldest first, each with its author, its date and, when it was not written in the web app, where it came from ("via an AI client"); the text keeps its line breaks. The MCP server adds and lists comments too (`add_decision_comment`, `list_decision_comments`); Slack, Teams and the AI REST API do not handle comments.
+
+- Anyone who can open the decision may comment, whatever its status: proposed, accepted, archived or superseded, locked or not. A deleted decision takes no comments. A super admin cannot comment.
+- A comment is plain text of at most 10,000 characters, counted on what was written. Longer text is refused, not cut. It is sanitised and stored escaped like a decision's text, and the web app shows it as text, never as HTML.
+- Comments cannot be edited. The author may delete their own comment; the organisation's admins and stewards (a provisional admin while the organisation is new) may delete anyone's: the same people who may delete a decision. Deleting is a soft delete (`deleted_at`, `deleted_by_id`): the comment disappears everywhere and there is no way back in the app. Deleting another person's comment writes an audit log entry (`delete`, target `decision_comment`, with the decision and the author's user id, not the text).
+- A comment is not part of the decision. Adding or deleting one writes no history entry and does not change the decision's "Last changed".
+- Each comment records the channel it was written through (`channel`: `web`, `mcp`, ...; migration `2.12.0`). Comments written before that have none and show no channel.
+- Nobody is notified about comments, in any channel.
+- Comments are in the organisation export (not deleted ones) and, for their author, in the personal data export (deleted ones too, with `deleted_at`). Account deletion keeps a person's comments and shows them as "Former Member"; the daily retention run removes them with their decision, and erasing an organisation removes them all.
+
+`decision_comments.py` is the one module that lists, adds and deletes comments; the web routes and the MCP server call it. `tests/test_decision_comments_static.py` fails when another application file constructs `DecisionComment(`.
+
 ## The history trail
 
 Every event writes one entry on the decision it happened to. Entries are never changed or deleted by the application; they are removed only with the decision itself (permanent removal after 30 days) or with the organisation.
@@ -119,6 +133,9 @@ All need a signed-in session; a super admin gets 403; a decision of another orga
 | `GET /api/decisions/<id>/status-rules` | what the signed-in user may do (also in the decision payload as `status_rules`) |
 | `DELETE /api/decisions/<id>` | delete (admins and stewards); restores what it superseded |
 | `GET/PUT /api/tenant/governance` | the three settings (admins) |
+| `GET /api/decisions/<id>/comments` | the comments, oldest first, each with `author` (a name, never an address), `channel`, `created_at` and `can_delete` for the signed-in user; also in the decision payload as `comments` |
+| `POST /api/decisions/<id>/comments` | add a comment: `{"body"}`; refusals `comment_empty`, `comment_invalid`, `comment_too_long` (400) |
+| `DELETE /api/decisions/<id>/comments/<comment_id>` | delete a comment: its author, or an admin or steward (`not_permitted`, 403); a comment of another decision or already deleted gives 404 |
 
 Every refusal has the shape `{"error": "<sentence>", "code": "<code>", ...}`. Codes: `invalid_status`, `superseded_not_settable`, `transition_not_allowed`, `is_superseded`, `note_required`, `note_too_long`, `invalid_note`, `not_permitted` (403; with `action: "change_owner"` for an owner change), `text_locked`, `duplicate`, `not_superseded`, `use_status_route`.
 

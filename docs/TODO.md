@@ -93,7 +93,10 @@ Update rules:
 
 ## Product / UX
 
-- [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
+- [x] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists. Done on 2026-12-16: a Comments section on the decision page (`DecisionCommentsComponent`, `decision_comments.py`; see `docs/decision-lifecycle.md`, Comments).
+- [ ] Decide whether comments should notify anyone (the decision's owner, its subscribers, people who commented before) by email or in Slack and Teams. Today no channel notifies about comments; the comments change deliberately added none.
+- [ ] A deleted comment keeps its text in the database (soft delete) until its decision is removed or the organisation is erased. Decide whether the retention run should erase the text of comments deleted more than 30 days ago.
+- [ ] Comments written before migration `2.12.0` have no channel, so one written through MCP before then shows on the decision page as if it was written in the web app.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
 - [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).
 

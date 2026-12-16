@@ -162,7 +162,7 @@ test.describe('Decision integrity', () => {
 
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Proposed');
     // The decision page has no form fields: the status changes in its own dialog
-    await expect(page.locator('app-decision-view').locator('input, textarea, mat-select')).toHaveCount(0);
+    await expect(page.locator('app-decision-view').locator('input, textarea:not(#new-comment), mat-select')).toHaveCount(0);
 
     const dialog = await openStatusDialog(page);
     await expect(dialog.locator('mat-radio-button')).toHaveCount(2);

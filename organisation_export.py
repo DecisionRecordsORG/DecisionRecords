@@ -272,6 +272,8 @@ def _collect(tenant):
             # The name shown for a comment written without an account here (for example from Slack)
             'author_display': comment.author_display if comment.user_id is None else None,
             'body': comment.body,
+            # Where it was written ('web', 'mcp', ...); null for comments older than 2.12.0
+            'channel': comment.channel,
             'created_at': _iso(comment.created_at),
             'updated_at': _iso(comment.updated_at),
         })

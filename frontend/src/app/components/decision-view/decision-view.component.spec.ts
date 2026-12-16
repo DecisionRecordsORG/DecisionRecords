@@ -166,13 +166,13 @@ describe('DecisionViewComponent', () => {
   });
 
   describe('reading', () => {
-    it('opens as a read view with no form fields', () => {
+    it('opens as a read view: the only form field is the comment box', () => {
       const root = render();
 
       expect(decisionService.getDecision).toHaveBeenCalledWith(56);
       expect(byTestId(root, 'decision-read-view')).not.toBeNull();
       expect(root.querySelector('input')).toBeNull();
-      expect(root.querySelector('textarea')).toBeNull();
+      expect(Array.from(root.querySelectorAll('textarea')).map((t) => t.id)).toEqual(['new-comment']);
       expect(root.querySelector('mat-form-field')).toBeNull();
     });
 
@@ -736,6 +736,46 @@ describe('DecisionViewComponent', () => {
     it('lists spaces when there are any', () => {
       const root = render(decision({ spaces: [{ id: 10, name: 'Platform' } as any] }));
       expect(text(byTestId(root, 'decision-spaces'))).toContain('Platform');
+    });
+  });
+
+  describe('comments', () => {
+    it('come after the three sections in the main column, not in the side column', () => {
+      const root = render(decision({
+        comment_count: 1,
+        comments: [{ id: 3, decision_id: 56, body: 'Agreed', author: 'Rosa Lindqvist', user_id: 7, channel: 'web',
+                     created_at: '2026-12-03T09:30:00Z', can_delete: false }]
+      }));
+      const documentColumn = byTestId(root, 'decision-document')!;
+      const comments = byTestId(documentColumn, 'decision-comments')!;
+      expect(comments).not.toBeNull();
+      expect(root.querySelector('aside [data-testid="decision-comments"]')).toBeNull();
+      const sections = documentColumn.querySelectorAll('.document-section');
+      expect(sections[sections.length - 1].compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(text(byTestId(root, 'comments-count'))).toBe('1 comment');
+      expect(text(byTestId(root, 'comment-author'))).toBe('Rosa Lindqvist');
+    });
+
+    it('the headings run in order: the title, the sections, then Comments', () => {
+      const root = render(decision({ comments: [] }));
+      const comments = byTestId(root, 'decision-comments')!;
+      expect(comments.querySelector('h2')!.textContent!.trim()).toBe('Comments');
+      expect(text(byTestId(root, 'comments-empty'))).toBe('No comments yet.');
+    });
+
+    it('a super admin gets no comment box', () => {
+      authState.isMasterAccount = true;
+      const root = render(decision({ comments: [] }));
+      expect(byTestId(root, 'comment-form')).toBeNull();
+    });
+
+    it('keeps the list and the count when a comment is added', () => {
+      render(decision({ comments: [], comment_count: 0 }));
+      const added = { id: 9, decision_id: 56, body: 'x', author: 'Me', user_id: 3, channel: 'web' as const,
+                      created_at: '2026-12-03T09:30:00Z', can_delete: true };
+      component.onCommentsChange([added]);
+      expect(component.decision!.comments!.length).toBe(1);
+      expect(component.decision!.comment_count).toBe(1);
     });
   });
 });
