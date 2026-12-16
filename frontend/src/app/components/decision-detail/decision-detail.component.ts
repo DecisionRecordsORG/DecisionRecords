@@ -21,6 +21,7 @@ import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.comp
 import { duplicateRefusal, openDuplicateDialog } from '../shared/duplicate-decision-dialog.component';
 import { HasUnsavedChanges } from '../../guards/unsaved-changes.guard';
 import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-copy';
+import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 import { statusIcon, statusLabel } from '../shared/decision-status';
 import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCopyFor } from '../../services/decision-template.service';
 import { Observable, of } from 'rxjs';
@@ -54,7 +55,8 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     MatSnackBarModule,
     MatDialogModule,
     MatTooltipModule,
-    DecisionLockNoticeComponent
+    DecisionLockNoticeComponent,
+    DecodeEntitiesPipe
   ],
   // Hints wrap onto as many lines as they need instead of running into the next field
   providers: [{ provide: MAT_FORM_FIELD_DEFAULT_OPTIONS, useValue: { subscriptSizing: 'dynamic' } }],
@@ -91,7 +93,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
             <mat-icon aria-hidden="true">swap_horiz</mat-icon>
             <span>
               This new decision supersedes {{ supersedesTarget.display_id || ('ADR-' + supersedesTarget.id) }}
-              ({{ supersedesTarget.title }}). When you create it, {{ supersedesTarget.display_id || ('ADR-' + supersedesTarget.id) }}
+              ({{ supersedesTarget.title | decodeEntities }}). When you create it, {{ supersedesTarget.display_id || ('ADR-' + supersedesTarget.id) }}
               becomes superseded.
             </span>
           </p>
@@ -121,10 +123,10 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
           @if (showLockedText) {
             <!-- The text cannot be changed: shown as text, not in boxes -->
             <section class="locked-text" data-testid="locked-text" aria-label="The decision's text">
-              <h2 class="locked-title">{{ decision!.title }}</h2>
+              <h2 class="locked-title">{{ decision!.title | decodeEntities }}</h2>
               @for (key of textKeys; track key) {
                 <h3 class="locked-heading">{{ copy[key].label }}</h3>
-                <p class="locked-body">{{ (decision![key] || '') || 'Nothing written yet.' }}</p>
+                <p class="locked-body">{{ (decision![key] | decodeEntities) || 'Nothing written yet.' }}</p>
               }
             </section>
           } @else {
@@ -277,7 +279,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
                       <mat-select [(ngModel)]="relationship.target_decision_id" [ngModelOptions]="{standalone: true}">
                         @for (reference of getRelationshipDecisionOptions(); track reference.id) {
                           <mat-option [value]="reference.id">
-                            {{ reference.display_id || ('ADR-' + reference.id) }} {{ reference.title }}
+                            {{ reference.display_id || ('ADR-' + reference.id) }} {{ reference.title | decodeEntities }}
                           </mat-option>
                         }
                       </mat-select>
@@ -612,6 +614,13 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     }
 
     .form-action { height: var(--page-action-height); min-width: 120px; }
+
+    /* A field scrolled to on focus (or with the on-screen keyboard open) stops above the
+       sticky Save and Cancel bar instead of behind it */
+    .decision-form input, .decision-form textarea, .decision-form mat-select, .decision-form button {
+      scroll-margin-bottom: 112px;
+      scroll-margin-top: 16px;
+    }
     .button-spinner { display: inline-block; margin-right: 8px; vertical-align: middle; }
 
     .read-only-notice {
@@ -627,6 +636,10 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
       .title-field, .status-field { width: 100%; }
       .form-actions { margin: 8px -16px 0; padding: 12px 16px; }
       .form-action { flex: 1 1 0; min-width: 0; }
+      /* The owner: the member list, "or", then the email field, one under the other */
+      .owner-fields { flex-direction: column; align-items: stretch; gap: 0; }
+      .owner-select-field, .owner-email-field { flex: none; width: 100%; }
+      .or-divider { align-self: flex-start; margin: 0 0 12px; }
     }
   `]
 })
@@ -680,7 +693,8 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     private spaceService: SpaceService,
     private snackBar: MatSnackBar,
     private dialog: MatDialog,
-    private templateService: DecisionTemplateService
+    private templateService: DecisionTemplateService,
+    private host: ElementRef<HTMLElement>
   ) {
     this.form = this.fb.group({
       title: ['', Validators.required],
@@ -756,7 +770,8 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
 
   /** Cancel: back without saving (the unsaved-changes guard asks first when input would be lost). */
   cancel(): void {
-    this.router.navigate(this.backLink);
+    // The form is replaced in the history, so Back does not reopen it
+    this.router.navigate(this.backLink, { replaceUrl: true });
   }
 
   /** The title, context, decision and consequences cannot be edited (the organisation locks agreed decisions). */
@@ -940,7 +955,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
       return;
     }
     for (const name of TEXT_FIELDS) {
-      this.form.get(name)?.setValue((this.decision as any)[name] ?? '', { emitEvent: false });
+      this.form.get(name)?.setValue(decodeEntities((this.decision as any)[name]), { emitEvent: false });
     }
   }
 
@@ -949,7 +964,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     if (!this.textLocked || !this.decision || this.authService.isMasterAccount) {
       return false;
     }
-    return TEXT_FIELDS.some((name) => (this.form.get(name)?.value ?? '') !== ((this.decision as any)[name] ?? ''));
+    return TEXT_FIELDS.some((name) => (this.form.get(name)?.value ?? '') !== decodeEntities((this.decision as any)[name]));
   }
 
   /** "Put back the saved text": the person chose to drop text that cannot be saved. */
@@ -1007,12 +1022,12 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
         continue;
       }
       if (!relationship.relationship_type || !relationship.target_decision_id) {
-        return 'Each relationship needs both a relationship type and a target decision.';
+        return 'Each link needs both a kind of link and a decision.';
       }
 
       const key = `${relationship.relationship_type}:${relationship.target_decision_id}`;
       if (seen.has(key)) {
-        return 'Duplicate decision relationships are not allowed.';
+        return 'The same link is listed twice. Remove one of them.';
       }
       seen.add(key);
     }
@@ -1038,14 +1053,25 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     });
   }
 
+  /** Focus the first field in the form that fails its validation (after the errors render). */
+  private focusFirstInvalidField(): void {
+    setTimeout(() => {
+      const field = this.host.nativeElement.querySelector(
+        'form.decision-form .ng-invalid[formcontrolname]') as HTMLElement | null;
+      field?.focus();
+    });
+  }
+
   /** Everything the form holds, as the stored decision has it; nothing left unsaved. */
   private resetFormToDecision(decision: Decision): void {
+    // The form holds the text as people read it: the server stores "R&D" as "R&amp;D" and
+    // escapes "R&D" again when it is saved, so unchanged text is stored unchanged
     this.form.patchValue({
-      title: decision.title,
+      title: decodeEntities(decision.title),
       status: decision.status,
-      context: decision.context,
-      decision: decision.decision,
-      consequences: decision.consequences,
+      context: decodeEntities(decision.context),
+      decision: decodeEntities(decision.decision),
+      consequences: decodeEntities(decision.consequences),
       change_reason: ''
     }, { emitEvent: false });
     this.selectedSpaceIds = decision.spaces?.map(s => s.id) || [];
@@ -1055,14 +1081,20 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     this.editableRelationships = (decision.outgoing_relationships || []).map((relationship) => ({
       target_decision_id: relationship.counterpart?.id ?? null,
       relationship_type: relationship.relationship_type,
-      notes: relationship.notes || ''
+      notes: decodeEntities(relationship.notes)
     }));
     this.applyTextLock(true);
     this.markSaved();
   }
 
   onSubmit(): void {
-    if (this.form.invalid || this.authService.isMasterAccount) return;
+    if (this.authService.isMasterAccount) return;
+    if (this.form.invalid) {
+      // Show the messages and take the person to the first field that needs them
+      this.form.markAllAsTouched();
+      this.focusFirstInvalidField();
+      return;
+    }
 
     const relationshipValidationError = this.validateEditableRelationships();
     if (relationshipValidationError) {
@@ -1077,7 +1109,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
       this.saveEdits().subscribe((saved) => {
         if (saved) {
           // Saved: back to the decision page, which shows what was stored
-          this.router.navigate(['/', this.tenant, 'decision', saved.id]);
+          this.router.navigate(['/', this.tenant, 'decision', saved.id], { replaceUrl: true });
         }
       });
     }
@@ -1200,7 +1232,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
         this.snackBar.open('Decision created', 'Close', { duration: 3000 });
         // Saved: leaving this page must not ask about unsaved changes
         this.savedState = null;
-        this.router.navigate(['/', this.tenant, 'decision', decision.id]);
+        this.router.navigate(['/', this.tenant, 'decision', decision.id], { replaceUrl: true });
       },
       error: (err) => {
         this.isSaving = false;
@@ -1212,7 +1244,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
             } else if (choice === 'open') {
               // The existing decision is what the person wanted: nothing here to keep
               this.savedState = null;
-              this.router.navigate(['/', this.tenant, 'decision', duplicate.existingId]);
+              this.router.navigate(['/', this.tenant, 'decision', duplicate.existingId], { replaceUrl: true });
             }
           });
           return;

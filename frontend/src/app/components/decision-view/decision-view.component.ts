@@ -6,7 +6,8 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
-import { Subscription } from 'rxjs';
+import { EMPTY, Observable, Subscription } from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { DecisionService } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { DecisionTemplateService, formCopyFor } from '../../services/decision-template.service';
@@ -17,6 +18,7 @@ import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.comp
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
 import { openStatusDialog } from '../shared/status-change-dialog.component';
+import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 import { statusIcon, statusLabel, undoSupersedeWhoText } from '../shared/decision-status';
 
 /** One of the three text sections, under the organisation's own heading. */
@@ -50,7 +52,8 @@ const INFRA_ICONS: Record<string, string> = {
     MatSnackBarModule,
     MatDialogModule,
     DecisionHistoryListComponent,
-    DecisionLockNoticeComponent
+    DecisionLockNoticeComponent,
+    DecodeEntitiesPipe
   ],
   template: `
     <div class="decision-page">
@@ -82,7 +85,7 @@ const INFRA_ICONS: Record<string, string> = {
                 <span class="decision-type" data-testid="decision-type-value">{{ decision.decision_type }}</span>
               }
             </p>
-            <h1 class="decision-title" tabindex="-1" #heading data-testid="decision-title">{{ decision.title }}</h1>
+            <h1 class="decision-title" tabindex="-1" #heading data-testid="decision-title">{{ decision.title | decodeEntities }}</h1>
 
             <div class="facts" data-testid="decision-facts">
               <span class="status-chip" [ngClass]="'status-' + decision.status" data-testid="decision-status">
@@ -137,7 +140,7 @@ const INFRA_ICONS: Record<string, string> = {
                     @if (canSupersede) {
                       <button mat-menu-item type="button" data-testid="supersede-menu-item" (click)="startSupersede()">
                         <mat-icon aria-hidden="true">note_add</mat-icon>
-                        <span>Supersede with a new decision…</span>
+                        <span>Replace with a new decision</span>
                       </button>
                     }
                     @if (canDelete) {
@@ -167,9 +170,9 @@ const INFRA_ICONS: Record<string, string> = {
                 <ul class="notice-links">
                   @for (ref of rules.superseded_by; track ref.id) {
                     <li>
-                      Superseded by
+                      Replaced by
                       <a [routerLink]="['/', tenant, 'decision', ref.id]" data-testid="superseded-by-link">{{ ref.display_id }}</a>
-                      <span class="linked-title">{{ ref.title }}</span>
+                      <span class="linked-title">{{ ref.title | decodeEntities }}</span>
                     </li>
                   }
                 </ul>
@@ -178,7 +181,7 @@ const INFRA_ICONS: Record<string, string> = {
                     <button mat-stroked-button type="button" class="action undo-button" data-testid="undo-supersede-button"
                             (click)="undoSupersede()">
                       <mat-icon aria-hidden="true">undo</mat-icon>
-                      Undo the supersede
+                      Undo the replacement
                     </button>
                   } @else {
                     <p class="notice-detail" data-testid="undo-supersede-who">{{ undoWhoText }}</p>
@@ -202,7 +205,7 @@ const INFRA_ICONS: Record<string, string> = {
                 @for (relationship of supersedes; track relationship.id; let last = $last) {
                   Replaces
                   <a [routerLink]="['/', tenant, 'decision', relationship.counterpart!.id]" data-testid="supersedes-link">{{ refId(relationship) }}</a>
-                  <span class="linked-title">{{ relationship.counterpart!.title }}</span>@if (!last) {; }
+                  <span class="linked-title">{{ relationship.counterpart!.title | decodeEntities }}</span>@if (!last) {; }
                 }
               </span>
             </p>
@@ -240,11 +243,11 @@ const INFRA_ICONS: Record<string, string> = {
                         @if (relationship.counterpart) {
                           <a class="link-target" [routerLink]="['/', tenant, 'decision', relationship.counterpart.id]">
                             <span class="link-id">{{ refId(relationship) }}</span>
-                            <span>{{ relationship.counterpart.title }}</span>
+                            <span>{{ relationship.counterpart.title | decodeEntities }}</span>
                           </a>
                         }
                         @if (relationship.notes) {
-                          <span class="link-notes">{{ relationship.notes }}</span>
+                          <span class="link-notes">{{ relationship.notes | decodeEntities }}</span>
                         }
                       </li>
                     }
@@ -283,7 +286,7 @@ const INFRA_ICONS: Record<string, string> = {
                 <section class="aside-group" data-testid="decision-history">
                   <h2 class="aside-heading">
                     History
-                    <span class="count" [attr.aria-label]="decision.history.length + ' entries'">{{ decision.history.length }}</span>
+                    <span class="count">{{ decision.history.length }}<span class="visually-hidden"> {{ decision.history.length === 1 ? 'entry' : 'entries' }}</span></span>
                   </h2>
                   <app-decision-history-list [history]="decision.history" [copy]="copy"
                                              [tenant]="tenant"></app-decision-history-list>
@@ -624,6 +627,8 @@ const INFRA_ICONS: Record<string, string> = {
     .tag {
       display: inline-flex;
       align-items: center;
+      max-width: 100%;
+      overflow-wrap: anywhere;
       gap: 4px;
       padding: 3px 10px;
       border-radius: 12px;
@@ -678,11 +683,12 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
         error: () => {}
       });
     }
-    // A link to another decision on this page reuses the component: follow the id
-    this.routeSub = this.route.paramMap.subscribe((params) => {
-      const id = Number(params.get('id'));
-      this.load(id);
-    });
+    // A link to another decision on this page reuses the component: follow the id. A newer
+    // id cancels the request for the one before, so a late answer never shows the wrong decision.
+    this.routeSub = this.route.paramMap.pipe(
+      map((params) => Number(params.get('id'))),
+      switchMap((id) => this.load(id))
+    ).subscribe();
   }
 
   ngOnDestroy(): void {
@@ -697,31 +703,34 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     }
   }
 
-  load(id: number): void {
+  /** The decision with this id; subscribed to through switchMap on the route's id. */
+  load(id: number): Observable<unknown> {
     if (!Number.isInteger(id) || id <= 0) {
+      this.decision = null;
       this.isLoading = false;
       this.loadFailed = true;
       this.focusPending = true;
-      return;
+      return EMPTY;
     }
     this.isLoading = true;
     this.loadFailed = false;
-    this.decisionService.getDecision(id).subscribe({
-      next: (decision) => {
+    return this.decisionService.getDecision(id).pipe(
+      tap((decision) => {
         this.decision = decision;
         this.isLoading = false;
         this.focusPending = true;
         if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
           window.scrollTo({ top: 0 });
         }
-      },
-      error: () => {
+      }),
+      catchError(() => {
         this.decision = null;
         this.isLoading = false;
         this.loadFailed = true;
         this.focusPending = true;
-      }
-    });
+        return EMPTY;
+      })
+    );
   }
 
   get rules(): StatusRules | undefined {
@@ -763,7 +772,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     return (['context', 'decision', 'consequences'] as const).map((key) => ({
       key,
       heading: this.copy[key].label,
-      paragraphs: (decision[key] || '')
+      paragraphs: decodeEntities(decision[key])
         .replace(/\r\n?/g, '\n')
         .split(/\n[ \t]*\n+/)
         .map((paragraph) => paragraph.replace(/^\n+|\s+$/g, ''))
@@ -798,13 +807,16 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
     return this.rules ? undoSupersedeWhoText(this.rules) : '';
   }
 
-  /** Supersede from the menu: only where the server allows it, and not twice when the lock notice offers it. */
+  /**
+   * Supersede from the menu: only where the server says a replacing decision may be recorded
+   * (`can_supersede`), and not twice when the lock notice already offers it.
+   */
   get canSupersede(): boolean {
     const rules = this.rules;
-    if (!rules || this.authService.isMasterAccount || this.decision?.status === 'superseded') {
+    if (!rules || this.authService.isMasterAccount) {
       return false;
     }
-    return rules.can_supersede !== false && !rules.text_locked;
+    return rules.can_supersede === true && !rules.text_locked;
   }
 
   get canDelete(): boolean {
@@ -821,10 +833,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
       return;
     }
     openStatusDialog(this.dialog, { mode: 'change', decision, preset }).subscribe((result) => {
-      if (result) {
-        this.snackBar.open(result.message, 'Close', { duration: 4000 });
-        this.applyChange(result.decision);
-      }
+      this.afterStatusDialog(result);
     });
   }
 
@@ -835,10 +844,7 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
       return;
     }
     openStatusDialog(this.dialog, { mode: 'change', decision, preset: 'proposed' }).subscribe((result) => {
-      if (result) {
-        this.snackBar.open(result.message, 'Close', { duration: 4000 });
-        this.applyChange(result.decision);
-      }
+      this.afterStatusDialog(result);
     });
   }
 
@@ -848,10 +854,43 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
       return;
     }
     openStatusDialog(this.dialog, { mode: 'undo', decision }).subscribe((result) => {
-      if (result) {
-        this.snackBar.open(result.message, 'Close', { duration: 4000 });
-        this.applyChange(result.decision);
-      }
+      this.afterStatusDialog(result);
+    });
+  }
+
+  /**
+   * After the status or undo dialog. With a result: the change, then focus on the heading.
+   * Closed without one (cancelled, or the server refused): the decision is read again, so
+   * an action the rules no longer allow is not offered again.
+   */
+  private afterStatusDialog(result: { decision: Decision; message: string } | undefined | null): void {
+    if (result) {
+      this.snackBar.open(result.message, 'Close', { duration: 4000 });
+      this.applyChange(result.decision);
+      this.focusHeading();
+    } else {
+      this.refresh();
+    }
+  }
+
+  /** Focus the heading once the dialog has handed focus back (it restores it to its button first). */
+  private focusHeading(): void {
+    setTimeout(() => this.heading?.nativeElement.focus({ preventScroll: true }));
+  }
+
+  /** Read the decision again, quietly: the page stays as it is until the answer comes. */
+  private refresh(): void {
+    const id = this.decision?.id;
+    if (!id) {
+      return;
+    }
+    this.decisionService.getDecision(id).subscribe({
+      next: (fresh) => {
+        if (this.decision?.id === id) {
+          this.decision = fresh;
+        }
+      },
+      error: () => {}
     });
   }
 
@@ -894,7 +933,8 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
         this.router.navigate(['/', this.tenant]);
       },
       error: (err) => {
-        this.snackBar.open(err?.error?.error || 'The decision could not be deleted.', 'Close', { duration: 6000 });
+        const reason = err?.error?.message || err?.error?.error;
+        this.snackBar.open(reason || 'The decision could not be deleted.', 'Close', { duration: 6000 });
       }
     });
   }

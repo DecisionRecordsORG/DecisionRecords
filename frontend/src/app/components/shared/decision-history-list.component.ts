@@ -4,6 +4,7 @@ import { RouterModule } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 import { DecisionHistory } from '../../models/decision.model';
 import { DECISION_FORM_COPY, DecisionFormCopy } from './decision-form-copy';
+import { DecodeEntitiesPipe } from './decode-entities';
 import { HistorySummary, historyChannelText, historyNote, historySummary, statusIcon, statusLabel } from './decision-status';
 
 interface HistoryRow {
@@ -23,7 +24,7 @@ interface HistoryRow {
 @Component({
   selector: 'app-decision-history-list',
   standalone: true,
-  imports: [CommonModule, RouterModule, MatIconModule],
+  imports: [CommonModule, RouterModule, MatIconModule, DecodeEntitiesPipe],
   template: `
     <div class="history-list">
       @for (row of rows; track row.item.id; let i = $index) {
@@ -75,7 +76,7 @@ interface HistoryRow {
               <div class="summary-note-label">{{ row.note.label }}</div>
             }
             @if (row.note.note) {
-              <div class="summary-note" data-testid="history-note">“{{ row.note.note }}”</div>
+              <div class="summary-note" data-testid="history-note">“{{ row.note.note | decodeEntities }}”</div>
             }
           </div>
 
@@ -84,7 +85,7 @@ interface HistoryRow {
               <div class="history-snapshot">
                 <div class="snapshot-caption">{{ row.item.event_type === 'created' ? 'As created' : 'Before this change' }}</div>
                 <div class="snapshot-header">
-                  <h4 class="snapshot-title">{{ row.item.title }}</h4>
+                  <h4 class="snapshot-title">{{ row.item.title | decodeEntities }}</h4>
                   @if (row.item.decision_type) {
                     <span class="decision-type-chip">{{ row.item.decision_type }}</span>
                   }
@@ -99,7 +100,7 @@ interface HistoryRow {
                     <mat-icon>description</mat-icon>
                     {{ copy.context.label }}
                   </div>
-                  <div class="snapshot-value">{{ row.item.context || '(empty)' }}</div>
+                  <div class="snapshot-value">{{ (row.item.context | decodeEntities) || '(empty)' }}</div>
                 </div>
 
                 <div class="snapshot-field">
@@ -107,7 +108,7 @@ interface HistoryRow {
                     <mat-icon>gavel</mat-icon>
                     {{ copy.decision.label }}
                   </div>
-                  <div class="snapshot-value">{{ row.item.decision || '(empty)' }}</div>
+                  <div class="snapshot-value">{{ (row.item.decision | decodeEntities) || '(empty)' }}</div>
                 </div>
 
                 <div class="snapshot-field">
@@ -115,7 +116,7 @@ interface HistoryRow {
                     <mat-icon>trending_up</mat-icon>
                     {{ copy.consequences.label }}
                   </div>
-                  <div class="snapshot-value">{{ row.item.consequences || '(empty)' }}</div>
+                  <div class="snapshot-value">{{ (row.item.consequences | decodeEntities) || '(empty)' }}</div>
                 </div>
               </div>
             </div>

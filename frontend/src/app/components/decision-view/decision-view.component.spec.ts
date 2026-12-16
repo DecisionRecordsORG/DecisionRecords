@@ -1,9 +1,9 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { OverlayContainer } from '@angular/cdk/overlay';
-import { BehaviorSubject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 
 import { DecisionViewComponent } from './decision-view.component';
 import { DecisionService } from '../../services/decision.service';
@@ -58,6 +58,9 @@ describe('DecisionViewComponent', () => {
       cannot_change_status_reason: LINK_REASON,
       superseded_by: [{ id: 57, display_id: 'FZV-057', title: 'Newer', relationship_id: 9 }],
       can_undo_supersede: true,
+      // As the server says it: a decision already replaced cannot be replaced again
+      can_supersede: false,
+      cannot_supersede_reason: 'FZV-056 is already replaced by FZV-057. Undo that replacement before another decision can replace it.',
       ...overrides
     });
   }
@@ -238,6 +241,39 @@ describe('DecisionViewComponent', () => {
       expect(decisionService.getDecision).toHaveBeenCalledWith(57);
       expect(text(byTestId(fixture.nativeElement, 'decision-title'))).toBe('Newer');
     });
+
+    it('ignores the answer for a decision the page has already moved away from', () => {
+      const first = new Subject<Decision>();
+      const second = new Subject<Decision>();
+      decisionService.getDecision.and.returnValues(first.asObservable(), second.asObservable());
+      fixture = TestBed.createComponent(DecisionViewComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+
+      params$.next(convertToParamMap({ tenant: 'example.org', id: '57' }));
+      second.next(decision({ id: 57, display_id: 'FZV-057', title: 'Newer' }));
+      first.next(decision());
+      fixture.detectChanges();
+
+      expect(component.decision?.id).toBe(57);
+      expect(text(byTestId(fixture.nativeElement, 'decision-title'))).toBe('Newer');
+    });
+
+    it('shows stored text as people wrote it: entities decoded, nothing parsed as markup', () => {
+      const root = render(decision({
+        title: 'R&amp;D 5 &lt; 6',
+        context: 'Fish &amp; chips &lt;b&gt;not bold&lt;/b&gt;',
+        outgoing_relationships: [relationship({ counterpart: { id: 40, display_id: 'FZV-040', title: 'Q&amp;A', status: 'accepted' } as any,
+                                                notes: 'A &amp; B' })]
+      }));
+
+      expect(text(byTestId(root, 'decision-title'))).toBe('R&D 5 < 6');
+      const context = byTestId(root, 'section-context')!;
+      expect(text(context)).toContain('Fish & chips <b>not bold</b>');
+      expect(context.querySelector('b')).toBeNull();
+      expect(text(byTestId(root, 'linked-decisions'))).toContain('Q&A');
+      expect(text(byTestId(root, 'linked-decisions'))).toContain('A & B');
+    });
   });
 
   describe('the three sections', () => {
@@ -338,16 +374,46 @@ describe('DecisionViewComponent', () => {
       expect(text(byTestId(root, 'decision-status'))).toContain('Archived');
     });
 
-    it('changes nothing when the status dialog is cancelled', () => {
+    it('changes nothing when the status dialog is cancelled, and reads the rules again', () => {
       const root = render();
       spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(undefined) } as any);
 
       (byTestId(root, 'change-status-button') as HTMLButtonElement).click();
       fixture.detectChanges();
 
-      expect(decisionService.getDecision).toHaveBeenCalledTimes(1);
+      expect(decisionService.getDecision).toHaveBeenCalledTimes(2);
+      expect((component as any).snackBar.open).not.toHaveBeenCalled();
       expect(text(byTestId(root, 'decision-status'))).toContain('Accepted');
     });
+
+    it('stops offering Change status when the dialog closed after a refusal and the rules changed', () => {
+      const root = render();
+      const refusal = 'You cannot change the status of FZV-056: in this organisation only admins and stewards may. Ask one of them.';
+      spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(undefined) } as any);
+      decisionService.getDecision.and.returnValue(of(decision({ status_rules: rules({
+        can_change_status: false, allowed_statuses: [], cannot_change_status_reason: refusal }) })));
+
+      (byTestId(root, 'change-status-button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(byTestId(root, 'change-status-button')).toBeNull();
+      expect(text(byTestId(root, 'change-status-reason'))).toBe(refusal);
+    });
+
+    it('moves focus to the heading after the status changed', fakeAsync(() => {
+      const root = render();
+      const changed = decision({ status: 'archived', status_rules: rules({ status: 'archived' }) });
+      spyOn((component as any).dialog, 'open').and.returnValue(
+        { afterClosed: () => of({ decision: changed, message: 'FZV-056 is now archived' }) } as any);
+      decisionService.getDecision.and.returnValue(of(changed));
+      (byTestId(root, 'change-status-button') as HTMLButtonElement).focus();
+
+      (byTestId(root, 'change-status-button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      tick();
+
+      expect(document.activeElement).toBe(byTestId(root, 'decision-title'));
+    }));
 
     it('offers Supersede and Delete under More actions', () => {
       const root = render();
@@ -407,6 +473,18 @@ describe('DecisionViewComponent', () => {
 
       expect(decisionService.deleteDecision).not.toHaveBeenCalled();
       expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('shows the server\'s message when a delete is refused with one', () => {
+      render();
+      decisionService.deleteDecision.and.returnValue(throwError(() => new HttpErrorResponse({
+        status: 429, error: { error: 'Deletion rate limited', message: 'Your deletion privileges have been temporarily suspended.' } })));
+      spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(true) } as any);
+
+      component.confirmDelete();
+
+      expect((component as any).snackBar.open).toHaveBeenCalledWith(
+        'Your deletion privileges have been temporarily suspended.', 'Close', jasmine.anything());
     });
 
     it('stays on the page and says why when the delete fails', () => {
@@ -482,6 +560,27 @@ describe('DecisionViewComponent', () => {
         .toContain("Only this decision's owner, an admin or a steward can undo this");
     });
 
+    it('names the action "Undo the replacement" and says what replaced it', () => {
+      const root = render(decision({ status: 'superseded', status_rules: supersededRules() }));
+
+      expect(text(byTestId(root, 'undo-supersede-button'))).toContain('Undo the replacement');
+      expect(text(byTestId(root, 'superseded-line'))).toContain('Replaced by FZV-057');
+    });
+
+    it('moves focus to the heading after Undo', fakeAsync(() => {
+      const root = render(decision({ status: 'superseded', status_rules: supersededRules() }));
+      const restored = decision();
+      spyOn((component as any).dialog, 'open').and.returnValue(
+        { afterClosed: () => of({ decision: restored, message: 'Undone' }) } as any);
+      decisionService.getDecision.and.returnValue(of(restored));
+
+      (byTestId(root, 'undo-supersede-button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      tick();
+
+      expect(document.activeElement).toBe(byTestId(root, 'decision-title'));
+    }));
+
     it('opens the undo dialog from Undo and shows the restored decision', () => {
       const root = render(decision({ status: 'superseded', status_rules: supersededRules() }));
       const restored = decision();
@@ -498,12 +597,21 @@ describe('DecisionViewComponent', () => {
       expect(text(byTestId(root, 'decision-status'))).toContain('Accepted');
     });
 
-    it('does not offer Supersede for a decision that is already superseded', () => {
+    it('does not offer Replace when the server refuses it (already replaced)', () => {
       const root = render(decision({ status: 'superseded', status_rules: supersededRules() }));
       const overlay = openMenu(root);
 
       expect(byTestId(overlay, 'supersede-menu-item')).toBeNull();
       expect(byTestId(overlay, 'delete-decision-button')).not.toBeNull();
+    });
+
+    it('follows the server, not the status: Replace on a superseded record the server allows it for', () => {
+      const root = render(decision({ status: 'superseded', status_rules: rules({
+        status: 'superseded', can_change_status: true, allowed_statuses: ['proposed', 'accepted', 'archived'],
+        superseded_without_link: true, can_supersede: true }) }));
+      const overlay = openMenu(root);
+
+      expect(text(byTestId(overlay, 'supersede-menu-item'))).toContain('Replace with a new decision');
     });
 
     it('shows a superseded record without a link, with Change status available', () => {
@@ -596,6 +704,14 @@ describe('DecisionViewComponent', () => {
       const root = render();
       expect(allByTestId(root, 'relationship-item').length).toBe(0);
       expect(text(byTestId(root, 'linked-decisions'))).toContain('None');
+    });
+
+    it('gives the history count to screen readers as words, not as an aria-label on a plain span', () => {
+      const root = render(decision({ history: [1, 2].map((id) => ({ id, event_type: 'created', status: 'proposed', new_status: 'proposed', title: 'T', changed_at: '2026-01-01T10:00:00Z' }) as any) }));
+      const count = root.querySelector('.count') as HTMLElement;
+      expect(count.getAttribute('aria-label')).toBeNull();
+      expect(text(count)).toBe('2 entries');
+      expect(text(count.querySelector('.visually-hidden')!)).toBe('entries');
     });
 
     it('lists spaces when there are any', () => {

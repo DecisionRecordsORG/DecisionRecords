@@ -230,7 +230,7 @@ test.describe('Decision integrity', () => {
 
     await expect(page.locator('[data-testid="decision-status"]')).toContainText('Superseded');
     const line = page.locator('[data-testid="superseded-line"]');
-    await expect(line).toContainText(`Superseded by ${newer.display_id}`);
+    await expect(line).toContainText(`Replaced by ${newer.display_id}`);
     await expect(line.locator('[data-testid="superseded-by-link"]')).toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
     // Behind a link, the status is changed by removing the link (Undo), not with Change status;
     // the Undo button says so, so the sentence is not repeated
@@ -240,7 +240,7 @@ test.describe('Decision integrity', () => {
     await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('Remove that link');
     const supersededEntry = historyEntries(page).first();
     expect(await words(supersededEntry.locator('[data-testid="history-summary"]')))
-      .toBe(`Superseded by ${newer.display_id} Accepted → Superseded`);
+      .toBe(`Replaced by ${newer.display_id} Accepted → Superseded`);
     await expect(supersededEntry.locator('[data-testid="history-related-link"]'))
       .toHaveAttribute('href', `/${TENANT}/decision/${newer.id}`);
 
@@ -255,7 +255,7 @@ test.describe('Decision integrity', () => {
     await expect(line).toHaveCount(0);
     const undone = historyEntries(page).first();
     expect(await words(undone.locator('[data-testid="history-summary"]')))
-      .toBe(`Supersede undone ${newer.display_id} Superseded → Accepted`);
+      .toBe(`Replacement undone ${newer.display_id} Superseded → Accepted`);
     await expect(undone.locator('[data-testid="history-note"]')).toHaveText('“Linked by mistake”');
   });
 
@@ -300,7 +300,7 @@ test.describe('Decision integrity', () => {
     await page.waitForURL(/\/decision\/\d+$/, { timeout: 15000 });
 
     await openDecisionPage(page, created.id);
-    await expect(page.locator('[data-testid="superseded-line"]')).toContainText('Superseded by');
+    await expect(page.locator('[data-testid="superseded-line"]')).toContainText('Replaced by');
   });
 
   test('history-card-summaries: creation, edit and status change read without expanding', async ({ page }) => {
@@ -518,7 +518,7 @@ test.describe('Governance settings', () => {
     await loginAsUser(page, MEMBER, PASSWORD);
     await openDecisionPage(page, older.id);
 
-    await expect(page.locator('[data-testid="superseded-line"]')).toContainText(`Superseded by ${newer.display_id}`);
+    await expect(page.locator('[data-testid="superseded-line"]')).toContainText(`Replaced by ${newer.display_id}`);
     await expect(page.locator('[data-testid="undo-supersede-button"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="undo-supersede-who"]'))
       .toHaveText(`Only an admin or a steward can undo this by removing the link from ${newer.display_id}.`);

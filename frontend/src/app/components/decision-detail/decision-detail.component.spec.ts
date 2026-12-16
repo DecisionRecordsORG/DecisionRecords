@@ -1,4 +1,4 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -351,7 +351,7 @@ describe('DecisionDetailComponent', () => {
 
       component.onSubmit();
 
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99]);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99], { replaceUrl: true });
       expect(resolveLeave()).toBeTrue();
       expect(beforeUnloadPrevented()).toBeFalse();
       expect(confirm).not.toHaveBeenCalled();
@@ -496,7 +496,7 @@ describe('DecisionDetailComponent', () => {
       expect(open.calls.mostRecent().args[0]).toBe(DuplicateDecisionDialogComponent);
       expect(decisionService.createDecision).toHaveBeenCalledTimes(2);
       expect(decisionService.createDecision.calls.mostRecent().args[0].allow_duplicate).toBeTrue();
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99]);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99], { replaceUrl: true });
     });
 
     it('goes back to Proposed and says why when creating as accepted is refused', () => {
@@ -717,7 +717,7 @@ describe('DecisionDetailComponent', () => {
 
       (fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]') as HTMLButtonElement).click();
 
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', '42']);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', '42'], { replaceUrl: true });
       expect(decisionService.updateDecision).not.toHaveBeenCalled();
     });
 
@@ -727,7 +727,7 @@ describe('DecisionDetailComponent', () => {
 
       (fixture.nativeElement.querySelector('[data-testid="cancel-edit-button"]') as HTMLButtonElement).click();
 
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com']);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com'], { replaceUrl: true });
       expect(decisionService.createDecision).not.toHaveBeenCalled();
     });
 
@@ -738,7 +738,7 @@ describe('DecisionDetailComponent', () => {
       component.form.patchValue({ title: 'Renamed' });
       component.onSubmit();
 
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 42]);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 42], { replaceUrl: true });
       expect((component as any).snackBar.open).toHaveBeenCalledWith('Changes saved', 'Close', jasmine.anything());
       expect(component.hasUnsavedChanges()).toBeFalse();
     });
@@ -755,6 +755,64 @@ describe('DecisionDetailComponent', () => {
       expect(component.form.get('title')?.value).toBe('Renamed');
     });
 
+    it('fills the form with the text as people read it, and saves unchanged text unchanged', () => {
+      const stored = { ...mockDecision, title: 'R&amp;D 5 &lt; 6', context: 'Fish &amp; chips',
+                       decision: 'Use &quot;A&quot; &amp; B', consequences: 'It&#x27;s fine' };
+      decisionService.getDecision.and.returnValue(of(stored));
+      decisionService.updateDecision.and.returnValue(of(stored));
+      createPage('42');
+
+      expect(component.form.get('title')?.value).toBe('R&D 5 < 6');
+      expect(component.form.get('context')?.value).toBe('Fish & chips');
+      expect(component.form.get('decision')?.value).toBe('Use "A" & B');
+      expect(component.form.get('consequences')?.value).toBe("It's fine");
+      expect(component.hasUnsavedChanges()).toBeFalse();
+
+      component.onSubmit();
+
+      // Sent as typed: the server escapes it again, to the same stored value
+      const sent = decisionService.updateDecision.calls.mostRecent().args[1] as any;
+      expect(sent.title).toBe('R&D 5 < 6');
+      expect(sent.context).toBe('Fish & chips');
+    });
+
+    it('sends a typed ampersand as an ampersand', () => {
+      decisionService.updateDecision.and.returnValue(of({ ...mockDecision, title: 'Q&amp;A' }));
+      createPage('42');
+
+      component.form.patchValue({ title: 'Q&A' });
+      component.onSubmit();
+
+      expect((decisionService.updateDecision.calls.mostRecent().args[1] as any).title).toBe('Q&A');
+      // The form shows what was stored, decoded again
+      expect(component.form.get('title')?.value).toBe('Q&A');
+    });
+
+    it('moves focus to the first field that needs attention when Save is pressed with errors', fakeAsync(() => {
+      createPage('42');
+      fixture.detectChanges();
+      component.form.patchValue({ title: '' });
+
+      component.onSubmit();
+      fixture.detectChanges();
+      tick();
+
+      expect(decisionService.updateDecision).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(fixture.nativeElement.querySelector('[data-testid="title-input"]'));
+      expect(fixture.nativeElement.textContent).toContain('Give the decision a title.');
+    }));
+
+    it('says "link" in the messages about linked decisions', () => {
+      createPage('42');
+      component.editableRelationships = [{ target_decision_id: null, relationship_type: 'supersedes', notes: '' }];
+      expect(component.validateEditableRelationships()).toBe('Each link needs both a kind of link and a decision.');
+      component.editableRelationships = [
+        { target_decision_id: 7, relationship_type: 'relates_to', notes: '' },
+        { target_decision_id: 7, relationship_type: 'relates_to', notes: '' }
+      ];
+      expect(component.validateEditableRelationships()).toBe('The same link is listed twice. Remove one of them.');
+    });
+
     it('a successful create says so and opens the new decision', () => {
       decisionService.createDecision.and.returnValue(of({ ...mockDecision, id: 99 }));
       createPage();
@@ -763,7 +821,7 @@ describe('DecisionDetailComponent', () => {
       component.onSubmit();
 
       expect((component as any).snackBar.open).toHaveBeenCalledWith('Decision created', 'Close', jasmine.anything());
-      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99]);
+      expect(router.navigate).toHaveBeenCalledWith(['/', 'example.com', 'decision', 99], { replaceUrl: true });
     });
 
     it('grows the text boxes with their text instead of a fixed number of rows', () => {

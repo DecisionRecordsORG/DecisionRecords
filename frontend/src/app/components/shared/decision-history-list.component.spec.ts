@@ -66,7 +66,7 @@ describe('DecisionHistoryListComponent', () => {
     expect(textOf(status.querySelector('[data-testid="history-who"]'))).toBe('person Dana Okafor · via an AI client (Claude)');
     expect(textOf(status.querySelector('[data-testid="history-note"]'))).toBe('“Ratified at the architecture review on 28 Nov”');
 
-    expect(textOf(superseded.querySelector('[data-testid="history-summary"]'))).toContain('Superseded by FZV-057');
+    expect(textOf(superseded.querySelector('[data-testid="history-summary"]'))).toContain('Replaced by FZV-057');
     expect(superseded.querySelector('[data-testid="history-related-link"]')?.getAttribute('href')).toBe('/example.com/decision/57');
     // The reason the app wrote says the same as the summary: not repeated
     expect(superseded.querySelector('[data-testid="history-note"]')).toBeNull();

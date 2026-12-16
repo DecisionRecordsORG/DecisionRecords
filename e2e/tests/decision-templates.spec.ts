@@ -51,7 +51,7 @@ async function answerConsent(page: Page): Promise<void> {
   }
 }
 
-/** From the list, New Decision opens the empty form. */
+/** From the list, New decision opens the empty form. */
 async function openNewForm(page: Page): Promise<Locator> {
   await page.locator('[data-testid="new-decision-button"]').click();
   await page.waitForURL(/\/decision\/new$/, { timeout: 10000 });

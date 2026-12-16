@@ -6,9 +6,9 @@ import { loginAsUser, loginAsSuperAdmin } from '../fixtures/auth';
  *
  * A decision card on the list is a link to the decision page (/:tenant/decision/:id),
  * a read view with no form fields. Edit is the deliberate second step
- * (/:tenant/decision/:id/edit); New Decision opens the same form empty
+ * (/:tenant/decision/:id/edit); New decision opens the same form empty
  * (/:tenant/decision/new). Save returns to the read view; Cancel goes back,
- * asking first when something typed would be lost. Status changes, Supersede and
+ * asking first when something typed would be lost. Status changes, Replace with a new decision and
  * Delete happen on the read view.
  *
  * Decisions and organisation rules are prepared through the API as the test
@@ -92,7 +92,7 @@ async function openEditForm(page: Page, id: number): Promise<void> {
   await answerConsent(page);
 }
 
-/** From the list, New Decision opens the empty form. */
+/** From the list, New decision opens the empty form. */
 async function openNewForm(page: Page): Promise<void> {
   await page.locator('[data-testid="new-decision-button"]').click();
   await page.waitForURL(`**/${TENANT}/decision/new`, { timeout: 10000 });
@@ -268,7 +268,7 @@ test.describe('Decision page', () => {
     expect(stored.context).toBe(CONTEXT);
   });
 
-  test('create-from-list: New Decision opens the form and Create decision opens the new decision', async ({ page }) => {
+  test('create-from-list: New decision opens the form and Create decision opens the new decision', async ({ page }) => {
     await loginAsUser(page, MEMBER, PASSWORD);
     await page.goto(`/${TENANT}`);
     await openNewForm(page);
@@ -424,6 +424,78 @@ test.describe('Decision page', () => {
     await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${older.id}`, { timeout: 10000 });
     await expect(page.locator('[data-testid="decision-title"]')).toHaveText(older.title, { timeout: 20000 });
     await expect(page.locator('[data-testid="superseded-line"]')).toBeVisible();
+  });
+
+  test('already-replaced: a decision that is already replaced offers no second replacement, as an admin, and names Undo the replacement', async ({ page }) => {
+    const older = await createDecision(admin, 'Page replaced once ' + Date.now(), { status: 'accepted' });
+    await createDecision(admin, 'Page replacing ' + Date.now(), {
+      relationships: [{ target_decision_id: older.id, relationship_type: 'supersedes' }]
+    });
+    const rules = await (await admin.get(`/api/decisions/${older.id}/status-rules`)).json();
+    expect(rules.can_supersede).toBe(false);
+    expect(rules.cannot_supersede_reason).toContain('Undo that replacement');
+
+    await loginAsUser(page, ADMIN, PASSWORD);
+    await openDecisionPage(page, older.id);
+    await expect(page.locator('[data-testid="undo-supersede-button"]')).toHaveText(/Undo the replacement/);
+    await page.locator('[data-testid="more-actions-button"]').click();
+    await expect(page.locator('[data-testid="delete-decision-button"]')).toBeVisible();
+    await expect(page.locator('[data-testid="supersede-menu-item"]')).toHaveCount(0);
+  });
+
+  test('entities-shown-as-written: a title and text with & and < read as typed and save unchanged', async ({ page }) => {
+    const title = `R&D 5 < 6 ${Date.now()}`;
+    const created = await createDecision(admin, title, { context: 'Fish & chips, 3 < 4' });
+    const stored = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    await loginAsUser(page, ADMIN, PASSWORD);
+    await openDecisionPage(page, created.id);
+
+    await expect(page.locator('h1[data-testid="decision-title"]')).toHaveText(title);
+    await expect(page.locator('[data-testid="section-context"]')).toContainText('Fish & chips, 3 < 4');
+    await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('&amp;');
+    await expect(page.locator('[data-testid="decision-read-view"]')).not.toContainText('&lt;');
+
+    await openEditForm(page, created.id);
+    await expect(page.locator('[data-testid="title-input"]')).toHaveValue(title);
+    await expect(page.locator('[data-testid="context-input"]')).toHaveValue('Fish & chips, 3 < 4');
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+
+    const after = await (await admin.get(`/api/decisions/${created.id}`)).json();
+    expect(after.title).toBe(stored.title);
+    expect(after.context).toBe(stored.context);
+    await expect(page.locator('h1[data-testid="decision-title"]')).toHaveText(title);
+  });
+
+  test('back-after-the-form: Back after Save, Cancel or Create does not reopen the form', async ({ page }) => {
+    const created = await createDecision(admin, 'Page back ' + Date.now());
+    await loginAsUser(page, ADMIN, PASSWORD);
+
+    // Save
+    await openDecisionPage(page, created.id);
+    await openEditForm(page, created.id);
+    await page.locator('[data-testid="title-input"]').fill(created.title + ' (saved)');
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/edit$/);
+
+    // Cancel
+    await openDecisionPage(page, created.id);
+    await openEditForm(page, created.id);
+    await page.locator('[data-testid="cancel-edit-button"]').click();
+    await page.waitForURL((url) => url.pathname === `/${TENANT}/decision/${created.id}`, { timeout: 10000 });
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/edit$/);
+
+    // Create
+    await page.goto(`/${TENANT}`);
+    await openNewForm(page);
+    await page.locator('[data-testid="title-input"]').fill('Page back created ' + Date.now());
+    await page.locator('[data-testid="save-decision-button"]').click();
+    await page.waitForURL((url) => /\/decision\/\d+$/.test(url.pathname), { timeout: 10000 });
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).not.toMatch(/\/new$/);
   });
 
   test('status-change-with-required-note: when the organisation requires a note, the status changes only with one', async ({ page }) => {

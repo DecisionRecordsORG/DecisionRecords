@@ -39,9 +39,9 @@ describe('decision status helpers', () => {
         event_type: 'superseded', previous_status: 'accepted', new_status: 'superseded',
         related_decision: { id: 57, display_id: 'FZV-057' }
       }));
-      expect(superseded.label).toBe('Superseded by');
+      expect(superseded.label).toBe('Replaced by');
       expect(superseded.related).toEqual({ id: 57, display_id: 'FZV-057' });
-      expect(historySummary(entry({ event_type: 'supersede_undone' })).label).toBe('Supersede undone');
+      expect(historySummary(entry({ event_type: 'supersede_undone' })).label).toBe('Replacement undone');
     });
 
     it('names creation, deletion and restoring', () => {

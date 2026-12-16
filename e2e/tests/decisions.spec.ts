@@ -30,7 +30,7 @@ async function openFirstCard(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="decision-read-view"]')).toBeVisible({ timeout: 20000 });
 }
 
-/** On the list, New Decision opens the empty form. */
+/** On the list, New decision opens the empty form. */
 async function openNewForm(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle');
   await dismissOverlays(page);

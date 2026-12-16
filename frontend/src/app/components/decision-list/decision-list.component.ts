@@ -35,6 +35,7 @@ import {
   IndustrySection,
   TenantDecisionTemplate
 } from '../../services/decision-template.service';
+import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 
 @Component({
   selector: 'app-decision-list',
@@ -55,7 +56,8 @@ import {
     MatInputModule,
     MatFormFieldModule,
     MatSelectModule,
-    MatDialogModule
+    MatDialogModule,
+    DecodeEntitiesPipe
   ],
   template: `
     <div class="decision-list-container">
@@ -65,7 +67,7 @@ import {
           <a mat-flat-button color="primary" class="new-decision-btn" data-testid="new-decision-button"
              [routerLink]="['/', userDomain, 'decision', 'new']">
             <mat-icon>add</mat-icon>
-            New Decision
+            New decision
           </a>
         }
       </div>
@@ -253,7 +255,7 @@ import {
             @if (!hasActiveFilters() && !authService.isMasterAccount && userDomain) {
               <a mat-flat-button color="primary" class="create-btn" [routerLink]="['/', userDomain, 'decision', 'new']">
                 <mat-icon>add</mat-icon>
-                Create Your First Decision
+                Create your first decision
               </a>
             }
             @if (hasActiveFilters()) {
@@ -280,10 +282,10 @@ import {
               </div>
               <h2 class="card-title">
                 <a class="card-open" data-testid="decision-card-open"
-                   [routerLink]="['/', userDomain, 'decision', decision.id]">{{ decision.title }}</a>
+                   [routerLink]="['/', userDomain, 'decision', decision.id]">{{ decision.title | decodeEntities }}</a>
               </h2>
               @if (decision.context) {
-                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | slice:0:400 }}</p>
+                <p class="context-preview" data-testid="decision-card-preview">{{ decision.context | decodeEntities | slice:0:400 }}</p>
               }
               @if (decision.infrastructure && decision.infrastructure.length > 0) {
                 <div class="infrastructure-tags">
@@ -1882,10 +1884,12 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     const currentUserId = this.authService.currentUser?.user?.id;
 
     this.filteredDecisions = this.decisions.filter(d => {
+      // Search the text as people read it ("R&D", not the stored "R&amp;D")
+      const term = this.searchTerm.toLowerCase();
       const matchesSearch = !this.searchTerm ||
-        d.title.toLowerCase().includes(this.searchTerm.toLowerCase()) ||
-        d.context.toLowerCase().includes(this.searchTerm.toLowerCase()) ||
-        d.decision.toLowerCase().includes(this.searchTerm.toLowerCase());
+        decodeEntities(d.title).toLowerCase().includes(term) ||
+        decodeEntities(d.context).toLowerCase().includes(term) ||
+        decodeEntities(d.decision).toLowerCase().includes(term);
 
       const matchesStatus = !this.statusFilter || d.status === this.statusFilter;
 

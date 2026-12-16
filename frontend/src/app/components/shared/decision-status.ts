@@ -37,7 +37,7 @@ export function statusIcon(status: string | null | undefined): string {
 
 /** A summary of one history entry, shown without expanding it. */
 export interface HistorySummary {
-  /** The first word: Status, Edited, Created, Superseded by, ... */
+  /** The first word: Status, Edited, Created, Replaced by, ... */
   label: string;
   /** For a status move: the statuses before and after. */
   from?: DecisionStatus | null;
@@ -46,7 +46,7 @@ export interface HistorySummary {
   fields?: string;
   /** The other decision of the entry, shown as a link. */
   related?: { id: number; display_id: string | null } | null;
-  /** Words after the related decision, e.g. "Supersede undone". */
+  /** Words after the related decision, e.g. "Replacement undone". */
   detail?: string;
 }
 
@@ -82,9 +82,9 @@ export function historySummary(entry: DecisionHistory, copy?: DecisionFormCopy):
     case 'status_changed':
       return { label: 'Status', from: entry.previous_status, to: entry.new_status };
     case 'superseded':
-      return { label: 'Superseded by', related, from: entry.previous_status, to: entry.new_status || 'superseded' };
+      return { label: 'Replaced by', related, from: entry.previous_status, to: entry.new_status || 'superseded' };
     case 'supersede_undone':
-      return { label: 'Supersede undone', related, from: entry.previous_status, to: entry.new_status };
+      return { label: 'Replacement undone', related, from: entry.previous_status, to: entry.new_status };
     case 'relationship_changed':
       return { label: 'Relationships changed', related };
     case 'deleted':
@@ -148,7 +148,7 @@ export function historyNote(entry: DecisionHistory): { label: string | null; not
 }
 
 /**
- * For a person who may not undo a supersede: who can, and how (the rules say this person
+ * For a person who may not undo a replacement: who can, and how (the rules say this person
  * may not; the organisation's setting says who may instead).
  */
 export function undoSupersedeWhoText(rules: StatusRules): string {

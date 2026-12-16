@@ -184,6 +184,32 @@ describe('DecisionListComponent', () => {
     expect(component.filteredDecisions.length).toBe(0);
   }));
 
+  it('labels the create buttons in sentence case', fakeAsync(() => {
+    loadPage([]);
+    tick();
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const newButton = root.querySelector('[data-testid="new-decision-button"]');
+    if (newButton) {
+      expect(newButton.textContent).toContain('New decision');
+    }
+    const first = root.querySelector('.create-btn');
+    if (first) {
+      expect(first.textContent).toContain('Create your first decision');
+    }
+    expect(root.textContent).not.toContain('New Decision');
+    expect(root.textContent).not.toContain('Create Your First Decision');
+  }));
+
+  it('finds "R&D" in a title stored as "R&amp;D"', fakeAsync(() => {
+    loadPage([{ ...mockDecisions[0], title: 'R&amp;D budget' }]);
+    tick();
+    component.searchTerm = 'r&d';
+    component.filterDecisions();
+    expect(component.filteredDecisions.length).toBe(1);
+  }));
+
   it('should show empty filtered state when no matches', fakeAsync(() => {
     loadPage(mockDecisions);
     tick();
@@ -315,7 +341,7 @@ describe('DecisionListComponent', () => {
       fixture.detectChanges();
       let empty: HTMLElement = fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]');
       expect(empty.querySelector('h2')?.textContent).toContain('No matching decisions');
-      expect(empty.textContent).not.toContain('Create Your First Decision');
+      expect(empty.textContent).not.toContain('Create your first decision');
 
       component.clearFilters();
       component.searchTerm = 'zebra';
