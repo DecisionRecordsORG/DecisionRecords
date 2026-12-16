@@ -89,11 +89,26 @@ Only the type changes. Titles, text, status and the last-updated date of the dec
 
 Each template suggests relationship packs (see Organisation Settings > Decision Relationships). They are switched on only if the administrator ticks "Also switch on the suggested relationship packs" when saving. Packs are only ever added; a pack that is already on is never switched off.
 
-## Where the template is not used yet
+## Where the headings are shown
 
-Slack and Teams messages, the external AI REST API and the personal data export still say Context, Decision and Consequences. See `docs/TODO.md`. Notification emails use the organisation's headings (from 2026-12-15), as does the organisation export.
+Every channel shows a decision's three text fields under the organisation's headings. An organisation that chose no template sees Context, Decision and Consequences everywhere, as before.
 
-The MCP server (Enterprise Edition) does use it. Its tool `get_decision_template` returns the organisation's headings, guidance and decision types; decisions it returns carry `decision_type` and `section_headings`; `create_decision` accepts a `decision_type` under the same rule as the web app; `list_decisions` and `search_decisions` can filter by it. The field names stay `context`, `decision` and `consequences`.
+| Channel | What uses the headings |
+|---|---|
+| Web app | The decision form, the decision page and its history |
+| Notification emails | The decision's sections in each email |
+| Slack (Enterprise) | The create and "Save as decision" modals (labels and prompts), the decision view, channel notifications, the new owner's message, `/decision ai summarize` and `explain` |
+| Microsoft Teams (Enterprise) | The bot's decision card, the create form (from the bot, the compose box and a message), the Teams tab's decision dialog and create form |
+| AI REST API (Enterprise) | `section_headings` on every full decision (get, create, status change) |
+| MCP server (Enterprise) | `get_decision_template`; `section_headings` on every full decision |
+| Organisation export | The Markdown files and `templates.json` |
+| Personal data export | `section_headings` on each decision whose text it contains |
+
+They all read `decision_templates.section_headings()` (for a decision, or for an organisation by id or domain), so the headings are decided in one place. The field names stay `context`, `decision` and `consequences` in every API, form and export; only the words people see change.
+
+The decision type is shown next to the status in Slack (decision view, notifications, summaries and lists) and in Teams (decision card, notifications, the decision list and the tab's decision dialog). The AI REST API returns `decision_type` on decisions and history entries and accepts it on create, under the same rule as the web app; the MCP server does the same. Slack and Teams cannot set a type yet, and the notification emails do not show it: see `docs/TODO.md`.
+
+MCP details: `get_decision_template` returns the organisation's headings, guidance and decision types; decisions it returns carry `decision_type` and `section_headings`; `create_decision` accepts a `decision_type` under the same rule as the web app; `list_decisions` and `search_decisions` can filter by it.
 
 ## API
 
@@ -105,6 +120,6 @@ The MCP server (Enterprise Edition) does use it. Its tool `get_decision_template
 | `POST /api/tenant/decision-template/dismiss-notice` | Administrators and stewards | Ends the notice for the organisation |
 | `POST /api/tenant/decisions/bulk-type` | Administrators and stewards | Body: `decision_ids` (at most 200), `decision_type` (`null` clears) |
 
-`POST /api/decisions` and `PUT /api/decisions/<id>` accept an optional `decision_type`. It must be one of the types of the organisation's current template, or the type the decision already has. Decisions and their history entries are returned with `decision_type`.
+`POST /api/decisions` and `PUT /api/decisions/<id>` accept an optional `decision_type`. So does `POST /api/ai/decisions` (Enterprise; a type the template does not have is refused with 400 and code `invalid_decision_type`, listing the allowed types). It must be one of the types of the organisation's current template, or the type the decision already has. Decisions and their history entries are returned with `decision_type`.
 
 The catalogue is defined in `decision_templates.py`.
