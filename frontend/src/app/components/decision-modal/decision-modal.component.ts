@@ -1364,7 +1364,8 @@ export class DecisionModalComponent implements OnInit {
     }).subscribe({
       next: ({ decision, spaces, members, relationshipCatalog, decisionReferences }) => {
         this.decision = decision;
-        this.spaces = spaces.length > 0 ? spaces : (decision.spaces || []);
+        // GET /api/decisions/<id> gives full space records (the list gives summaries)
+        this.spaces = spaces.length > 0 ? spaces : ((decision.spaces || []) as Space[]);
         this.tenantMembers = members;
         this.relationshipCatalog = relationshipCatalog;
         this.decisionReferences = decisionReferences;
