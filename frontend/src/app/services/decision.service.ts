@@ -4,6 +4,7 @@ import { Observable, Subject } from 'rxjs';
 import {
   CreationRules,
   Decision,
+  DecisionComment,
   DecisionHistory,
   DecisionReference,
   DecisionRelationshipCatalog,
@@ -141,5 +142,20 @@ export class DecisionService {
 
   getDecisionHistory(id: number): Observable<DecisionHistory[]> {
     return this.http.get<DecisionHistory[]>(`${this.apiUrl}/${id}/history`);
+  }
+
+  /** The decision's comments, oldest first, each with `can_delete` for the signed-in person. */
+  getComments(id: number): Observable<DecisionComment[]> {
+    return this.http.get<DecisionComment[]>(`${this.apiUrl}/${id}/comments`);
+  }
+
+  /** Add a comment; the server answers with the comment (201) or { error, code } (400). */
+  addComment(id: number, body: string): Observable<DecisionComment> {
+    return this.http.post<DecisionComment>(`${this.apiUrl}/${id}/comments`, { body });
+  }
+
+  /** Delete a comment: its author, or an admin or steward (403 { error, code } otherwise). */
+  deleteComment(id: number, commentId: number): Observable<{ message: string }> {
+    return this.http.delete<{ message: string }>(`${this.apiUrl}/${id}/comments/${commentId}`);
   }
 }

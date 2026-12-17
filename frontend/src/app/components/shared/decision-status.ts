@@ -162,23 +162,29 @@ export function historyChannelName(entry: DecisionHistory): string {
   }
 }
 
-/** "via Slack" and the like; nothing for the web app or an entry that does not say. */
-export function historyChannelText(entry: DecisionHistory): string {
-  switch (entry.channel) {
+/**
+ * "via Slack" and the like, for a history entry or a comment; nothing for the web app or a
+ * record that does not say. An AI client's name is added when it is known.
+ */
+export function channelText(channel: string | null | undefined, clientName?: string | null): string {
+  switch (channel) {
     case 'slack':
       return 'via Slack';
     case 'teams':
       return 'via Teams';
     case 'mcp':
-    case 'api': {
-      const name = entry.client?.name;
-      return name ? `via an AI client (${name})` : 'via an AI client';
-    }
+    case 'api':
+      return clientName ? `via an AI client (${clientName})` : 'via an AI client';
     case 'system':
       return 'automatically';
     default:
       return '';
   }
+}
+
+/** "via Slack" and the like; nothing for the web app or an entry that does not say. */
+export function historyChannelText(entry: DecisionHistory): string {
+  return channelText(entry.channel, entry.client?.name);
 }
 
 // Reasons the app writes itself in front of a person's note. The summary line

@@ -86,9 +86,9 @@ class TestRealRepository:
         # That Dockerfile listed root modules by hand, so it also lacks every
         # module added since (retention.py, data_export.py, decision_templates.py,
         # client_address.py, microsoft_identity.py, organisation_export.py,
-        # decision_lifecycle.py, signup_emails.py). Each one is reported the same way.
+        # decision_lifecycle.py, signup_emails.py, decision_comments.py). Each one is reported the same way.
         assert sorted(error.split(" ", 1)[0] for error in errors) == [
-            "client_address.py", "data_export.py", "decision_lifecycle.py", "decision_relationships.py",
+            "client_address.py", "data_export.py", "decision_comments.py", "decision_lifecycle.py", "decision_relationships.py",
             "decision_templates.py", "microsoft_identity.py", "organisation_export.py", "retention.py",
             "signup_emails.py"]
         relationships_error = next(e for e in errors if e.startswith("decision_relationships.py"))
