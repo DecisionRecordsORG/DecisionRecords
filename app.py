@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 import signup_emails
 from auth import login_required, admin_required, get_current_user, set_session_expiry, start_user_session, complete_setup_and_login, mark_social_sign_in, get_or_create_user, get_oidc_config, extract_domain_from_email, is_master_account, authenticate_master, master_required, steward_or_admin_required, get_current_tenant, get_current_membership
 from governance import log_admin_action, ensure_own_organisation_membership
+from governance import ensure_membership as governance_ensure_membership, normalised_domain
 from data_export import build_personal_data_export
 import decision_templates
 import retention
@@ -1536,6 +1537,7 @@ def api_tenant_login():
     start_user_session(user, is_admin=False)  # 8 hours default for regular users
     user.last_login = datetime.now(timezone.utc)
     db.session.commit()
+    repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Login successful',
@@ -2097,13 +2099,10 @@ def slack_oidc_callback():
             # Create membership with appropriate role
             # First user becomes provisional admin
             role = GlobalRole.PROVISIONAL_ADMIN if is_first_user else GlobalRole.USER
-            membership = TenantMembership(
-                user_id=user.id,
-                tenant_id=tenant.id,
-                global_role=role
-            )
-            db.session.add(membership)
-            logger.info(f"Created TenantMembership for Slack OIDC user {email} in tenant {domain} with role {role.value}")
+            # The shared helper: also keeps an "AI Processing off" choice and
+            # revokes API keys that were refused without a membership
+            membership = governance_ensure_membership(user, tenant, role=role)
+            logger.info(f"Created TenantMembership for Slack OIDC user {user.id} in tenant {tenant.id} with role {role.value}")
 
         db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
@@ -2441,13 +2440,10 @@ def google_oauth_callback():
             # Create membership with appropriate role
             # First user becomes provisional admin
             role = GlobalRole.PROVISIONAL_ADMIN if is_first_user else GlobalRole.USER
-            membership = TenantMembership(
-                user_id=user.id,
-                tenant_id=tenant.id,
-                global_role=role
-            )
-            db.session.add(membership)
-            logger.info(f"Created TenantMembership for Google OAuth user {email} in tenant {domain} with role {role.value}")
+            # The shared helper: also keeps an "AI Processing off" choice and
+            # revokes API keys that were refused without a membership
+            membership = governance_ensure_membership(user, tenant, role=role)
+            logger.info(f"Created TenantMembership for Google OAuth user {user.id} in tenant {tenant.id} with role {role.value}")
 
         db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
@@ -6399,6 +6395,25 @@ def api_test_log_forwarding():
 # EE:END - Log Forwarding Settings
 
 
+def repair_own_membership_on_sign_in(user):
+    """Add the membership of their own organisation that a signed-in account lacks.
+
+    Password and passkey sign-in create no account, so they never made a
+    membership. An account left without one (a tenant restored after migration
+    2.14.0, a path not yet known) is repaired the next time the person signs
+    in. It runs after the sign-in's own commit, as a commit of its own, and
+    never fails the sign-in: on any error it is undone and logged (the error
+    class only), and the sign-in stands.
+    """
+    try:
+        membership = ensure_own_organisation_membership(user)
+        if membership is not None and membership in db.session.new:
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Membership repair at sign-in failed: {type(e).__name__}")
+
+
 def get_tenant_user_count(domain):
     """Number of accounts that count towards a tenant's user limit.
 
@@ -7434,7 +7449,7 @@ def api_verify_email(token):
                 user.name = verification.name
             # An account that already existed (created by a path that gave it
             # no membership) becomes a member of its own organisation now
-            if (user.sso_domain or '').lower() == (verification.domain or '').lower():
+            if normalised_domain(user.sso_domain) == normalised_domain(verification.domain):
                 ensure_own_organisation_membership(user)
 
         db.session.commit()
@@ -8120,7 +8135,7 @@ def api_approve_access_request(request_id):
         access_request.processed_at = datetime.now(timezone.utc)
         # Approved into the organisation: a member of it (decision emails go
         # by membership), unless the account belongs to another domain
-        if (existing_user.sso_domain or '').lower() == (access_request.domain or '').lower():
+        if normalised_domain(existing_user.sso_domain) == normalised_domain(access_request.domain):
             ensure_own_organisation_membership(existing_user)
         db.session.commit()
 
@@ -9030,6 +9045,7 @@ def api_webauthn_auth_verify():
 
     # Log the user in
     start_user_session(user, is_admin=False)  # 8 hours default for regular users
+    repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Authentication successful',

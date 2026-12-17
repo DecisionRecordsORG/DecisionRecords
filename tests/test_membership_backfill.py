@@ -31,9 +31,10 @@ import pytest
 import decision_lifecycle
 import notifications
 from migrations import MIGRATIONS, migrate_2_14_0
+import governance
 from models import (
     db, User, Tenant, TenantMembership, GlobalRole, MaturityState, AccessRequest,
-    EmailConfig, EmailVerification, Space, PLACEHOLDER_EMAIL_SUFFIX,
+    EmailConfig, EmailVerification, Space, UserConsent, AIApiKey, PLACEHOLDER_EMAIL_SUFFIX,
 )
 from tests.email_capture import capture_emails
 from tests.test_user_limit import (  # noqa: F401  (real_app is a fixture)
@@ -64,6 +65,34 @@ def account(email, sso_domain=None, **fields):
 
 def memberships_of(user):
     return TenantMembership.query.filter_by(user_id=user.id).all()
+
+
+def switch_ai_off(user):
+    db.session.add(UserConsent(user_id=user.id, consent_type=UserConsent.CONSENT_AI_PROCESSING,
+                               granted=False, withdrawn_at=datetime.now(timezone.utc)))
+    db.session.commit()
+
+
+def switch_ai_on(user):
+    db.session.add(UserConsent(user_id=user.id, consent_type=UserConsent.CONSENT_AI_PROCESSING,
+                               granted=True, granted_at=datetime.now(timezone.utc)))
+    db.session.commit()
+
+
+_key_number = [0]
+
+
+def api_key(user, tenant, **fields):
+    _key_number[0] += 1
+    key = AIApiKey(user_id=user.id, tenant_id=tenant.id, key_hash=f'{_key_number[0]:064d}',
+                   key_prefix='dr_test', name='Key', **fields)
+    db.session.add(key)
+    db.session.commit()
+    return key.id
+
+
+def revoked(key_id):
+    return db.session.get(AIApiKey, key_id).revoked_at is not None
 
 
 class TestMigration:
@@ -191,6 +220,110 @@ class TestMigration:
         assert migrate_2_14_0(db) == 0
         with db.engine.connect() as conn:
             assert conn.execute(db.text('SELECT COUNT(*) FROM tenant_memberships')).scalar() == 1
+
+    def test_keeps_an_ai_processing_off_choice(self, app):
+        """F1: "AI Processing" switched off without a membership is a stored
+        withdrawn consent; the new membership carries it."""
+        organisation(DOMAIN)
+        off, on, never = account(f'off@{DOMAIN}'), account(f'on@{DOMAIN}'), account(f'never@{DOMAIN}')
+        switch_ai_off(off)
+        switch_ai_on(on)
+
+        assert migrate_2_14_0(db) == 3
+        db.session.expire_all()
+
+        assert [row.ai_opt_out for row in memberships_of(off)] == [True]
+        assert [row.ai_opt_out for row in memberships_of(on)] == [False]
+        assert [row.ai_opt_out for row in memberships_of(never)] == [False]
+
+    def test_revokes_the_keys_that_were_refused(self, app):
+        """F2: keys of a backfilled account for that organisation never worked
+        and must not come to life; others are untouched."""
+        acme = organisation(DOMAIN)
+        globex = organisation(OTHER)
+        newcomer = account(f'newcomer@{DOMAIN}')
+        member = account(f'member@{DOMAIN}')
+        db.session.add(TenantMembership(user_id=member.id, tenant_id=acme.id, global_role=GlobalRole.USER))
+        db.session.add(TenantMembership(user_id=newcomer.id, tenant_id=globex.id, global_role=GlobalRole.USER))
+        db.session.commit()
+        past = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+        earlier = datetime(2025, 1, 1)
+        refused = api_key(newcomer, acme)
+        refused_with_expiry = api_key(newcomer, acme, expires_at=datetime(2999, 1, 1))
+        expired = api_key(newcomer, acme, expires_at=past)
+        already_revoked = api_key(newcomer, acme, revoked_at=earlier)
+        elsewhere = api_key(newcomer, globex)
+        members_key = api_key(member, acme)
+
+        assert migrate_2_14_0(db) == 1
+        db.session.expire_all()
+
+        assert revoked(refused) and revoked(refused_with_expiry)
+        assert not revoked(expired)
+        assert db.session.get(AIApiKey, already_revoked).revoked_at == earlier
+        assert not revoked(elsewhere) and not revoked(members_key)
+
+    def test_works_without_the_api_key_table(self, app):
+        organisation(DOMAIN)
+        account(f'one@{DOMAIN}')
+        db.session.remove()
+        AIApiKey.__table__.drop(bind=db.engine)
+        try:
+            assert migrate_2_14_0(db) == 1
+        finally:
+            AIApiKey.__table__.create(bind=db.engine)
+
+    def test_logs_counts_per_organisation(self, app, caplog):
+        """F4: the total and the count per organisation id, nothing else."""
+        acme = organisation(DOMAIN)
+        globex = organisation(OTHER)
+        account(f'a@{DOMAIN}')
+        account(f'b@{DOMAIN}')
+        account(f'c@{OTHER}')
+        key_owner = account(f'd@{OTHER}')
+        api_key(key_owner, globex)
+
+        with caplog.at_level('INFO', logger='migrations'):
+            assert migrate_2_14_0(db) == 4
+
+        text = caplog.text
+        assert f'Added 4 ordinary membership(s) for accounts without one (tenant {acme.id}: 2, tenant {globex.id}: 2)' in text
+        assert 'Revoked 1 API key(s)' in text
+        assert DOMAIN not in text and OTHER not in text and '@' not in text
+
+    def test_matches_domains_in_any_case_and_with_spaces(self, app):
+        """F5: compared trimmed and in lower case on both sides."""
+        acme = organisation(' Acme.TEST ')
+        mixed = account('mixed@acme.test', sso_domain='ACME.test  ')
+
+        assert migrate_2_14_0(db) == 1
+
+        assert [row.tenant_id for row in memberships_of(mixed)] == [acme.id]
+
+    def test_skips_an_account_whose_domain_matches_two_organisations(self, app, caplog):
+        """F5: two organisations differing only by case: no safe choice."""
+        organisation('acme.test')
+        organisation('ACME.test')
+        torn = account('torn@acme.test', sso_domain='Acme.Test')
+
+        with caplog.at_level('INFO', logger='migrations'):
+            assert migrate_2_14_0(db) == 0
+
+        assert memberships_of(torn) == []
+        assert 'Skipped 1 account(s) whose domain matches more than one organisation' in caplog.text
+
+    def test_a_member_of_one_of_two_matching_organisations_is_left_alone(self, app, caplog):
+        first = organisation('acme.test')
+        organisation('ACME.test')
+        settled = account('settled@acme.test')
+        db.session.add(TenantMembership(user_id=settled.id, tenant_id=first.id, global_role=GlobalRole.USER))
+        db.session.commit()
+
+        with caplog.at_level('INFO', logger='migrations'):
+            assert migrate_2_14_0(db) == 0
+
+        assert len(memberships_of(settled)) == 1
+        assert 'Skipped' not in caplog.text
 
     def test_does_nothing_without_the_tables(self):
         from unittest.mock import MagicMock
@@ -465,3 +598,175 @@ class TestTeamsBotKnownPerson:
         service.get_or_provision_user('aaaaaaaa-0000-0000-0000-000000000001', user.email, 'Known Person')
 
         assert [row.global_role for row in own_memberships(user.email)] == [GlobalRole.STEWARD]
+
+
+# ==================== The shared helper ====================
+
+class TestHelper:
+
+    def test_keeps_an_ai_processing_off_choice(self, app):
+        """F1, at run time: the helper's new membership carries the withdrawn consent."""
+        organisation(DOMAIN)
+        off = account(f'off@{DOMAIN}')
+        switch_ai_off(off)
+        on = account(f'on@{DOMAIN}')
+
+        assert governance.ensure_own_organisation_membership(off).ai_opt_out is True
+        assert governance.ensure_own_organisation_membership(on).ai_opt_out is False
+
+    def test_an_existing_membership_keeps_its_ai_choice(self, app):
+        acme = organisation(DOMAIN)
+        person = account(f'person@{DOMAIN}')
+        db.session.add(TenantMembership(user_id=person.id, tenant_id=acme.id,
+                                        global_role=GlobalRole.USER, ai_opt_out=False))
+        db.session.commit()
+        switch_ai_off(person)
+
+        assert governance.ensure_own_organisation_membership(person).ai_opt_out is False
+
+    def test_revokes_refused_keys_when_it_adds_a_membership(self, app):
+        acme = organisation(DOMAIN)
+        person = account(f'person@{DOMAIN}')
+        key = api_key(person, acme)
+
+        governance.ensure_own_organisation_membership(person)
+        db.session.commit()
+        assert revoked(key)
+
+        # with the membership in place, a new key is not touched
+        fresh = api_key(person, acme)
+        governance.ensure_own_organisation_membership(person)
+        db.session.commit()
+        assert not revoked(fresh)
+
+    @pytest.mark.parametrize('erased', [{'is_anonymized': True}, {'deleted_at': datetime(2026, 1, 1)}],
+                             ids=['anonymised', 'deleted'])
+    def test_leaves_an_erased_account_alone(self, app, erased):
+        """F7a: an erased account never becomes a member."""
+        organisation(DOMAIN)
+        gone = account(f'gone@{DOMAIN}', **erased)
+
+        assert governance.ensure_own_organisation_membership(gone) is None
+        db.session.commit()
+        assert memberships_of(gone) == []
+
+    def test_matches_domains_in_any_case_and_with_spaces(self, app):
+        acme = organisation('acme.test')
+        mixed = account('mixed@acme.test', sso_domain='  ACME.Test')
+
+        assert governance.ensure_own_organisation_membership(mixed).tenant_id == acme.id
+
+    def test_two_matching_organisations_mean_no_membership(self, app):
+        organisation('acme.test')
+        organisation('ACME.TEST')
+        torn = account('torn@acme.test', sso_domain='Acme.test')
+
+        assert governance.ensure_own_organisation_membership(torn) is None
+
+    def test_a_deleted_organisation_does_not_count(self, app):
+        organisation('acme.test', deleted=True)
+        live = organisation('ACME.test')
+        person = account('person@acme.test')
+
+        assert governance.ensure_own_organisation_membership(person).tenant_id == live.id
+
+    def test_microsoft_sign_in_path_keeps_the_ai_choice(self, app):
+        """microsoft_identity.ensure_membership goes through the same helper."""
+        import microsoft_identity
+        acme = organisation(DOMAIN)
+        account(f'owner@{DOMAIN}')
+        person = account(f'person@{DOMAIN}')
+        switch_ai_off(person)
+
+        assert microsoft_identity.ensure_membership(person, acme).ai_opt_out is True
+
+
+# ==================== Password and passkey sign-in repair a missing membership ====================
+
+def password_sign_in(test_app, email):
+    response = test_app.test_client().post('/api/auth/login', json={'email': email, 'password': PASSWORD})
+    assert response.status_code == 200, response.get_json()
+    return response
+
+
+def test_password_sign_in_adds_a_missing_membership_once(real_app):
+    _, test_app = real_app
+    make_tenant_with(1)
+    make_member(NEWCOMER, membership=False)
+
+    password_sign_in(test_app, NEWCOMER)
+    password_sign_in(test_app, NEWCOMER)
+
+    assert [row.global_role for row in own_memberships(NEWCOMER)] == [GlobalRole.USER]
+
+
+def test_password_sign_in_keeps_an_ai_processing_off_choice(real_app):
+    _, test_app = real_app
+    make_tenant_with(1)
+    person = make_member(NEWCOMER, membership=False)
+    switch_ai_off(person)
+
+    password_sign_in(test_app, NEWCOMER)
+
+    assert [row.ai_opt_out for row in own_memberships(NEWCOMER)] == [True]
+
+
+def test_a_failing_repair_never_fails_the_sign_in(real_app, caplog):
+    _, test_app = real_app
+    make_tenant_with(1)
+    make_member(NEWCOMER, membership=False)
+
+    with patch('app.ensure_own_organisation_membership', side_effect=RuntimeError('boom')):
+        response = password_sign_in(test_app, NEWCOMER)
+
+    assert response.get_json()['message'] == 'Login successful'
+    assert own_memberships(NEWCOMER) == []
+    assert User.query.filter_by(email=NEWCOMER).one().last_login is not None
+    assert 'Membership repair at sign-in failed: RuntimeError' in caplog.text
+    assert NEWCOMER not in caplog.text.split('Membership repair')[1]
+
+
+def test_passkey_sign_in_adds_a_missing_membership(real_app):
+    app_module, test_app = real_app
+    make_tenant_with(1)
+    person = make_member(NEWCOMER, membership=False)
+
+    with patch.object(app_module, 'verify_authentication', return_value=(person, None)):
+        response = test_app.test_client().post('/api/webauthn/authenticate/verify',
+                                               json={'credential': {'id': 'x'}})
+
+    assert response.status_code == 200, response.get_json()
+    assert [row.global_role for row in own_memberships(NEWCOMER)] == [GlobalRole.USER]
+
+
+def test_passkey_sign_in_survives_a_failing_repair(real_app):
+    app_module, test_app = real_app
+    make_tenant_with(1)
+    person = make_member(NEWCOMER, membership=False)
+
+    with patch.object(app_module, 'verify_authentication', return_value=(person, None)), \
+            patch('app.ensure_own_organisation_membership', side_effect=RuntimeError('boom')):
+        response = test_app.test_client().post('/api/webauthn/authenticate/verify',
+                                               json={'credential': {'id': 'x'}})
+
+    assert response.status_code == 200, response.get_json()
+    assert own_memberships(NEWCOMER) == []
+
+
+# ==================== Organisation export (F7b) ====================
+
+def test_the_export_lists_a_legacy_administrator_as_admin(real_app):
+    """A legacy administrator with an ordinary membership (after 2.14.0) is
+    exported with the role they effectively have."""
+    import organisation_export
+    make_tenant_with(1)
+    legacy = make_member(f'legacy@{DOMAIN}')
+    legacy.is_admin = True
+    plain = make_member(f'plain@{DOMAIN}')
+    db.session.commit()
+    tenant = Tenant.query.filter_by(domain=DOMAIN).one()
+
+    roles = {member['email']: member['role'] for member in organisation_export._members(tenant)}
+
+    assert roles[legacy.email] == 'admin'
+    assert roles[plain.email] == 'user'

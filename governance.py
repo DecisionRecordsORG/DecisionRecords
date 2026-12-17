@@ -4,26 +4,79 @@ v1.5 Governance Module
 Implements tiered admin permissions, high-impact settings guards,
 and automatic role upgrades.
 """
+import logging
 from datetime import datetime, timezone
+
+import sqlalchemy as sa
 
 from models import (
     db, Tenant, TenantMembership, TenantSettings, AuditLog,
     MaturityState, GlobalRole
 )
 
+logger = logging.getLogger(__name__)
+
 
 # =============================================================================
 # Membership of one's own organisation
 # =============================================================================
 
+def normalised_domain(domain):
+    """A domain as it is compared when finding a person's own organisation:
+    surrounding spaces removed, lower case. None for an empty value."""
+    if not domain:
+        return None
+    return domain.strip().lower() or None
+
+
+def ai_switched_off(user_id):
+    """Whether the person switched "AI Processing" off themselves (a stored
+    withdrawn `ai_processing` consent; one row per person and type)."""
+    from models import UserConsent
+    if user_id is None:
+        return False
+    return UserConsent.query.filter_by(
+        user_id=user_id, consent_type=UserConsent.CONSENT_AI_PROCESSING, granted=False
+    ).first() is not None
+
+
+def revoke_keys_refused_without_membership(user_id, tenant_id):
+    """Revoke the person's unrevoked, unexpired API keys for `tenant_id`.
+
+    Called when a membership is created for a person who had none: every key
+    they hold for that organisation was refused until now (an API key works
+    only for a member, AIApiKeyService.resolve_owner), and must not start
+    working without anyone deciding so. They can create a new one. Revoked
+    keys are marked the way the application marks them (`revoked_at`), so
+    retention deletes them later. Returns the number revoked.
+    """
+    # The table is part of the core models (db.create_all makes it in both
+    # editions), so it is there; no existence check, which would need a
+    # connection of its own outside the caller's transaction.
+    from models import AIApiKey
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return AIApiKey.query.filter(
+        AIApiKey.user_id == user_id,
+        AIApiKey.tenant_id == tenant_id,
+        AIApiKey.revoked_at.is_(None),
+        sa.or_(AIApiKey.expires_at.is_(None), AIApiKey.expires_at > now),
+    ).update({AIApiKey.revoked_at: now}, synchronize_session=False)
+
+
 def ensure_membership(user, tenant, role=GlobalRole.USER):
     """Make `user` a member of `tenant` with `role` unless they already are one.
 
-    An existing membership is returned as it is: its role is never changed
-    here. The new row is added to the session and not committed, so it lands
-    in the caller's transaction together with the account change that made
-    the person a member. The caller decides the role; every path that admits
-    an ordinary member passes the default.
+    An existing membership is returned as it is: its role and AI choice are
+    never changed here. A new one carries the person's own "AI Processing"
+    choice: a person who switched it off while they had no membership has a
+    stored withdrawn consent and no membership to hold it, so the new
+    membership starts with `ai_opt_out` set. Keys the person already held for
+    the organisation were refused without a membership and are revoked
+    (revoke_keys_refused_without_membership). The new row is added to the
+    session and not committed, so it lands in the caller's transaction
+    together with the account change that made the person a member. The
+    caller decides the role; every path that admits an ordinary member passes
+    the default.
 
     Returns the membership, or None when there is no user or tenant.
     """
@@ -38,30 +91,60 @@ def ensure_membership(user, tenant, role=GlobalRole.USER):
         user_id=user.id,
         tenant_id=tenant.id,
         global_role=role,
-        joined_at=datetime.now(timezone.utc)
+        joined_at=datetime.now(timezone.utc),
+        ai_opt_out=ai_switched_off(user.id),
     )
     db.session.add(membership)
+    revoked = revoke_keys_refused_without_membership(user.id, tenant.id)
+    if revoked:
+        logger.info(f"Revoked {revoked} API key(s) of user {user.id} that were refused "
+                    f"without a membership of tenant {tenant.id}")
     return membership
+
+
+def own_organisation(user):
+    """The tenant of the account's domain, or None.
+
+    Domains are compared trimmed and in lower case. Deleted tenants are
+    ignored. When two tenants match (domains differing only by case or by
+    surrounding spaces), there is no safe choice and None is returned.
+    """
+    domain = normalised_domain(getattr(user, 'sso_domain', None))
+    if domain is None:
+        return None
+    tenants = Tenant.query.filter(
+        sa.func.lower(sa.func.trim(Tenant.domain)) == domain,
+        Tenant.deleted_at.is_(None)
+    ).limit(2).all()
+    if len(tenants) != 1:
+        if tenants:
+            logger.warning(f"User {user.id}: more than one organisation matches the domain; "
+                           "no membership added")
+        return None
+    return tenants[0]
 
 
 def ensure_own_organisation_membership(user):
     """Make an admitted account an ordinary member of its own organisation.
 
     The own organisation is the tenant of the account's domain
-    (`users.sso_domain`), if it exists and is not deleted. Used where an
-    account is created or let in without going through a path that already
-    settles the membership: an access request approved by an administrator or
+    (`users.sso_domain`, compared trimmed and in lower case), if exactly one
+    such tenant exists and it is not deleted (own_organisation). Used where an
+    account is created or let in without going through a path that settles
+    the membership itself: an access request approved by an administrator or
     automatically, the organisation's own SSO (OIDC) sign-in, email sign-up
-    for an address that already has an account, and the Teams bot for a
-    person it already knows. Decision emails are addressed by membership
-    (notifications._decision_recipients), so an account without one hears
-    nothing.
+    for an address that already has an account, password and passkey sign-in
+    (repair), and the Teams bot for a person it already knows. Decision emails
+    are addressed by membership (notifications._decision_recipients), so an
+    account without one hears nothing.
 
     The role is always the ordinary member role. Nothing here makes anyone an
     administrator: an account that is an administrator by the older
     `users.is_admin` column stays one through that column (auth.is_tenant_admin).
     An erased account (anonymised or deleted) is left alone. An existing
-    membership is kept as it is. Not committed: see ensure_membership.
+    membership is kept as it is. Not committed: see ensure_membership, which
+    also carries over a withdrawn AI consent and revokes keys that were
+    refused.
 
     Returns the membership, or None when nothing was done.
     """
@@ -69,10 +152,7 @@ def ensure_own_organisation_membership(user):
         return None
     if user.is_anonymized or user.deleted_at is not None:
         return None
-    tenant = Tenant.query.filter(
-        Tenant.domain == user.sso_domain,
-        Tenant.deleted_at.is_(None)
-    ).first()
+    tenant = own_organisation(user)
     if tenant is None:
         return None
     return ensure_membership(user, tenant)

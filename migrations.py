@@ -1004,19 +1004,31 @@ def migrate_2_13_0(db):
 
 
 def membership_backfill_candidates_sql(db):
-    """The SELECT of migration 2.14.0: (users_id, tenant_id, created_at, is_admin)
-    of each admitted account without a membership of its own organisation.
+    """The SELECT of migration 2.14.0: one row per (account, organisation of
+    its domain) for every account that may get a membership.
 
-    A database from an early version may lack a column that a condition reads
-    (tenants.deleted_at, the users erasure columns, users.created_at or
-    users.is_admin). Where it is missing, nobody can be in that state, so the
-    condition is left out, and a missing value is read as NULL.
+    Columns: users_id, tenant_id, created_at, is_admin, has_membership (the
+    account is already a member of that organisation), ai_off (the account
+    switched "AI Processing" off: a withdrawn `ai_processing` consent).
+    Domains are compared trimmed and in lower case on both sides, so an
+    account can match more than one organisation; the caller decides.
+
+    A database from an early version may lack a column or table that a
+    condition reads (tenants.deleted_at, the users erasure columns,
+    users.created_at, users.is_admin, user_consents). Where it is missing,
+    nobody can be in that state, so the condition is left out and the value
+    read as NULL or false.
     """
     def has(table, column):
         return column_exists(db, table, column)
 
     created_at = "u.created_at" if has('users', 'created_at') else "NULL"
     is_admin = "u.is_admin" if has('users', 'is_admin') else "NULL"
+    if table_exists(db, 'user_consents'):
+        ai_off = ("CASE WHEN EXISTS (SELECT 1 FROM user_consents c WHERE c.user_id = u.id "
+                  "AND c.consent_type = :ai_consent AND c.granted = :no) THEN 1 ELSE 0 END")
+    else:
+        ai_off = "0"
     conditions = []
     if has('tenants', 'deleted_at'):
         conditions.append("t.deleted_at IS NULL")
@@ -1027,13 +1039,50 @@ def membership_backfill_candidates_sql(db):
     if has('users', 'deletion_requested_at'):
         conditions.append("u.deletion_requested_at IS NULL")
     conditions.append("LOWER(u.email) NOT LIKE :placeholder")
-    conditions.append(
-        "NOT EXISTS (SELECT 1 FROM tenant_memberships m WHERE m.user_id = u.id AND m.tenant_id = t.id)")
     return (
-        f"SELECT u.id AS users_id, t.id AS tenant_id, {created_at} AS created_at, {is_admin} AS is_admin "
-        "FROM users u JOIN tenants t ON t.domain = u.sso_domain "
-        "WHERE " + " AND ".join(conditions) + " ORDER BY u.id"
+        f"SELECT u.id AS users_id, t.id AS tenant_id, {created_at} AS created_at, "
+        f"{is_admin} AS is_admin, "
+        "CASE WHEN EXISTS (SELECT 1 FROM tenant_memberships m "
+        "WHERE m.user_id = u.id AND m.tenant_id = t.id) THEN 1 ELSE 0 END AS has_membership, "
+        f"{ai_off} AS ai_off "
+        "FROM users u JOIN tenants t ON LOWER(TRIM(t.domain)) = LOWER(TRIM(u.sso_domain)) "
+        "WHERE " + " AND ".join(conditions) + " ORDER BY u.id, t.id"
     )
+
+
+def can_revoke_api_keys(db):
+    """Whether the database has the API key table with its revocation columns
+    (it exists only where the AI features were set up)."""
+    return (table_exists(db, 'ai_api_keys') and column_exists(db, 'ai_api_keys', 'revoked_at')
+            and column_exists(db, 'ai_api_keys', 'expires_at'))
+
+
+def revoke_keys_of_backfilled_accounts(db, conn, pairs, now):
+    """Revoke the unrevoked, unexpired API keys of each (user_id, tenant_id) in
+    `pairs`: the accounts that get a membership from migration 2.14.0.
+
+    An API key works only for a member of the key's organisation
+    (AIApiKeyService.resolve_owner), so every such key was refused until now.
+    Giving the account a membership must not bring them to life without anyone
+    deciding so; the person can create a new key. The mark is the one the
+    application uses (`revoked_at`), so retention deletes them later. The
+    caller checks can_revoke_api_keys first, outside the transaction (an
+    existence check opens a connection of its own). Runs on the migration's
+    connection, in its transaction. Returns the number revoked.
+    """
+    if not pairs:
+        return 0
+    query = db.text(
+        "SELECT id, user_id, tenant_id FROM ai_api_keys "
+        "WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > :now)"
+    ).bindparams(sa.bindparam('now', type_=sa.DateTime))
+    key_ids = [key_id for key_id, user_id, tenant_id in conn.execute(query, {"now": now}).fetchall()
+               if (user_id, tenant_id) in pairs]
+    update = db.text("UPDATE ai_api_keys SET revoked_at = :now WHERE id IN :ids").bindparams(
+        sa.bindparam('now', type_=sa.DateTime), sa.bindparam('ids', expanding=True))
+    for start in range(0, len(key_ids), 500):
+        conn.execute(update, {"now": now, "ids": key_ids[start:start + 500]})
+    return len(key_ids)
 
 
 def migrate_2_14_0(db):
@@ -1046,18 +1095,21 @@ def migrate_2_14_0(db):
     or signed in through the organisation's own SSO (OIDC), email sign-up for
     an address that already had an account, people the Teams bot knew from an
     older mapping, and accounts from before the governance model. From this
-    version those paths add the membership (governance.
-    ensure_own_organisation_membership); this migration adds it for the
-    accounts that already exist.
+    version those paths, and password and passkey sign-in, add the membership
+    (governance.ensure_own_organisation_membership); this migration adds it
+    for the accounts that already exist.
 
     A row is added for each account that
     - is not anonymised, not deleted and not waiting for deletion,
     - is not a Teams placeholder (an address ending in
-      models.PLACEHOLDER_EMAIL_SUFFIX),
-    - has a domain (users.sso_domain) that is the domain of an organisation
-      that is not deleted, and
+      models.PLACEHOLDER_EMAIL_SUFFIX, in any letter case),
+    - has a domain (users.sso_domain) that is, trimmed and in lower case, the
+      domain of exactly one organisation that is not deleted, and
     - has no membership of that organisation.
-    An account whose domain has no organisation is left alone.
+    An account whose domain has no organisation is left alone. An account
+    whose domain matches two organisations (domains that differ only by case
+    or surrounding spaces) is skipped and counted in the log: there is no
+    safe choice.
 
     The role is the ordinary member role (GlobalRole.USER) for every account,
     also for one with the older users.is_admin flag. That flag is kept and
@@ -1067,13 +1119,22 @@ def migrate_2_14_0(db):
     that read only the membership role (steward and admin pages, deleting
     decisions, decision rules, governance counts), which they do not have
     today. joined_at is the account's creation time, when it is known.
+    ai_opt_out is set for an account that switched "AI Processing" off (the
+    choice was stored as a withdrawn consent, with no membership to hold it).
 
-    Rows are written through the model's table, so the role is stored the way
-    the application stores it (the enum member name; a native enum type on
-    PostgreSQL). Only counts are logged. A second run finds every membership
-    in place and adds nothing.
+    In the same transaction, the API keys these accounts held for that
+    organisation are revoked (revoke_keys_of_backfilled_accounts): they never
+    worked and must not start working now.
+
+    Rows are written with the model's column types, so the role is stored the
+    way the application stores it (the enum member name; a native enum type
+    on PostgreSQL). The log has counts only: the total, per organisation id,
+    the legacy administrators, the ambiguous accounts and the revoked keys.
+    Returns the number of memberships added (the runner logs it as
+    "Migration 2.14.0 completed (N changes)"). A second run finds every
+    membership in place and adds nothing.
     """
-    from models import TenantMembership, GlobalRole, PLACEHOLDER_EMAIL_SUFFIX
+    from models import TenantMembership, GlobalRole, UserConsent, PLACEHOLDER_EMAIL_SUFFIX
 
     if not (table_exists(db, 'users') and table_exists(db, 'tenants')
             and table_exists(db, 'tenant_memberships')):
@@ -1083,23 +1144,46 @@ def migrate_2_14_0(db):
     table = TenantMembership.__table__
     candidates_sql = membership_backfill_candidates_sql(db)
     # Only the columns the table has (an early database may lack the later ones)
-    optional = {name: value for name, value in (
-        ("joined_at", None), ("deletion_count", 0), ("ai_opt_out", False))
-        if column_exists(db, 'tenant_memberships', name)}
+    optional = [name for name in ("joined_at", "deletion_count", "ai_opt_out")
+                if column_exists(db, 'tenant_memberships', name)]
+    # Every existence check before the transaction opens: a check uses a
+    # connection of its own, which on a single shared connection (SQLite in
+    # memory) would end the transaction.
+    revoke_keys = can_revoke_api_keys(db)
+
     with db.engine.connect() as conn:
         # Typed columns, so created_at arrives as a datetime on SQLite too
         query = db.text(candidates_sql).columns(
-            users_id=db.Integer, tenant_id=db.Integer, created_at=db.DateTime, is_admin=db.Boolean)
-        candidates = conn.execute(query, {
+            users_id=sa.Integer, tenant_id=sa.Integer, created_at=sa.DateTime, is_admin=sa.Boolean,
+            has_membership=sa.Integer, ai_off=sa.Integer)
+        found = conn.execute(query, {
             "no": False,
             "placeholder": f"%{PLACEHOLDER_EMAIL_SUFFIX.lower()}",
+            "ai_consent": UserConsent.CONSENT_AI_PROCESSING,
         }).fetchall()
-        rows = []
-        for user_id, tenant_id, created_at, _ in candidates:
-            row = {"user_id": user_id, "tenant_id": tenant_id, "global_role": GlobalRole.USER}
-            for name, value in optional.items():
-                row[name] = (created_at or now) if name == "joined_at" else value
+
+        by_user = {}
+        for row in found:
+            by_user.setdefault(row.users_id, []).append(row)
+
+        rows, per_tenant, ambiguous, legacy_admins = [], {}, 0, 0
+        for matches in by_user.values():
+            if any(match.has_membership for match in matches):
+                continue  # already a member of (one of) its organisation(s)
+            if len(matches) > 1:
+                ambiguous += 1
+                continue
+            match = matches[0]
+            row = {"user_id": match.users_id, "tenant_id": match.tenant_id, "global_role": GlobalRole.USER}
+            values = {"joined_at": match.created_at or now, "deletion_count": 0,
+                      "ai_opt_out": bool(match.ai_off)}
+            for name in optional:
+                row[name] = values[name]
             rows.append(row)
+            per_tenant[match.tenant_id] = per_tenant.get(match.tenant_id, 0) + 1
+            if match.is_admin:
+                legacy_admins += 1
+
         if rows:
             # A lightweight table with only the columns written: the model's
             # own table would add its Python defaults for every other column,
@@ -1108,13 +1192,19 @@ def migrate_2_14_0(db):
             target = sa.table('tenant_memberships', *[
                 sa.column(name, table.c[name].type) for name in rows[0]])
             conn.execute(target.insert(), rows)
+        revoked = revoke_keys_of_backfilled_accounts(
+            db, conn, {(row["user_id"], row["tenant_id"]) for row in rows}, now) if revoke_keys else 0
         conn.commit()
 
     added = len(rows)
-    legacy_admins = sum(1 for row in candidates if row[3])
-    if added:
-        logger.info(f"Added {added} ordinary membership(s) for accounts without one "
-                    f"({legacy_admins} of them administrators by the legacy flag, which they keep)")
+    tenants = ", ".join(f"tenant {tenant_id}: {count}" for tenant_id, count in sorted(per_tenant.items()))
+    logger.info(f"Added {added} ordinary membership(s) for accounts without one"
+                f"{f' ({tenants})' if tenants else ''}; "
+                f"{legacy_admins} of them administrators by the legacy flag, which they keep")
+    if ambiguous:
+        logger.warning(f"Skipped {ambiguous} account(s) whose domain matches more than one organisation")
+    if revoked:
+        logger.info(f"Revoked {revoked} API key(s) that were refused because their owner had no membership")
     return added
 
 
