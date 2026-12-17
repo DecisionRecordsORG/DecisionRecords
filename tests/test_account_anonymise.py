@@ -31,7 +31,7 @@ import decision_comments
 import retention
 from models import (
     db, User, TenantMembership, AuditLog, LoginHistory, Inquiry, UserConsent, DomainApproval,
-    WebAuthnCredential, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment,
+    WebAuthnCredential, Subscription, SubscriptionSpace, ArchitectureDecision, DecisionHistory, DecisionComment,
     AccessRequest, RoleRequest, SetupToken, EmailVerification, SlackUserMapping, TeamsUserMapping,
     TeamsConversationReference, AIApiKey, AIInteractionLog, Tenant, RetentionErasure, RetentionRun,
 )
@@ -289,7 +289,7 @@ class TestContributionsAreKeptAsFormerMember:
     def test_rows_that_only_described_the_person_are_gone(self, after):
         user_id = after['zebedee'].id
 
-        for model in (TenantMembership, WebAuthnCredential, Subscription, SetupToken, RoleRequest,
+        for model in (TenantMembership, WebAuthnCredential, Subscription, SubscriptionSpace, SetupToken, RoleRequest,
                       SlackUserMapping, TeamsUserMapping):
             assert model.query.filter_by(user_id=user_id).count() == 0, model.__name__
         assert UserConsent.query.filter_by(user_id=user_id).count() == 2  # the choices stay, the IP goes

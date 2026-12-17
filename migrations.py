@@ -236,6 +236,15 @@ MIGRATIONS = [
         "description": "Add decision_comments.channel (where a comment was written)",
         "migrate": lambda db: migrate_2_12_0(db)
     },
+    # 2.12.0 (comments) and 2.13.0 (spaces) were built on parallel branches. The
+    # runner applies every version not yet recorded, in list order, and each
+    # touches only its own table, so a database may have received them in
+    # either order.
+    {
+        "version": "2.13.0",
+        "description": "Add subscriptions.space_scope and the subscription_spaces table",
+        "migrate": lambda db: migrate_2_13_0(db)
+    },
 ]
 
 
@@ -957,6 +966,34 @@ def migrate_2_12_0(db):
     if not table_exists(db, 'decision_comments'):
         return 0
     return 1 if add_column(db, 'decision_comments', 'channel', 'VARCHAR(20)') else 0
+
+
+def migrate_2_13_0(db):
+    """Migration for v2.13.0 - decision emails by space (notifications.py).
+
+    1. subscriptions.space_scope, a nullable VARCHAR(20), is added without a
+       database default, so no existing row is written. NULL reads as 'all',
+       which is what everyone had before: emails about decisions in every
+       space and in none.
+    2. The subscription_spaces table (SubscriptionSpace: user_id, space_id,
+       created_at, unique pair, both foreign keys ON DELETE CASCADE) is created
+       from the model, so it is the same as on a fresh database, on SQLite and
+       PostgreSQL. It starts empty.
+
+    A second run finds the column and the table and changes nothing. It does
+    not depend on 2.12.0 (decision_comments.channel) and runs before or after
+    it.
+    """
+    from models import SubscriptionSpace
+
+    changes = 0
+    if table_exists(db, 'subscriptions') and add_column(db, 'subscriptions', 'space_scope', 'VARCHAR(20)'):
+        changes += 1
+    if table_exists(db, 'users') and table_exists(db, 'spaces') and not table_exists(db, 'subscription_spaces'):
+        SubscriptionSpace.__table__.create(bind=db.engine, checkfirst=True)
+        logger.info("Created subscription_spaces table")
+        changes += 1
+    return changes
 
 
 def index_exists(db, index_name):
