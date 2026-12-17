@@ -640,6 +640,8 @@ def _account_text_rules():
         'decision_history': 'status decision_type event_type previous_status new_status changed_fields '
                             'channel client_ref_kind',
         'decision_relationships': 'relationship_type target_previous_status',
+        # The channel a comment was written through: the same fixed names as decision_history.channel
+        'decision_comments': 'channel',
         'it_infrastructure': 'type domain',
         'audit_logs': 'action_type target_entity',
         'ai_api_keys': 'key_hash key_prefix scopes',               # the key is revoked

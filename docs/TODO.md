@@ -94,7 +94,10 @@ Update rules:
 ## Product / UX
 
 - [ ] Decision text may contain a few stored tags (`p br b i u strong em ul ol li a code pre`, kept by `sanitize_text_field`). The web app shows them as formatting since the decision page change (2026-12-16; `frontend/src/app/components/shared/decision-text.ts`, list cards and search use the words without tags, the edit form shows the tags as typed). Slack, Teams, the Teams tab, notification emails, the MCP server and the AI REST API still pass the stored string on, so tags and escapes show there as typed. Decide per channel: convert to the channel's own formatting (Slack mrkdwn, Teams markdown) or strip to plain text.
-- [ ] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists.
+- [x] Add a visible comments UI flow for ADR comments in the main app, now that MCP comment support exists. Done on 2026-12-16: a Comments section on the decision page (`DecisionCommentsComponent`, `decision_comments.py`; see `docs/decision-lifecycle.md`, Comments).
+- [ ] Decide whether comments should notify anyone (the decision's owner, its subscribers, people who commented before) by email or in Slack and Teams. Today no channel notifies about comments; the comments change deliberately added none.
+- [ ] A deleted comment keeps its text in the database (soft delete) until its decision is removed or the organisation is erased. Decide whether the retention run should erase the text of comments deleted more than 30 days ago.
+- [ ] Comments written before migration `2.12.0` have no channel, so one written through MCP before then shows on the decision page as if it was written in the web app.
 - [ ] Review whether OAuth error states on the marketing site should also be surfaced as inline banners on first load.
 - [ ] History entries recorded through the `system` channel read "automatically"; say what did it (retention, organisation restore, a deleted superseding decision).
 
@@ -106,7 +109,7 @@ Update rules:
 - [x] Every successful web save sends the "edited" email, even one that changed only the owner, the spaces or the links. Send it only when the title or text changed, or say what changed. Done 2026-12-16: only for a title or text change.
 - [x] Decision emails were sent one SMTP connection per recipient, sequentially, in a request thread. Done 2026-12-16: one connection per batch, a 60-second budget, one sending thread per process with a bounded queue (`notifications.send_batch`, `DecisionMailer`).
 - [ ] Decision emails are queued in memory: a batch waiting or being sent is lost when the process stops, a batch longer than 60 seconds is cut short, and there is no retry. If organisations grow large or deploys become frequent, move sending to a durable queue.
-- [ ] `PUT /api/decisions/<id>` with only a different `space_ids` (the decision page sends it on every save) answers 200 without changing the spaces: `has_changes` in `api_update_decision` does not count a space change, so the route returns before `apply_decision_space_links`. Found 2026-12-16 while testing the "edited" email rule; not changed there.
+- [x] `PUT /api/decisions/<id>` with only a different `space_ids` (the decision page sends it on every save) answers 200 without changing the spaces: `has_changes` in `api_update_decision` does not count a space change, so the route returns before `apply_decision_space_links`. Found 2026-12-16 while testing the "edited" email rule; not changed there. Fixed on 2026-12-16 with the comments change: a spaces change counts as a change (an edit that changed the spaces, no "edited" email), and a list that is not space ids gets 400 (`tests/test_decision_update_spaces.py`).
 - [ ] Recipients of decision emails are matched by `User.sso_domain`, not by membership: a member whose account has another domain gets none (see `docs/emails.md`, known limits).
 - [ ] The owner email ("assigned to you") is sent only from the web app, not when the owner is set from Slack, Teams, MCP or the AI REST API.
 - [ ] The emails have not been looked at in real mail clients (Gmail, Outlook, Apple Mail, dark mode). Do it once and note the result in `docs/emails.md`.

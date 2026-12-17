@@ -251,6 +251,7 @@ def build_personal_data_export(user):
         'decision_id': comment.decision_id,
         'decision_title': title,
         'body': comment.body,
+        'channel': comment.channel,
         'created_at': _iso(comment.created_at),
         'updated_at': _iso(comment.updated_at),
         'deleted_at': _iso(comment.deleted_at),

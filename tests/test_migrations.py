@@ -1190,10 +1190,91 @@ def test_welcome_column_and_stamps_are_committed_together_on_postgresql() -> Non
     assert events[2:] == ["COMMIT"]
 
 
+# ==================== decision_comments.channel (2.12.0) ====================
+
+def _drop_comment_channel_column() -> None:
+    db.session.remove()
+    with db.engine.connect() as conn:
+        conn.execute(db.text("ALTER TABLE decision_comments DROP COLUMN channel"))
+        conn.commit()
+
+
+def test_startup_adds_the_comment_channel_column(tmp_path: Path) -> None:
+    from migrations import column_exists, run_migrations
+
+    db_path = tmp_path / "comment-channel.db"
+    app_module, test_app = load_test_app(
+        secret_key="migration-comment-channel", database_url=f"sqlite:///{db_path}"
+    )
+
+    with test_app.app_context():
+        app_module._db_initialized = False
+        app_module.init_database()
+        assert column_exists(db, "decision_comments", "channel")
+
+        # As 2.11.0 left it: no column, and 2.12.0 not recorded
+        _drop_comment_channel_column()
+        with db.engine.connect() as conn:
+            conn.execute(db.text("DELETE FROM schema_migrations WHERE version = '2.12.0'"))
+            conn.commit()
+        assert not column_exists(db, "decision_comments", "channel")
+
+        app_module._db_initialized = False
+        app_module.init_database()
+
+        assert column_exists(db, "decision_comments", "channel")
+        versions = {row[0] for row in db.session.execute(db.text("SELECT version FROM schema_migrations"))}
+        assert "2.12.0" in versions
+        assert run_migrations(db) == 0
+
+        db.session.remove()
+        db.drop_all()
+        app_module._db_initialized = False
+
+
+def test_comment_channel_migration_on_the_fixture_database(app) -> None:
+    """On the fixture database (PostgreSQL in CI): the column is added once, existing rows keep NULL."""
+    from migrations import column_exists, migrate_2_12_0
+    from models import ArchitectureDecision, DecisionComment, Tenant
+
+    tenant = Tenant(domain="channel.test", name="Channel")
+    db.session.add(tenant)
+    db.session.flush()
+    decision = ArchitectureDecision(title="T", context="", decision="", consequences="",
+                                    domain="channel.test", tenant_id=tenant.id, decision_number=1)
+    db.session.add(decision)
+    db.session.commit()
+    decision_id, tenant_id = decision.id, tenant.id
+
+    _drop_comment_channel_column()
+    assert not column_exists(db, "decision_comments", "channel")
+    with db.engine.connect() as conn:
+        conn.execute(db.text(
+            "INSERT INTO decision_comments (decision_id, tenant_id, body, created_at, updated_at) "
+            "VALUES (:d, :t, 'Older comment', :now, :now)"
+        ), {"d": decision_id, "t": tenant_id, "now": datetime(2026, 11, 1, 9, 0, 0)})
+        conn.commit()
+
+    assert migrate_2_12_0(db) == 1
+    assert column_exists(db, "decision_comments", "channel")
+    assert migrate_2_12_0(db) == 0
+    db.session.expire_all()
+    assert DecisionComment.query.filter_by(body="Older comment").one().channel is None
+
+
+def test_comment_channel_migration_does_nothing_without_the_table() -> None:
+    from unittest.mock import MagicMock, patch
+    from migrations import migrate_2_12_0
+
+    with patch("migrations.table_exists", return_value=False), patch("migrations.add_column") as add_column:
+        assert migrate_2_12_0(MagicMock()) == 0
+    add_column.assert_not_called()
+
+
 # ==================== Decision emails by space (2.13.0) ====================
 
 def _undo_space_notifications_schema() -> None:
-    """As 2.11.0 left it: no subscriptions.space_scope, no subscription_spaces table."""
+    """As 2.12.0 left it: no subscriptions.space_scope, no subscription_spaces table."""
     from models import SubscriptionSpace
 
     db.session.remove()

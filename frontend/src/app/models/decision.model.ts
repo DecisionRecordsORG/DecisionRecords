@@ -199,6 +199,28 @@ export interface Decision {
   incoming_relationships?: DecisionRelationship[];
   // What the signed-in user may do with the status and the text (GET /api/decisions/<id> and the write routes)
   status_rules?: StatusRules;
+  // Comments that have not been deleted: the count on the list, the comments themselves on the
+  // single decision (GET /api/decisions/<id>), oldest first
+  comment_count?: number;
+  comments?: DecisionComment[];
+}
+
+/** Where a comment was written; null for comments older than the field. */
+export type CommentChannel = 'web' | 'slack' | 'teams' | 'mcp' | 'api' | 'system';
+
+/** A comment on a decision, as GET/POST /api/decisions/<id>/comments return it. */
+export interface DecisionComment {
+  id: number;
+  decision_id: number;
+  // Stored escaped, as decision text is: shown through decodeEntities, never as HTML
+  body: string;
+  // The author's name (never an email address)
+  author: string;
+  user_id: number | null;
+  channel: CommentChannel | null;
+  created_at: string;
+  // Whether the signed-in person may delete it: its author, or an admin or steward
+  can_delete?: boolean;
 }
 
 /** A decision whose supersedes link points at this one. */
