@@ -272,10 +272,62 @@ class TestOnePlace:
             owner_id=people['tomas'].id)
         db.session.rollback()
 
+        # The rollback itself empties the queue, before anything reads it
+        assert decision_lifecycle.take_owner_changes() == []
         notifications.notify_owner_changes(db)
+        assert owner_emails(sent) == []
+
+    def test_a_rolled_back_change_of_a_saved_decision_is_forgotten(self, sent, people):
+        tenant = organisation()
+        decision = decision_lifecycle.create_decision(
+            domain=ACME, tenant_id=tenant.id, title='T', actor=people['priya'], channel='web').decision
+        db.session.commit()
+        decision_lifecycle.set_owner(decision, actor=people['priya'], owner_id=people['tomas'].id)
+        db.session.rollback()
+
+        assert decision_lifecycle.take_owner_changes() == []
+
+    @pytest.mark.parametrize('channel', ['slack', 'teams', 'mcp', 'api'])
+    def test_outside_the_web_app_an_address_only_owner_is_not_emailed(self, sent, people, channel):
+        """Slack's owner picker records a person of another company (a Slack Connect channel)
+        by their address: they are not told about the decision."""
+        tenant = organisation()
+        decision = decision_lifecycle.create_decision(
+            domain=ACME, tenant_id=tenant.id, title='T', actor=people['priya'], channel=channel,
+            owner_email='ana@partner.example').decision
+        db.session.commit()
+
+        notifications.notify_decision_event(db, decision, 'created', channel=channel)
+
+        assert decision.owner_email == 'ana@partner.example'  # recorded all the same
+        assert owner_emails(sent) == []
+
+    @pytest.mark.parametrize('channel', ['slack', 'teams'])
+    def test_outside_the_web_app_an_account_without_a_membership_is_not_emailed(self, sent, people, channel):
+        tenant = organisation()
+        stranger = User(email=f'stranger@{ACME}', sso_domain=ACME, auth_type='local')
+        stranger.set_name(full_name='Sam Stranger')
+        db.session.add(stranger)
+        db.session.commit()
+        decision = decision_lifecycle.create_decision(
+            domain=ACME, tenant_id=tenant.id, title='T', actor=people['priya'], channel=channel,
+            owner_id=stranger.id).decision
+        db.session.commit()
+
+        notifications.notify_decision_event(db, decision, 'created', channel=channel)
 
         assert owner_emails(sent) == []
-        assert decision_lifecycle.take_owner_changes() == []
+
+    def test_in_the_web_app_a_typed_address_is_emailed(self, sent, people):
+        tenant = organisation()
+        decision_lifecycle.create_decision(
+            domain=ACME, tenant_id=tenant.id, title='T', actor=people['priya'], channel='web',
+            owner_email='ana@partner.example')
+        db.session.commit()
+
+        notifications.notify_owner_changes(db)
+
+        assert [email['to'] for email in owner_emails(sent)] == ['ana@partner.example']
 
     def test_setting_the_same_owner_queues_nothing(self, sent, people):
         tenant = organisation()

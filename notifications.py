@@ -1246,10 +1246,11 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
     the commit; notify_owner_changes does, for every channel. Returns True when
     the email was handed over.
 
-    Not sent to the person who made the change (`assigned_by`), nor to an owner
-    whose account switched "Email notifications" off, is anonymised, deleted or
-    waiting for deletion, or is a Teams placeholder account. An owner named by
-    address alone has no account and no switch, so it is sent.
+    Not sent to an owner whose account switched "Email notifications" off, is
+    anonymised, deleted or waiting for deletion, or is a Teams placeholder account.
+    An owner named by address alone has no account and no switch, so it is sent.
+    Whether to send at all (not to the person who made the change, not to an
+    address-only owner named outside the web app) is notify_owner_changes' rule.
 
     Args:
         email_config: Email configuration to use for sending
@@ -1269,8 +1270,6 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
     address = (owner_email or '').strip()
     if not address or address.lower().endswith(PLACEHOLDER_EMAIL_SUFFIX):
         return False
-    if assigned_by is not None and (assigned_by.email or '').strip().lower() == address.lower():
-        return False  # nobody is emailed about their own change
     recipient = User.query.filter(sa.func.lower(User.email) == address.lower()).first()
     if recipient is not None and (recipient.is_anonymized or recipient.deleted_at is not None
                                   or recipient.deletion_requested_at is not None):
@@ -1291,10 +1290,13 @@ def notify_owner_changes(db, base_url=None):
     this transaction (decision_lifecycle queues it: a create with an owner, or
     `set_owner`), once per decision, from any channel. Not sent when the owner's
     address is where it started, nor to the person who made the change, however
-    they were named (as a member or by their own address). Never raises.
+    they were named (as a member or by their own address). Outside the web app the
+    owner is emailed only when they are a member of the decision's organisation:
+    Slack's owner picker records a person of another company (a Slack Connect
+    channel) by their address, and they are not told about the decision. Never raises.
     """
     import decision_lifecycle
-    from models import ArchitectureDecision, User
+    from models import ArchitectureDecision, TenantMembership, User
 
     for change in decision_lifecycle.take_owner_changes():
         try:
@@ -1309,6 +1311,11 @@ def notify_owner_changes(db, base_url=None):
                                       or (actor.email or '').strip().lower() == address):
                 continue
             owner = db.session.get(User, decision.owner_id) if decision.owner_id is not None else None
+            if change.channel != decision_lifecycle.CHANNEL_WEB:
+                tenant_id = decision_tenant_id(decision)
+                if owner is None or tenant_id is None or TenantMembership.query.filter_by(
+                        user_id=owner.id, tenant_id=tenant_id).first() is None:
+                    continue  # only a member of the organisation, outside the web app
             if owner is not None:
                 to_email, owner_name = owner.email, (owner.get_full_name() or None)
             else:

@@ -357,10 +357,15 @@ _PENDING_OWNER_CHANGES = 'decision_lifecycle_owner_changes'
 @dataclass
 class OwnerChange:
     """A decision whose owner was set in this transaction: the owner's address before
-    the first change (lower case, or None), and who made the last change."""
+    the first change (lower case, or None), who made the last change, and the channel
+    it was made in. Only an owner set in the web app may be emailed at an address that
+    is not a member of the decision's organisation (notifications.notify_owner_changes):
+    a person typed it there on purpose, while Slack's owner picker can name someone of
+    another company in a shared channel."""
     decision_id: int
     previous_address: Optional[str]
     actor_id: Optional[int] = None
+    channel: str = CHANNEL_WEB
 
 
 def owner_address(decision) -> Optional[str]:
@@ -376,13 +381,14 @@ def owner_address(decision) -> Optional[str]:
     return address or None
 
 
-def _queue_owner_change(decision, previous_address, actor):
+def _queue_owner_change(decision, previous_address, actor, channel):
     pending = db.session.info.setdefault(_PENDING_OWNER_CHANGES, {})
     actor_id = actor.id if actor is not None else None
     if decision.id in pending:
         pending[decision.id].actor_id = actor_id
+        pending[decision.id].channel = channel
     else:
-        pending[decision.id] = OwnerChange(decision.id, previous_address, actor_id)
+        pending[decision.id] = OwnerChange(decision.id, previous_address, actor_id, channel)
 
 
 def take_owner_changes() -> List[OwnerChange]:
@@ -396,7 +402,7 @@ def take_owner_changes() -> List[OwnerChange]:
     return list(pending.values())
 
 
-def set_owner(decision, *, actor, owner_id=None, owner_email=None) -> bool:
+def set_owner(decision, *, actor, owner_id=None, owner_email=None, channel=CHANNEL_WEB) -> bool:
     """Make `owner_id` (a member) and `owner_email` (an address) the decision's owner,
     and queue the "assigned to you" email for after the commit.
 
@@ -410,7 +416,7 @@ def set_owner(decision, *, actor, owner_id=None, owner_email=None) -> bool:
     decision.owner_id = owner_id
     decision.owner_email = owner_email or None
     db.session.flush()
-    _queue_owner_change(decision, previous, actor)
+    _queue_owner_change(decision, previous, actor, channel)
     return True
 
 
@@ -1002,7 +1008,7 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
         _link_default_space(record, actor_id)
     db.session.flush()
     if record.owner_id is not None or record.owner_email:
-        _queue_owner_change(record, None, actor)
+        _queue_owner_change(record, None, actor, channel)
     return Outcome(decision=record, changed=True, event_type=EVENT_CREATED, created=True,
                    history_entry=entry)
 

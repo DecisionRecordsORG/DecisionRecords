@@ -7,7 +7,9 @@ Owner email ("assigned to you"): every channel hands over to the one function
 (`notifications.notify_owner_changes`, through `notify_decision_event` after the
 commit). A colleague chosen as owner in Slack's owner picker or Teams' People
 Picker is emailed once; the creator as owner (Teams fills it in by itself;
-Slack when the person picks themselves) is never emailed. The MCP server and
+Slack when the person picks themselves) is never emailed. A person picked in
+Slack who is not a member of the organisation (Slack Connect: someone at
+another company) is recorded as owner and not emailed. The MCP server and
 the AI REST API cannot name an owner, so they never send one.
 
 Default space: a decision created in Slack, through MCP or through the AI REST
@@ -161,6 +163,24 @@ class TestSlack:
         assert owner_emails(sent) == [slack['colleague'].email]
         [email] = [email for email in sent if 'assigned to you' in email['subject'].lower()]
         assert 'Cara Creator made you the owner' in email['text']
+
+    def test_a_member_picked_by_their_slack_address_is_emailed_once(self, slack, sent):
+        """Not yet linked in Slack: found by the address on their Slack profile."""
+        slack['service'].client.users_info.return_value = {
+            'ok': True, 'user': {'profile': {'email': slack['colleague'].email.upper()}}}
+        self._create(slack, owner='U9')
+        assert only_decision().owner_id == slack['colleague'].id
+        assert owner_emails(sent) == [slack['colleague'].email]
+
+    def test_a_person_of_another_company_picked_as_owner_is_recorded_and_not_emailed(self, slack, sent):
+        """A Slack Connect channel: the person picked has no account in the organisation."""
+        slack['service'].client.users_info.return_value = {
+            'ok': True, 'user': {'profile': {'email': 'guest@partner.example'}}}
+        self._create(slack, owner='U9')
+        decision = only_decision()
+        assert decision.owner_id is None and decision.owner_email == 'guest@partner.example'
+        assert owner_emails(sent) == []
+        assert all(email['to'] != 'guest@partner.example' for email in sent)
 
     def test_picking_yourself_sends_no_owner_email(self, slack, sent):
         self._create(slack, owner='U0')
