@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-17-ee-pointer-search"
+title = "Advance the ee pointer: Slack, Teams and the AI interfaces search through the shared decision search"
+summary = "Pointer and documentation. The private submodule now carries the Enterprise half of the search fix (Slack, the Slack AI assistant, the Teams bot, the MCP server and the AI REST API use decision_search.py, so a query such as R&D matches stored text; Slack escapes the echoed query). docs/TODO.md: one entry recorded, decisions created through Slack, the MCP server and the AI REST API are in no space, so people who chose spaces for their decision emails do not hear about them. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"

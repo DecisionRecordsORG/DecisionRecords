@@ -102,6 +102,7 @@ Update rules:
 
 ## Emails (found while documenting them on 2026-12-16; see `docs/emails.md`)
 
+- [ ] Decisions created through Slack, the MCP server and the AI REST API are in no space, so someone who chose "Only the spaces I choose" for decision emails (2026-12-17) never hears about them. Put such decisions in the organisation's default space when they are created, or let those channels name a space.
 - [x] The verification email and a set-up link a person asks for fall back to any enabled email settings when there are no system settings, which can be another organisation's server. Send these with the system settings only, and say so on the page when none are configured. Done 2026-12-16: every system email uses `notifications.system_email_config()` (system settings, or the only organisation's own on a single-organisation installation).
 - [x] Contact, feedback and sponsorship messages are sent with the first enabled email settings of any kind. Use the system settings only. Done 2026-12-16.
 - [x] A person gets no decision emails until they save their notification preferences once, because only that creates their `Subscription` row. Decide the default (the profile switch says emails are on by default) and make the code match it. Done 2026-12-16: no row means `Subscription.DEFAULTS` (new decisions and status changes on, edits off), read at send time; the profile page shows the same.
