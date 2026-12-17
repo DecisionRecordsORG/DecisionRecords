@@ -193,6 +193,11 @@ def complete_setup_and_login(user):
     user.last_login = datetime.now(timezone.utc)
     db.session.commit()
 
+    # A missing membership of the person's own organisation is added now
+    # (setting a password or a first passkey from a set-up link)
+    from governance import repair_own_membership_on_sign_in
+    repair_own_membership_on_sign_in(user)
+
     logger.info(f"Setup completed for user {user.email} - full session created")
 
 
@@ -384,7 +389,8 @@ def authenticate_master(username, password):
     return None
 
 
-def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, last_name=None):
+def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, last_name=None,
+                       commit=True):
     """Get existing user or create a new one after SSO authentication.
 
     Args:
@@ -394,6 +400,8 @@ def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, la
         sso_domain: User's domain for multi-tenancy
         first_name: Optional first name (preferred over parsing from name)
         last_name: Optional last name (preferred over parsing from name)
+        commit: False to flush instead, so that the caller commits the account
+            together with what it adds (the OIDC callback adds the membership)
     """
     from models import db, User
 
@@ -414,7 +422,10 @@ def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, la
             user.set_name(first_name=first_name, last_name=last_name)
         elif name and user.name != name:
             user.set_name(full_name=name)
-        db.session.commit()
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
         # The same object may be returned again in one session: not new now
         user.created_by_sign_in = False
     else:
@@ -436,7 +447,10 @@ def get_or_create_user(email, name, sso_subject, sso_domain, first_name=None, la
         elif name:
             user.set_name(full_name=name)
         db.session.add(user)
-        db.session.commit()
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
         # Read by callers that tell the operator about new accounts
         # (signup_emails.account_created) once the organisation is settled
         user.created_by_sign_in = True

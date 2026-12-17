@@ -365,6 +365,10 @@ def _members(tenant):
             continue
         if membership is not None:
             role = _enum(membership.global_role)
+            if role == 'user' and user.is_admin:
+                # An administrator by the legacy flag (auth.is_tenant_admin)
+                # whose membership was added as an ordinary member (2.14.0)
+                role = 'admin'
             joined = membership.joined_at or user.created_at
         else:
             # An older account without a membership row: its role is the legacy flag

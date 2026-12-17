@@ -25,7 +25,9 @@ from models import SlackWorkspace, SlackUserMapping, TeamsWorkspace, TeamsUserMa
 from datetime import datetime, timedelta, timezone
 import signup_emails
 from auth import login_required, admin_required, get_current_user, set_session_expiry, start_user_session, complete_setup_and_login, mark_social_sign_in, get_or_create_user, get_oidc_config, extract_domain_from_email, is_master_account, authenticate_master, master_required, steward_or_admin_required, get_current_tenant, get_current_membership
-from governance import log_admin_action
+from governance import log_admin_action, ensure_own_organisation_membership
+from governance import ensure_membership as governance_ensure_membership, normalised_domain
+from governance import repair_own_membership_on_sign_in, own_organisation
 from data_export import build_personal_data_export
 import decision_templates
 import retention
@@ -1536,6 +1538,7 @@ def api_tenant_login():
     start_user_session(user, is_admin=False)  # 8 hours default for regular users
     user.last_login = datetime.now(timezone.utc)
     db.session.commit()
+    repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Login successful',
@@ -1731,7 +1734,11 @@ def sso_callback():
             return user_limit_redirect(sso_config.domain)
 
         # Get or create user
-        user = get_or_create_user(email, name, subject, sso_config.domain)
+        # The account and its membership of the organisation are committed
+        # together; a later sign-in adds a membership that is missing
+        user = get_or_create_user(email, name, subject, sso_config.domain, commit=False)
+        ensure_own_organisation_membership(user)
+        db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
             signup_emails.account_created(user, 'sso')
 
@@ -2093,13 +2100,10 @@ def slack_oidc_callback():
             # Create membership with appropriate role
             # First user becomes provisional admin
             role = GlobalRole.PROVISIONAL_ADMIN if is_first_user else GlobalRole.USER
-            membership = TenantMembership(
-                user_id=user.id,
-                tenant_id=tenant.id,
-                global_role=role
-            )
-            db.session.add(membership)
-            logger.info(f"Created TenantMembership for Slack OIDC user {email} in tenant {domain} with role {role.value}")
+            # The shared helper: also keeps an "AI Processing off" choice and
+            # revokes API keys that were refused without a membership
+            membership = governance_ensure_membership(user, tenant, role=role)
+            logger.info(f"Created TenantMembership for Slack OIDC user {user.id} in tenant {tenant.id} with role {role.value}")
 
         db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
@@ -2437,13 +2441,10 @@ def google_oauth_callback():
             # Create membership with appropriate role
             # First user becomes provisional admin
             role = GlobalRole.PROVISIONAL_ADMIN if is_first_user else GlobalRole.USER
-            membership = TenantMembership(
-                user_id=user.id,
-                tenant_id=tenant.id,
-                global_role=role
-            )
-            db.session.add(membership)
-            logger.info(f"Created TenantMembership for Google OAuth user {email} in tenant {domain} with role {role.value}")
+            # The shared helper: also keeps an "AI Processing off" choice and
+            # revokes API keys that were refused without a membership
+            membership = governance_ensure_membership(user, tenant, role=role)
+            logger.info(f"Created TenantMembership for Google OAuth user {user.id} in tenant {tenant.id} with role {role.value}")
 
         db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
@@ -4411,8 +4412,11 @@ def api_get_current_user():
                 'global_role': membership.global_role.value,
                 'joined_at': membership.joined_at.isoformat() if membership.joined_at else None
             }
-            # Update is_admin based on membership role for v1.5 governance
-            user_dict['is_admin'] = membership.is_admin
+            # Update is_admin based on membership role for v1.5 governance. The
+            # legacy users.is_admin column still makes an administrator
+            # (auth.is_tenant_admin), also for an account whose membership was
+            # added later as an ordinary member (migration 2.14.0).
+            user_dict['is_admin'] = membership.is_admin or bool(user.is_admin)
             # Add tenant maturity info for UI to decide what to show
             user_dict['tenant_info'] = {
                 'id': tenant.id,
@@ -4605,9 +4609,9 @@ def api_dismiss_admin_onboarding():
     user = g.current_user
     # The dialog is shown to whoever /api/user/me reports as is_admin: the role
     # on the membership (admin, provisional admin or steward), or the legacy
-    # column for an account without a membership. The same people dismiss it.
+    # column. The same people dismiss it.
     membership = user.get_membership()
-    shown_as_admin = membership.is_admin if membership else bool(user.is_admin)
+    shown_as_admin = bool(membership and membership.is_admin) or bool(user.is_admin)
     if not shown_as_admin:
         return jsonify({'error': 'Not an admin'}), 403
 
@@ -4954,8 +4958,16 @@ def api_get_user_consents():
 
 
 def _own_membership(user):
-    """The person's membership of their own organisation, or None."""
+    """The person's membership of their own organisation, or None.
+
+    The organisation whose domain is exactly the account's; failing that, the
+    one the membership paths and migration 2.14.0 chose by comparing domains
+    without case or surrounding spaces (governance.own_organisation), so the
+    AI Processing switch reaches the membership they were given.
+    """
     tenant = Tenant.query.filter_by(domain=user.sso_domain).first() if user.sso_domain else None
+    if tenant is None:
+        tenant = own_organisation(user)
     if tenant is None:
         return None
     return TenantMembership.query.filter_by(user_id=user.id, tenant_id=tenant.id).first()
@@ -6396,8 +6408,11 @@ def get_tenant_user_count(domain):
     """Number of accounts that count towards a tenant's user limit.
 
     An account counts when it belongs to the tenant: it has a membership, or it
-    was created for the tenant's domain and has no membership yet (accounts
-    admitted through an access request get no membership row). Anonymised
+    was created for the tenant's domain. Every admitting path adds the
+    membership (governance.ensure_own_organisation_membership, and migration
+    2.14.0 for older accounts), but the domain still counts accounts without
+    one, such as one waiting for deletion. The two conditions are joined with
+    OR over users, so an account that meets both counts once. Anonymised
     accounts keep their domain but have left the tenant, so they do not count.
     """
     belongs = User.sso_domain == domain
@@ -7290,6 +7305,7 @@ def api_direct_signup():
         start_user_session(user, is_admin=False)  # 8 hours default for regular users
         user.last_login = datetime.now(timezone.utc)
         db.session.commit()
+        repair_own_membership_on_sign_in(user)
         redirect_url = f'/{domain}'
         setup_passkey = False
 
@@ -7422,6 +7438,10 @@ def api_verify_email(token):
             user.email_verified = True
             if verification.name:
                 user.name = verification.name
+            # An account that already existed (created by a path that gave it
+            # no membership) becomes a member of its own organisation now
+            if normalised_domain(user.sso_domain) == normalised_domain(verification.domain):
+                ensure_own_organisation_membership(user)
 
         db.session.commit()
         if is_new_user:
@@ -7616,6 +7636,8 @@ def api_submit_access_request():
         new_user.set_name(first_name=first_name, last_name=last_name)
         db.session.add(new_user)
         db.session.flush()  # Get the user ID before creating token
+        # An ordinary member of the organisation, in the same commit as the account
+        new_membership = ensure_own_organisation_membership(new_user)
 
         # Generate setup token for the new user
         setup_token = SetupToken.create_for_user(new_user)
@@ -7652,6 +7674,8 @@ def api_submit_access_request():
         app.logger.warning(
             f"Setup email for {email} could not be sent - access request for {domain} held for administrator approval")
         db.session.delete(setup_token)
+        if new_membership is not None:
+            db.session.delete(new_membership)
         db.session.delete(new_user)
         db.session.commit()
         pending_message = (
@@ -8100,6 +8124,10 @@ def api_approve_access_request(request_id):
         access_request.status = 'approved'
         access_request.processed_by_id = g.current_user.id if not is_master_account() else None
         access_request.processed_at = datetime.now(timezone.utc)
+        # Approved into the organisation: a member of it (decision emails go
+        # by membership), unless the account belongs to another domain
+        if normalised_domain(existing_user.sso_domain) == normalised_domain(access_request.domain):
+            ensure_own_organisation_membership(existing_user)
         db.session.commit()
 
         # Generate setup token for existing user if they don't have credentials
@@ -8135,6 +8163,8 @@ def api_approve_access_request(request_id):
     new_user.set_name(full_name=access_request.name)
     db.session.add(new_user)
     db.session.flush()  # Get the user ID before creating token
+    # An ordinary member of the organisation, in the same commit as the account
+    ensure_own_organisation_membership(new_user)
 
     # Update request status
     access_request.status = 'approved'
@@ -8913,6 +8943,7 @@ def api_webauthn_register_verify():
     else:
         # Standard registration - log the user in
         start_user_session(user, is_admin=False)  # 8 hours default for regular users
+        repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Registration successful',
@@ -9006,6 +9037,7 @@ def api_webauthn_auth_verify():
 
     # Log the user in
     start_user_session(user, is_admin=False)  # 8 hours default for regular users
+    repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Authentication successful',

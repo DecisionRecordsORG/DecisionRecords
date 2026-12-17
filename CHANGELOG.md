@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Every admitted account is a member of its organisation
+
+- Decision emails go by membership, and some working accounts had none: people admitted through an access request (approved by an administrator or automatically), accounts created or signed in through the organisation's own SSO (OIDC), email sign-up for an address that already had an account, people the Teams bot knew from an older mapping, and older accounts. They would have stopped receiving decision emails. These paths now add an ordinary membership in the same commit as the account (`governance.ensure_own_organisation_membership`; Google, Slack, Microsoft and email sign-up already did), and password and passkey sign-in, set-up links, passkey registration and direct sign-up add one that is missing, after the sign-in's own commit and without ever failing it. They leave out the same accounts as the migration (anonymised, deleted, waiting for deletion, Teams placeholders)
+- Start-up migration `2.14.0` adds an ordinary membership for each existing account that has none: not anonymised, deleted, waiting for deletion or a Teams placeholder, and only where the account's domain is the domain of exactly one organisation that is not deleted. An organisation whose domain is exactly the account's is chosen; otherwise domains are compared trimmed of spaces and in lower case, and an account whose domain then matches two organisations is skipped and counted. Accounts matched only that way are counted in the log: most pages still find the organisation by the exact domain (see `docs/TODO.md`). The start-up log has counts only: the total, the number per organisation id, the legacy administrators, the skipped accounts and the revoked keys
+- The role added is always the ordinary member role. An account that is an administrator by the older `users.is_admin` flag keeps that flag and stays an administrator: `/api/user/me` (and so the admin pages in the web app), the admin onboarding dialog and the organisation export now honour the flag when the membership role is ordinary, as `auth.is_tenant_admin` already did. Nobody is given an administrator or steward role on the membership
+- A person who switched "AI Processing" off while they had no membership keeps that choice: the new membership starts with `ai_opt_out` set (the choice was stored as a withdrawn consent), in the migration and in every path that creates a membership
+- API keys that were refused because their owner had no membership do not start working: when a membership is created for a person who had none (by the migration or by any path), their unrevoked, unexpired keys for that organisation are revoked (`revoked_at`, so retention deletes them later). The person can create a new key. Keys created once the person is a member are not touched
+- What changes for people who gain a membership:
+  - they receive decision emails (new decisions, status changes, owner assignments) by their notification preferences;
+  - API keys work for keys they create from now on; older keys, which never worked, are revoked;
+  - Slack links their Slack account by email, and they can change a status from Slack;
+  - they can request a steward or admin role;
+  - their profile shows a role (member), and the AI Processing switch is saved;
+  - an application can ask for their consent for their organisation (when connecting apps by sign-in is switched on);
+  - member counts go up, and a very new organisation may reach "mature" sooner (it counts members), which turns provisional administrators into administrators
+- The user limit is unchanged: an account counts once, by its domain or its membership
+
 ### Decision emails: members by membership, the owner email from every channel, the type, the default space
 
 - Decision emails go to the members of the decision's organisation, by their membership (`tenant_memberships`), whatever the domain of their address. Before, they went to the accounts whose sign-in domain was the decision's domain: a member with an address at another domain got nothing, and an account of the domain without a membership (an access request waiting) could get them. Someone whose membership is removed gets nothing. Every earlier exclusion stays (the person who made the change, anonymised, deleted and deletion-requested accounts, Teams placeholder addresses, the switches), and one query still chooses every recipient
