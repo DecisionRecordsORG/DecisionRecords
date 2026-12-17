@@ -971,10 +971,13 @@ class DecisionMailer:
             self._thread.start()
 
     def _run(self):
+        # The queue this thread serves, read once: after a fork the mailer gets a
+        # new queue, and this thread must not call task_done() on that one
+        q = self._queue
         while True:
-            item = self._queue.get()
+            item = q.get()
             if item is _STOP_WORKER:
-                self._queue.task_done()
+                q.task_done()
                 return
             settings, messages = item
             try:
@@ -982,7 +985,7 @@ class DecisionMailer:
             except Exception as e:  # pragma: no cover - send_batch handles its own errors
                 logger.error(f"Decision email batch failed: {type(e).__name__}")
             finally:
-                self._queue.task_done()
+                q.task_done()
 
 
 DECISION_MAILER = DecisionMailer()

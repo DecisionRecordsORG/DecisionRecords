@@ -354,6 +354,9 @@ class TestMailer:
         assert len(connection.sent) == 4
 
     def test_a_forked_process_starts_its_own_worker(self, monkeypatch):
+        import threading
+        raised = []
+        monkeypatch.setattr(threading, 'excepthook', lambda args: raised.append(args.exc_value))
         mailer = DecisionMailer(queue_size=5, sender=lambda settings, messages: None)
         mailer.submit(SETTINGS, batch(1))
         assert mailer.wait_until_idle(5)
@@ -369,6 +372,8 @@ class TestMailer:
         parent_queue.put(notifications._STOP_WORKER)
         first.join(5)
         assert not first.is_alive()
+        # Each thread called task_done() only on the queue it serves
+        assert raised == []
 
     def test_stop_ends_the_thread_after_the_queued_batches(self):
         handled = []

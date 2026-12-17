@@ -6,6 +6,7 @@ Sanitising is idempotent, so text a caller already sanitised (the web route
 does) is stored unchanged: `&amp;` does not become `&amp;amp;`, and a save of
 unchanged text is no change (no history entry, no "edited" email).
 """
+import re
 import sys
 
 import pytest
@@ -13,6 +14,10 @@ import pytest
 import decision_lifecycle as lifecycle
 from models import db, ArchitectureDecision, DecisionHistory
 from tests.test_api_integration import api_app, test_tenant, test_user, user_client  # noqa: F401  (fixtures)
+from security import ALLOWED_TAGS
+
+TAG_NAME = re.compile(r'</?([a-zA-Z][a-zA-Z0-9]*)')
+CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 
 SAMPLES = [
     'R&D',
@@ -76,16 +81,58 @@ class TestSanitisingIsIdempotent:
         import random
         from security import sanitize_string
         tokens = ['&', '<b>', '</b>', '<i>', 'x', ' ', '&amp;', '<', '>', '<a href="https://e.com">', '</a>',
-                  '<script>', '&lt;', 'é', '<p>', '<br>', '<ul><li>', '&#39;', '"', '<!-- c -->', '&copy;']
+                  '<script>', '&lt;', 'é', '<p>', '<br>', '<ul><li>', '&#39;', '"', '<!-- c -->', '&copy;',
+                  '\x0c', '\x0b', '\x00', '\t', '\n', '<pre>', '<table>', '<v>', '<!>', '<b><i><u>' * 4,
+                  '<ol><li><code>' * 3, '<em><strong>' * 5]
         rnd = random.Random(2026)
         for _ in range(3000):
             text = ''.join(rnd.choice(tokens) for _ in range(rnd.randint(0, 30)))
-            limit = rnd.randint(1, 60)
+            limit = rnd.randint(1, 120)
             for html in (True, False):
                 once = sanitize_string(text, max_length=limit, allow_html=html, strip_all_tags=not html)
                 assert len(once) <= limit, (text, limit, html)
                 again = sanitize_string(once, max_length=limit, allow_html=html, strip_all_tags=not html)
                 assert again == once, (text, limit, html)
+                assert set(TAG_NAME.findall(once)) <= (set(ALLOWED_TAGS) if html else set()), (text, once)
+                assert not CONTROL.search(once), (text, once)
+
+    @pytest.mark.parametrize('text, limit, prefix', [
+        ('<b>x' * 3000 + 'y' * 5000, 10000, '<b>x<b>x'),
+        ('<b>' * 5000 + 'x' * 20000, 10000, '<b><b><b>'),
+        ('<b>' * 5000 + 'x' * 20000, 50000, '<b><b><b>'),
+        ('<ul><li>a' * 3000, 10000, '<ul><li>a<ul>'),
+    ], ids=['b-x-3000', 'b-5000-limit-10000', 'b-5000-limit-50000', 'nested-lists'])
+    def test_many_open_tags_keep_as_much_as_fits(self, text, limit, prefix):
+        from security import sanitize_string
+        once = sanitize_string(text, max_length=limit, allow_html=True)
+        assert once.startswith(prefix)
+        # Close to the limit: the cut is the longest that fits with its closing tags
+        assert limit * 0.9 <= len(once) <= limit
+        assert sanitize_string(once, max_length=limit, allow_html=True) == once
+
+    def test_a_long_text_with_many_open_tags_is_sanitised_in_bounded_time(self):
+        import time
+        text = '<b>x' * 50000  # 200,000 characters, 50,000 open tags
+        started = time.monotonic()
+        stored = lifecycle.sanitise_text(text)
+        default = lifecycle.sanitize_text_field(text)
+        elapsed = time.monotonic() - started
+        assert len(stored) <= lifecycle.TEXT_MAX_LENGTH and stored.startswith('<b>x<b>x')
+        assert len(default) <= 10000 and default.startswith('<b>x<b>x')
+        assert elapsed < 60, elapsed
+
+    @pytest.mark.parametrize('text', ['"\x0c<v><!>b', '\x0b<b>x', 'a\x00b\x1fc', '<pre><table>é', '<pre>\n\nx'])
+    def test_control_characters_and_pre_newlines_are_stable(self, text):
+        for sanitise in (lifecycle.sanitise_text, lifecycle.sanitise_title):
+            once = sanitise(text)
+            assert sanitise(once) == once, (text, once)
+            assert not CONTROL.search(once)
+
+    def test_tab_newline_and_carriage_return_are_kept(self):
+        # (the HTML parser turns CRLF and CR line breaks into LF, as before)
+        assert lifecycle.sanitise_text('a\tb\nc\r\nd') == 'a\tb\nc\nd'
+        assert lifecycle.sanitise_title('a\tb\rc') == 'a\tb\nc'
+        assert lifecycle.sanitise_text('"\x0c<v><!>b') == '"b'
 
     def test_a_cut_never_leaves_half_an_entity_or_tag(self):
         from security import sanitize_string
