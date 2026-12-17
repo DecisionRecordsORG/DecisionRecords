@@ -500,7 +500,8 @@ class TestSignUpLinkIsNotSentToAFullTenant:
 class TestWhoCountsTowardsTheLimit:
 
     def test_accounts_without_a_membership_count(self, real_app):
-        """Accounts admitted through access requests have no membership row."""
+        """An account of the domain without a membership row still counts (from
+        2.14.0 every admitted account gets one, but the count does not rely on it)."""
         app_module, _ = real_app
         set_limit(LIMIT)
         make_tenant_with(1)

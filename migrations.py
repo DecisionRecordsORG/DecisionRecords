@@ -18,6 +18,8 @@ Usage:
 import logging
 from datetime import datetime, timezone
 
+import sqlalchemy as sa
+
 logger = logging.getLogger(__name__)
 
 
@@ -244,6 +246,11 @@ MIGRATIONS = [
         "version": "2.13.0",
         "description": "Add subscriptions.space_scope and the subscription_spaces table",
         "migrate": lambda db: migrate_2_13_0(db)
+    },
+    {
+        "version": "2.14.0",
+        "description": "Give admitted accounts without a membership of their own organisation an ordinary membership",
+        "migrate": lambda db: migrate_2_14_0(db)
     },
 ]
 
@@ -994,6 +1001,121 @@ def migrate_2_13_0(db):
         logger.info("Created subscription_spaces table")
         changes += 1
     return changes
+
+
+def membership_backfill_candidates_sql(db):
+    """The SELECT of migration 2.14.0: (users_id, tenant_id, created_at, is_admin)
+    of each admitted account without a membership of its own organisation.
+
+    A database from an early version may lack a column that a condition reads
+    (tenants.deleted_at, the users erasure columns, users.created_at or
+    users.is_admin). Where it is missing, nobody can be in that state, so the
+    condition is left out, and a missing value is read as NULL.
+    """
+    def has(table, column):
+        return column_exists(db, table, column)
+
+    created_at = "u.created_at" if has('users', 'created_at') else "NULL"
+    is_admin = "u.is_admin" if has('users', 'is_admin') else "NULL"
+    conditions = []
+    if has('tenants', 'deleted_at'):
+        conditions.append("t.deleted_at IS NULL")
+    if has('users', 'is_anonymized'):
+        conditions.append("(u.is_anonymized IS NULL OR u.is_anonymized = :no)")
+    if has('users', 'deleted_at'):
+        conditions.append("u.deleted_at IS NULL")
+    if has('users', 'deletion_requested_at'):
+        conditions.append("u.deletion_requested_at IS NULL")
+    conditions.append("LOWER(u.email) NOT LIKE :placeholder")
+    conditions.append(
+        "NOT EXISTS (SELECT 1 FROM tenant_memberships m WHERE m.user_id = u.id AND m.tenant_id = t.id)")
+    return (
+        f"SELECT u.id AS users_id, t.id AS tenant_id, {created_at} AS created_at, {is_admin} AS is_admin "
+        "FROM users u JOIN tenants t ON t.domain = u.sso_domain "
+        "WHERE " + " AND ".join(conditions) + " ORDER BY u.id"
+    )
+
+
+def migrate_2_14_0(db):
+    """Migration for v2.14.0 - every admitted account is a member of its organisation.
+
+    Decision emails go to the members of the decision's organisation
+    (notifications._decision_recipients, by tenant_memberships). Some working
+    accounts had no membership row: accounts admitted through an access
+    request (approved by an administrator or automatically), accounts created
+    or signed in through the organisation's own SSO (OIDC), email sign-up for
+    an address that already had an account, people the Teams bot knew from an
+    older mapping, and accounts from before the governance model. From this
+    version those paths add the membership (governance.
+    ensure_own_organisation_membership); this migration adds it for the
+    accounts that already exist.
+
+    A row is added for each account that
+    - is not anonymised, not deleted and not waiting for deletion,
+    - is not a Teams placeholder (an address ending in
+      models.PLACEHOLDER_EMAIL_SUFFIX),
+    - has a domain (users.sso_domain) that is the domain of an organisation
+      that is not deleted, and
+    - has no membership of that organisation.
+    An account whose domain has no organisation is left alone.
+
+    The role is the ordinary member role (GlobalRole.USER) for every account,
+    also for one with the older users.is_admin flag. That flag is kept and
+    still makes the account an administrator (auth.is_tenant_admin, and
+    /api/user/me reports it), so nobody loses what they could do; giving such
+    an account an ADMIN or PROVISIONAL_ADMIN membership would add the rights
+    that read only the membership role (steward and admin pages, deleting
+    decisions, decision rules, governance counts), which they do not have
+    today. joined_at is the account's creation time, when it is known.
+
+    Rows are written through the model's table, so the role is stored the way
+    the application stores it (the enum member name; a native enum type on
+    PostgreSQL). Only counts are logged. A second run finds every membership
+    in place and adds nothing.
+    """
+    from models import TenantMembership, GlobalRole, PLACEHOLDER_EMAIL_SUFFIX
+
+    if not (table_exists(db, 'users') and table_exists(db, 'tenants')
+            and table_exists(db, 'tenant_memberships')):
+        return 0
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    table = TenantMembership.__table__
+    candidates_sql = membership_backfill_candidates_sql(db)
+    # Only the columns the table has (an early database may lack the later ones)
+    optional = {name: value for name, value in (
+        ("joined_at", None), ("deletion_count", 0), ("ai_opt_out", False))
+        if column_exists(db, 'tenant_memberships', name)}
+    with db.engine.connect() as conn:
+        # Typed columns, so created_at arrives as a datetime on SQLite too
+        query = db.text(candidates_sql).columns(
+            users_id=db.Integer, tenant_id=db.Integer, created_at=db.DateTime, is_admin=db.Boolean)
+        candidates = conn.execute(query, {
+            "no": False,
+            "placeholder": f"%{PLACEHOLDER_EMAIL_SUFFIX.lower()}",
+        }).fetchall()
+        rows = []
+        for user_id, tenant_id, created_at, _ in candidates:
+            row = {"user_id": user_id, "tenant_id": tenant_id, "global_role": GlobalRole.USER}
+            for name, value in optional.items():
+                row[name] = (created_at or now) if name == "joined_at" else value
+            rows.append(row)
+        if rows:
+            # A lightweight table with only the columns written: the model's
+            # own table would add its Python defaults for every other column,
+            # which an early database may not have. The types are the model's,
+            # so the role is stored as the application stores it.
+            target = sa.table('tenant_memberships', *[
+                sa.column(name, table.c[name].type) for name in rows[0]])
+            conn.execute(target.insert(), rows)
+        conn.commit()
+
+    added = len(rows)
+    legacy_admins = sum(1 for row in candidates if row[3])
+    if added:
+        logger.info(f"Added {added} ordinary membership(s) for accounts without one "
+                    f"({legacy_admins} of them administrators by the legacy flag, which they keep)")
+    return added
 
 
 def index_exists(db, index_name):

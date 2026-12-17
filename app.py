@@ -25,7 +25,7 @@ from models import SlackWorkspace, SlackUserMapping, TeamsWorkspace, TeamsUserMa
 from datetime import datetime, timedelta, timezone
 import signup_emails
 from auth import login_required, admin_required, get_current_user, set_session_expiry, start_user_session, complete_setup_and_login, mark_social_sign_in, get_or_create_user, get_oidc_config, extract_domain_from_email, is_master_account, authenticate_master, master_required, steward_or_admin_required, get_current_tenant, get_current_membership
-from governance import log_admin_action
+from governance import log_admin_action, ensure_own_organisation_membership
 from data_export import build_personal_data_export
 import decision_templates
 import retention
@@ -1731,7 +1731,11 @@ def sso_callback():
             return user_limit_redirect(sso_config.domain)
 
         # Get or create user
-        user = get_or_create_user(email, name, subject, sso_config.domain)
+        # The account and its membership of the organisation are committed
+        # together; a later sign-in adds a membership that is missing
+        user = get_or_create_user(email, name, subject, sso_config.domain, commit=False)
+        ensure_own_organisation_membership(user)
+        db.session.commit()
         if getattr(user, 'created_by_sign_in', False):
             signup_emails.account_created(user, 'sso')
 
@@ -4411,8 +4415,11 @@ def api_get_current_user():
                 'global_role': membership.global_role.value,
                 'joined_at': membership.joined_at.isoformat() if membership.joined_at else None
             }
-            # Update is_admin based on membership role for v1.5 governance
-            user_dict['is_admin'] = membership.is_admin
+            # Update is_admin based on membership role for v1.5 governance. The
+            # legacy users.is_admin column still makes an administrator
+            # (auth.is_tenant_admin), also for an account whose membership was
+            # added later as an ordinary member (migration 2.14.0).
+            user_dict['is_admin'] = membership.is_admin or bool(user.is_admin)
             # Add tenant maturity info for UI to decide what to show
             user_dict['tenant_info'] = {
                 'id': tenant.id,
@@ -4605,9 +4612,9 @@ def api_dismiss_admin_onboarding():
     user = g.current_user
     # The dialog is shown to whoever /api/user/me reports as is_admin: the role
     # on the membership (admin, provisional admin or steward), or the legacy
-    # column for an account without a membership. The same people dismiss it.
+    # column. The same people dismiss it.
     membership = user.get_membership()
-    shown_as_admin = membership.is_admin if membership else bool(user.is_admin)
+    shown_as_admin = bool(membership and membership.is_admin) or bool(user.is_admin)
     if not shown_as_admin:
         return jsonify({'error': 'Not an admin'}), 403
 
@@ -6396,8 +6403,11 @@ def get_tenant_user_count(domain):
     """Number of accounts that count towards a tenant's user limit.
 
     An account counts when it belongs to the tenant: it has a membership, or it
-    was created for the tenant's domain and has no membership yet (accounts
-    admitted through an access request get no membership row). Anonymised
+    was created for the tenant's domain. Every admitting path adds the
+    membership (governance.ensure_own_organisation_membership, and migration
+    2.14.0 for older accounts), but the domain still counts accounts without
+    one, such as one waiting for deletion. The two conditions are joined with
+    OR over users, so an account that meets both counts once. Anonymised
     accounts keep their domain but have left the tenant, so they do not count.
     """
     belongs = User.sso_domain == domain
@@ -7422,6 +7432,10 @@ def api_verify_email(token):
             user.email_verified = True
             if verification.name:
                 user.name = verification.name
+            # An account that already existed (created by a path that gave it
+            # no membership) becomes a member of its own organisation now
+            if (user.sso_domain or '').lower() == (verification.domain or '').lower():
+                ensure_own_organisation_membership(user)
 
         db.session.commit()
         if is_new_user:
@@ -7616,6 +7630,8 @@ def api_submit_access_request():
         new_user.set_name(first_name=first_name, last_name=last_name)
         db.session.add(new_user)
         db.session.flush()  # Get the user ID before creating token
+        # An ordinary member of the organisation, in the same commit as the account
+        new_membership = ensure_own_organisation_membership(new_user)
 
         # Generate setup token for the new user
         setup_token = SetupToken.create_for_user(new_user)
@@ -7652,6 +7668,8 @@ def api_submit_access_request():
         app.logger.warning(
             f"Setup email for {email} could not be sent - access request for {domain} held for administrator approval")
         db.session.delete(setup_token)
+        if new_membership is not None:
+            db.session.delete(new_membership)
         db.session.delete(new_user)
         db.session.commit()
         pending_message = (
@@ -8100,6 +8118,10 @@ def api_approve_access_request(request_id):
         access_request.status = 'approved'
         access_request.processed_by_id = g.current_user.id if not is_master_account() else None
         access_request.processed_at = datetime.now(timezone.utc)
+        # Approved into the organisation: a member of it (decision emails go
+        # by membership), unless the account belongs to another domain
+        if (existing_user.sso_domain or '').lower() == (access_request.domain or '').lower():
+            ensure_own_organisation_membership(existing_user)
         db.session.commit()
 
         # Generate setup token for existing user if they don't have credentials
@@ -8135,6 +8157,8 @@ def api_approve_access_request(request_id):
     new_user.set_name(full_name=access_request.name)
     db.session.add(new_user)
     db.session.flush()  # Get the user ID before creating token
+    # An ordinary member of the organisation, in the same commit as the account
+    ensure_own_organisation_membership(new_user)
 
     # Update request status
     access_request.status = 'approved'

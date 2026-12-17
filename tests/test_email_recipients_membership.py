@@ -5,8 +5,10 @@ their address (`User.sso_domain`).
 
 - A member whose address has another domain gets them.
 - Someone whose membership was removed, or who has an account of the
-  organisation's domain without a membership (an access request waiting, for
-  example), gets none.
+  organisation's domain without a membership, gets none. (Every path that
+  admits a person adds the membership, and migration 2.14.0 added it for the
+  accounts that had none, so an account of the domain without one is an
+  exception. A person whose access request is still waiting has no account.)
 - A person in two organisations has one set of preferences. They hear about
   each organisation's decisions by the same switches; the spaces they chose
   are spaces of one organisation, and only a decision of that organisation in

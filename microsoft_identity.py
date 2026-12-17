@@ -393,6 +393,8 @@ def existing_account(identity, tenant, workspace):
 
 def ensure_membership(user, tenant):
     """Make the account a member of the organisation; the first member administers it."""
+    import governance
+
     membership = TenantMembership.query.filter_by(user_id=user.id, tenant_id=tenant.id).first()
     if membership:
         return membership
@@ -401,13 +403,8 @@ def ensure_membership(user, tenant):
         and TenantMembership.query.filter_by(tenant_id=tenant.id).count() == 0
         and User.query.filter(User.sso_domain == tenant.domain, User.id != user.id).count() == 0
     )
-    membership = TenantMembership(
-        user_id=user.id,
-        tenant_id=tenant.id,
-        global_role=GlobalRole.PROVISIONAL_ADMIN if is_first_member else GlobalRole.USER,
-        joined_at=datetime.now(timezone.utc)
-    )
-    db.session.add(membership)
+    membership = governance.ensure_membership(
+        user, tenant, role=GlobalRole.PROVISIONAL_ADMIN if is_first_member else GlobalRole.USER)
     if is_first_member:
         # admin_required reads the user flag
         user.is_admin = True

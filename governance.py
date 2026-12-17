@@ -4,10 +4,78 @@ v1.5 Governance Module
 Implements tiered admin permissions, high-impact settings guards,
 and automatic role upgrades.
 """
+from datetime import datetime, timezone
+
 from models import (
     db, Tenant, TenantMembership, TenantSettings, AuditLog,
     MaturityState, GlobalRole
 )
+
+
+# =============================================================================
+# Membership of one's own organisation
+# =============================================================================
+
+def ensure_membership(user, tenant, role=GlobalRole.USER):
+    """Make `user` a member of `tenant` with `role` unless they already are one.
+
+    An existing membership is returned as it is: its role is never changed
+    here. The new row is added to the session and not committed, so it lands
+    in the caller's transaction together with the account change that made
+    the person a member. The caller decides the role; every path that admits
+    an ordinary member passes the default.
+
+    Returns the membership, or None when there is no user or tenant.
+    """
+    if user is None or tenant is None:
+        return None
+    if user.id is None:
+        db.session.flush()
+    membership = TenantMembership.query.filter_by(user_id=user.id, tenant_id=tenant.id).first()
+    if membership is not None:
+        return membership
+    membership = TenantMembership(
+        user_id=user.id,
+        tenant_id=tenant.id,
+        global_role=role,
+        joined_at=datetime.now(timezone.utc)
+    )
+    db.session.add(membership)
+    return membership
+
+
+def ensure_own_organisation_membership(user):
+    """Make an admitted account an ordinary member of its own organisation.
+
+    The own organisation is the tenant of the account's domain
+    (`users.sso_domain`), if it exists and is not deleted. Used where an
+    account is created or let in without going through a path that already
+    settles the membership: an access request approved by an administrator or
+    automatically, the organisation's own SSO (OIDC) sign-in, email sign-up
+    for an address that already has an account, and the Teams bot for a
+    person it already knows. Decision emails are addressed by membership
+    (notifications._decision_recipients), so an account without one hears
+    nothing.
+
+    The role is always the ordinary member role. Nothing here makes anyone an
+    administrator: an account that is an administrator by the older
+    `users.is_admin` column stays one through that column (auth.is_tenant_admin).
+    An erased account (anonymised or deleted) is left alone. An existing
+    membership is kept as it is. Not committed: see ensure_membership.
+
+    Returns the membership, or None when nothing was done.
+    """
+    if user is None or not user.sso_domain:
+        return None
+    if user.is_anonymized or user.deleted_at is not None:
+        return None
+    tenant = Tenant.query.filter(
+        Tenant.domain == user.sso_domain,
+        Tenant.deleted_at.is_(None)
+    ).first()
+    if tenant is None:
+        return None
+    return ensure_membership(user, tenant)
 
 
 # =============================================================================

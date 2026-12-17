@@ -793,7 +793,10 @@ def _decision_recipients(db, decision, wanted):
 
     Members are the people with a membership (`tenant_memberships`) of the
     decision's organisation, whatever the domain of their address: someone
-    whose membership was removed, or who only asked for access, gets nothing.
+    whose membership was removed gets nothing. (A person whose access request
+    is still waiting has no account. Every path that admits a person adds the
+    membership, governance.ensure_own_organisation_membership, and migration
+    2.14.0 added it for the accounts that had none.)
     Not anonymised, deleted or waiting for deletion, and not a Teams
     placeholder account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which
     no one reads). A member who never saved Notification preferences has no
