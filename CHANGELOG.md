@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET` and `PUT /api/user/subscription` add `space_scope` (`all` or `selected`), `space_ids` and `spaces_no_longer_exist` to the existing fields. A save with an unknown space, a space of another organisation, an empty list or a malformed list is refused with 400 and changes nothing; a save of the switches alone keeps the space choice. Two saves at the same moment no longer fail: the second is applied again on top of the first, and only if that fails too is the person asked to reload (409)
 - With "Only the spaces I choose" and nothing ticked, the profile says which spaces still decide the emails until one is ticked; the boxes keep the keyboard focus while a choice is saved
 - Decisions created through Slack, the MCP server or the AI REST API are in no space, so people who chose spaces do not hear about them
+- The `ee` submodule pointer moves to the private repository's main (`bd87d93`), which holds the private half of the comments change
 - Database: migration `2.13.0` adds the nullable `subscriptions.space_scope` (NULL reads as all spaces; no existing row is written) and the `subscription_spaces` table (person, space, unique pair, both foreign keys `ON DELETE CASCADE`). Account erasure, organisation erasure and the personal data export cover the new table; the organisation export does not include anyone's notification choices, as before
 
 

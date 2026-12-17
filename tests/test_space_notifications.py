@@ -284,6 +284,31 @@ class TestRecipients:
 
         assert recipients(sent) == [f'people@{ACME}']
 
+    def test_a_spaces_only_save_into_a_chosen_space_sends_nothing_for_the_move(self, api_app, sent):
+        """A decision save that changes only its spaces is saved (a history entry), and nobody is
+        emailed about the move, not even someone who chose the space it moved into. Their next
+        email about it comes with the next event."""
+        from models import DecisionHistory
+        finance, people = space(ACME, 'Finance'), space(ACME, 'People')
+        admin = member(f'admin@{ACME}', role=GlobalRole.ADMIN, **QUIET)
+        everything = dict(notify_on_create=True, notify_on_update=True, notify_on_status_change=True)
+        member(f'people@{ACME}', spaces=[people], **everything)
+        member(f'finance@{ACME}', spaces=[finance], **everything)
+        member(f'everyone@{ACME}', **everything)
+        decision = decision_by(admin, [finance])
+        history_before = DecisionHistory.query.filter_by(decision_id=decision.id).count()
+
+        response = sign_in(api_app, admin).put(f'/api/decisions/{decision.id}', json={'space_ids': [people.id]})
+
+        assert response.status_code == 200, response.data
+        db.session.rollback()
+        assert [link.space_id for link in DecisionSpace.query.filter_by(decision_id=decision.id)] == [people.id]
+        assert DecisionHistory.query.filter_by(decision_id=decision.id).count() == history_before + 1
+        assert sent == []
+
+        change_status(db.session.get(type(decision), decision.id), admin)
+        assert recipients(sent) == [f'everyone@{ACME}', f'people@{ACME}']
+
     def test_moving_a_decision_between_spaces_sends_nothing(self, api_app, sent):
         finance, people = space(ACME, 'Finance'), space(ACME, 'People')
         admin = member(f'admin@{ACME}', role=GlobalRole.ADMIN, **QUIET)
