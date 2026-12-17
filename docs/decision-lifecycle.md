@@ -150,7 +150,7 @@ Rules for callers:
 - The module adds rows and flushes. It never commits or rolls back: the caller owns the transaction.
 - It sends no notifications. Every status change it makes, whatever caused it, is queued on the session; the caller sends one notification per decision after its commit (`take_status_changes`, `notifications.notify_status_changes`). A rollback of the whole transaction empties the queue; a savepoint's rollback does not.
 - `create_decision` takes `owner_is_default`: true when the channel filled the owner in by itself (the creator), so it is left out where the person may not name one; false (the default) when the person chose it, so it is refused there.
-- It sanitises the title and texts of a new decision as the web app does. Sanitising is idempotent. On edits it stores what it is given: the caller sanitises (the web route does).
+- It sanitises the title and texts of a new decision and of every edit as the web app does (`sanitise_title`, `sanitise_text`), so no channel can store markup. Sanitising is idempotent: text a caller already sanitised (the web route sanitises first, because it compares the result with the stored text to decide whether anything changed and whether to send the "edited" email) is stored unchanged, and a save of unchanged text writes no history entry. A text cut at the length limit never ends in half an entity or tag. Notes are sanitised by the caller.
 - A refused change raises `LifecycleError` (with `code`, `message` and `details`) before anything is written.
 
 | Function | Event written |

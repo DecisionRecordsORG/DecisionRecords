@@ -786,6 +786,30 @@ class DecisionSpace(db.Model):
         }
 
 
+def own_decision_space_links(*entities):
+    """A query over the decision_spaces links whose space belongs to the linked
+    decision's own organisation, selecting `entities` (default: the links).
+
+    The space's organisation must own the decision's domain and, when the
+    decision has a tenant_id, be that tenant. Every reader of a decision's
+    spaces or of a space's decisions goes through this, so a link from a
+    decision to another organisation's space is never followed. The web API,
+    the Teams tab and the Teams bot refuse such a link when writing; older
+    data or a direct insert could still hold one.
+    """
+    entities = entities or (DecisionSpace,)
+    return db.session.query(*entities).select_from(DecisionSpace).join(
+        Space, Space.id == DecisionSpace.space_id
+    ).join(
+        Tenant, Tenant.id == Space.tenant_id
+    ).join(
+        ArchitectureDecision, ArchitectureDecision.id == DecisionSpace.decision_id
+    ).filter(
+        Tenant.domain == ArchitectureDecision.domain,
+        db.or_(ArchitectureDecision.tenant_id.is_(None), ArchitectureDecision.tenant_id == Space.tenant_id),
+    )
+
+
 class AuditLog(db.Model):
     """
     Immutable audit log for admin/steward actions.
@@ -1833,8 +1857,13 @@ class ArchitectureDecision(db.Model):
 
     @property
     def spaces(self):
-        """Get all spaces this decision belongs to."""
-        return [link.space for link in self.space_links]
+        """The spaces this decision is in: only spaces of its own organisation
+        (`own_decision_space_links`), in the order they were linked."""
+        if self.id is None:
+            return []
+        return own_decision_space_links(Space).filter(
+            DecisionSpace.decision_id == self.id
+        ).order_by(DecisionSpace.id).all()
 
     @property
     def active_outgoing_relationships(self):

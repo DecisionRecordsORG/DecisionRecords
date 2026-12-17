@@ -13,6 +13,7 @@ from flask import g, jsonify, request, session
 from client_address import get_client_address, rate_limit_key
 import logging
 import hashlib
+import gc
 import hmac
 import re
 import secrets
@@ -317,6 +318,26 @@ ALLOWED_ATTRS = {
 }
 
 
+# Parsing a long text with many open tags creates many objects at once, and
+# the cyclic garbage collector, running again and again meanwhile, makes it
+# many times slower (a minute instead of seconds); it is paused for long input
+_LARGE_INPUT = 20000
+
+
+class _collector_paused:
+    def __init__(self, pause):
+        self.pause = pause and gc.isenabled()
+
+    def __enter__(self):
+        if self.pause:
+            gc.disable()
+
+    def __exit__(self, *exc):
+        if self.pause:
+            gc.enable()
+        return False
+
+
 def sanitize_html(value, allowed_tags=None, allowed_attrs=None):
     """
     Sanitize HTML content using Bleach.
@@ -340,13 +361,14 @@ def sanitize_html(value, allowed_tags=None, allowed_attrs=None):
 
     if BLEACH_AVAILABLE:
         # Use Bleach for proper HTML sanitization
-        return bleach.clean(
-            value,
-            tags=allowed_tags,
-            attributes=allowed_attrs,
-            strip=True,
-            strip_comments=True
-        )
+        with _collector_paused(len(value) > _LARGE_INPUT):
+            return bleach.clean(
+                value,
+                tags=allowed_tags,
+                attributes=allowed_attrs,
+                strip=True,
+                strip_comments=True
+            )
     else:
         # Fallback: Remove all HTML tags
         import re
@@ -369,26 +391,129 @@ def sanitize_string(value, max_length=None, allow_html=False, strip_all_tags=Fal
     if not isinstance(value, str):
         return value
 
-    value = value.strip()
+    # Control characters other than tab, newline and carriage return carry no
+    # text, and the HTML parser treats some of them (form feed) differently
+    # from the second time round
+    value = _CONTROL_CHARS.sub('', value).strip()
+    html = allow_html and not strip_all_tags
+    # Text past twice the limit cannot be kept; not parsing it bounds the work
+    # (the HTML parser is quadratic in the number of open formatting tags)
+    if max_length and len(value) > 2 * max_length:
+        value = value[:2 * max_length]
 
     # Handle HTML sanitization
-    if strip_all_tags or not allow_html:
+    if not html:
         if BLEACH_AVAILABLE:
             # Use Bleach to strip all tags
             value = bleach.clean(value, tags=[], strip=True)
         else:
             # Fallback regex
-            import re
             value = re.sub(r'<[^>]+>', '', value)
-    elif allow_html:
+    else:
         # Allow safe HTML tags only
-        value = sanitize_html(value)
+        value = _clean_html(value)
 
-    # Truncate if needed
+    if not BLEACH_AVAILABLE:
+        if max_length and len(value) > max_length:
+            value = value[:max_length]
+        return value
+
+    # Removing a tag can leave space at either end ("<i></i> a")
+    value = value.strip()
+
+    # Truncate if needed, without cutting an entity or a tag in two
     if max_length and len(value) > max_length:
-        value = value[:max_length]
+        value = _truncate_sanitised(value, max_length, html)
 
     return value
+
+
+_CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+_PARTIAL_ENTITY = re.compile(r'&[#A-Za-z0-9]*$')
+_PARTIAL_TAG = re.compile(r'<[^>]*$')
+# The HTML parser drops a newline straight after <pre>, so one in the output
+# would be lost the next time the text is sanitised
+_PRE_NEWLINES = re.compile(r'(<pre>)[\r\n]+')
+
+
+def _clean_html(value):
+    """sanitize_html, with what a second pass would remove already removed."""
+    cleaned = sanitize_html(value)
+    if BLEACH_AVAILABLE:
+        cleaned = _PRE_NEWLINES.sub(r'\1', cleaned)
+    return cleaned
+
+
+def _cut_candidate(value, cut, html):
+    """`value` cut after `cut` characters, with no partial entity or tag at the
+    end and, with tags allowed, the tags left open closed."""
+    candidate = _PARTIAL_ENTITY.sub('', value[:cut])
+    if html:
+        candidate = _clean_html(_PARTIAL_ENTITY.sub('', _PARTIAL_TAG.sub('', candidate)))
+    return candidate.strip()
+
+
+_TAG = re.compile(r'<(/?)([A-Za-z][A-Za-z0-9]*)(?:\s(?:"[^"]*"|\'[^\']*\'|[^\'">])*)?/?>')
+_VOID_TAGS = frozenset({'br', 'hr', 'img', 'wbr'})
+
+
+def _longest_closed_cut(value, max_length):
+    """The longest cut of sanitised `value` that still fits in `max_length`
+    once the tags open at the cut are closed. One pass over the tags."""
+    stack, closing, best, position = [], 0, 0, 0
+    for tag in _TAG.finditer(value):
+        # A cut in the text before this tag must leave room to close the open tags
+        room = max_length - closing
+        if room >= position:
+            best = max(best, min(tag.start(), room))
+        name = tag.group(2).lower()
+        if tag.group(1):
+            if name in stack:
+                while stack:
+                    closing -= len(stack[-1]) + 3
+                    if stack.pop() == name:
+                        break
+        elif name not in _VOID_TAGS and not tag.group(0).endswith('/>'):
+            stack.append(name)
+            closing += len(name) + 3
+        position = tag.end()
+        if position + closing <= max_length:
+            best = max(best, position)
+    room = max_length - closing
+    if room >= position:
+        best = max(best, min(len(value), room))
+    return best
+
+
+def _truncate_sanitised(value, max_length, html):
+    """Sanitised text cut to at most `max_length` characters so that sanitising
+    the result again changes nothing.
+
+    A cut through an entity (`&am`) would be escaped again (`&amp;am`) and a cut
+    through a tag (`<a hr`) would be escaped as text, so a trailing partial
+    entity or tag is dropped. With tags allowed, tags left open by the cut are
+    closed and must fit too: the longest such cut is worked out from the tags
+    in one pass and checked with one more cleaning. Should the parser close
+    them differently, the cut is found by bisection between 0 and that cut
+    (at most about log2(max_length) cleanings). The result is never longer
+    than the limit.
+    """
+    candidate = _cut_candidate(value, max_length, html)
+    if len(candidate) <= max_length or not html:
+        return candidate
+    cut = _longest_closed_cut(value, max_length)
+    candidate = _cut_candidate(value, cut, html)
+    if len(candidate) <= max_length:
+        return candidate
+    low, high, best = 0, cut, ''
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = _cut_candidate(value, middle, html)
+        if len(candidate) <= max_length:
+            low, best = middle, candidate
+        else:
+            high = middle - 1
+    return best
 
 
 def sanitize_text_field(value, max_length=10000):

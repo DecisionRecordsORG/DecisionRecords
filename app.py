@@ -14,7 +14,7 @@ from flask import Flask, Response, render_template, request, jsonify, session, r
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, SubscriptionSpace, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, SubscriptionSpace, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync, own_decision_space_links
 import decision_lifecycle
 import decision_comments
 
@@ -3488,16 +3488,9 @@ def list_decision_spaces_for_domain(domain):
     another organisation's space can never name it. A decision in no space is
     absent from the mapping.
     """
-    rows = db.session.query(
+    rows = own_decision_space_links(
         DecisionSpace.decision_id, Space.id, Space.name, Space.is_default
-    ).join(
-        Space, Space.id == DecisionSpace.space_id
-    ).join(
-        Tenant, Tenant.id == Space.tenant_id
-    ).join(
-        ArchitectureDecision, ArchitectureDecision.id == DecisionSpace.decision_id
     ).filter(
-        Tenant.domain == domain,
         ArchitectureDecision.domain == domain,
         ArchitectureDecision.deleted_at.is_(None),
     ).all()
@@ -4037,7 +4030,7 @@ def api_update_decision(decision_id):
     spaces_changed = False
     if isinstance(data.get('space_ids'), list):
         try:
-            spaces_changed = set(data['space_ids']) != {link.space_id for link in decision.space_links}
+            spaces_changed = set(data['space_ids']) != {space.id for space in decision.spaces}
         except TypeError:
             return jsonify({'error': 'space_ids must be a list of space ids'}), 400
     if spaces_changed:
@@ -10802,7 +10795,7 @@ def api_get_space(space_id):
 
     # Include decision count
     result = space.to_dict()
-    result['decision_count'] = space.decision_links.count()
+    result['decision_count'] = own_decision_space_links().filter(DecisionSpace.space_id == space.id).count()
 
     return jsonify(result)
 
@@ -10900,7 +10893,8 @@ def api_list_space_decisions(space_id):
         return jsonify({'error': 'Space not found'}), 404
 
     # Get decisions linked to this space
-    decision_ids = [link.decision_id for link in space.decision_links.all()]
+    decision_ids = [row.decision_id for row in own_decision_space_links(DecisionSpace.decision_id).filter(
+        DecisionSpace.space_id == space.id).all()]
     decisions = ArchitectureDecision.query.filter(
         ArchitectureDecision.id.in_(decision_ids),
         ArchitectureDecision.deleted_at == None
@@ -10928,12 +10922,8 @@ def api_get_decision_spaces(decision_id):
     if not decision:
         return jsonify({'error': 'Decision not found'}), 404
 
-    # Get linked spaces
-    links = DecisionSpace.query.filter_by(decision_id=decision_id).all()
-    space_ids = [link.space_id for link in links]
-    spaces = Space.query.filter(Space.id.in_(space_ids)).all() if space_ids else []
-
-    return jsonify([s.to_dict() for s in spaces])
+    # Only spaces of the decision's own organisation
+    return jsonify([s.to_dict() for s in decision.spaces])
 
 
 @app.route('/api/decisions/<int:decision_id>/spaces', methods=['PUT'])

@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-16-small-correctness"
+title = "Spaces scoped to the decision's organisation, edits sanitised in the lifecycle module, search matches stored entities"
+summary = "Shared core, paired with the private branch fix/small-correctness. (1) models.own_decision_space_links: one query over decision_spaces that follows a link only when the space's tenant owns the decision's domain (and equals its tenant_id when set). ArchitectureDecision.spaces, GET /api/decisions/<id>/spaces, list_decision_spaces_for_domain, GET /api/spaces/<id> (decision_count) and GET /api/spaces/<id>/decisions use it; the edit route compares spaces through decision.spaces. Write paths already refused foreign space ids (web create/edit, PUT /api/decisions/<id>/spaces, Teams tab, Teams bot creates): audited, no change, now tested. (2) decision_lifecycle.edit_decision sanitises title/context/decision/consequences (sanitise_title, sanitise_text, shared with create_decision). The web route keeps its own sanitising (it decides has_changes and the edited email from it). security.sanitize_string is made idempotent at the length limit (no half entity or tag after a cut; open tags closed within the limit; ends trimmed after cleaning). (3) New public module decision_search.py (stored_form, like_contains, filter_by_text, filter_by_words); the private side switches Slack /decision search, the Slack AI search, the Teams bot search, MCP search_decisions and POST /api/ai/search to it, and escapes the query in Slack's no-results replies. Tests: tests/test_decision_space_scope.py, tests/test_lifecycle_sanitising.py, tests/test_decision_search_entities.py (EE parts skip in Community mode). Private CI must run against the same-named public branch. Review follow-up: the truncation keeps the longest cut that fits with its closing tags (one pass over the tags, one check, bounded bisection fallback), input past twice the limit is not parsed, the HTML parse of long input runs with the cyclic garbage collector paused, C0 control characters other than tab/newline/CR are removed and a newline after <pre> is dropped, so sanitising is idempotent; notifications.DecisionMailer._run reads its queue once (no task_done() on a forked process's new queue). No schema change, no migration."
+change_type = "bugfix"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
