@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-17-ee-pointer-slack-dead-signin"
+title = "Advance the ee pointer: the unreachable copy of the Slack sign-in routes is removed"
+summary = "Pointer and notes only. The private submodule no longer carries a second, never registered copy of Sign in with Slack in its Slack blueprint; that copy called a method that does not exist. Sign in with Slack is served by /auth/slack/oidc in app.py and is unchanged. docs/TODO.md records three follow-ups found while checking it. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
