@@ -107,6 +107,8 @@ def _mailbox(domain, reader_email):
     reader.set_name(full_name='Reader')
     db.session.add(reader)
     db.session.flush()
+    # Decision emails go to the members of the decision's organisation
+    db.session.add(TenantMembership(user_id=reader.id, tenant_id=Tenant.query.filter_by(domain=domain).one().id))
     db.session.add(Subscription(user_id=reader.id, notify_on_create=True, notify_on_update=True,
                                 notify_on_status_change=True))
     db.session.commit()

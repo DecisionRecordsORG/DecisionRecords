@@ -1,6 +1,6 @@
 # Emails
 
-Every email the app sends: what triggers it, who receives it, which email settings send it, and how to change or add one. Every statement here was checked against the code on 2026-12-16. File and function names are given so you can follow a call yourself.
+Every email the app sends: what triggers it, who receives it, which email settings send it, and how to change or add one. Every statement here was checked against the code on 2026-12-17. File and function names are given so you can follow a call yourself.
 
 All email HTML is built in `notifications.py` and sent by `notifications.send_email()`, over plain SMTP. The sign-up emails are built there too, but `signup_emails.py` decides when to send them.
 
@@ -25,7 +25,7 @@ Two rules decide which one an email uses:
 | New decision | `NFC-014 recorded: <title>`, or `New decision: <title>` without a number | Members who want new decisions (on unless they turned it off; see [Who gets decision emails](#who-gets-decision-emails)), not the creator | A decision is created. Web: `POST /api/decisions` (`app.py:api_create_decision`). Enterprise: Teams, Slack, MCP and the AI REST API through `notifications.notify_decision_event(..., 'created')` | `build_decision_email(kind='created')` | `notify_subscribers_new_decision` | Organisation's own, then system |
 | Decision edited | `NFC-014 edited: <title>`, or `Decision edited: <title>` | Members who ticked edits (`notify_on_update`, off unless they turned it on), not the editor | A web save that changed the title or one of the three text sections: `PUT /api/decisions/<id>` (`app.py:api_update_decision`). Not sent for a save that changed only the owner, the type, the spaces or the links. No other channel edits text | `build_decision_email(kind='edited')` | `notify_subscribers_decision_updated(status_changed=False)` | Organisation's own, then system |
 | Status changed | `NFC-014 now accepted: <title>`, or `Decision now accepted: <title>` | Members who want status changes (`notify_on_status_change`, on unless they turned it off) or ticked edits, not the person in `updated_by` | Any status change: a status change, a decision superseded or un-superseded, the superseding decision deleted. Every channel; see [Status changed](#status-changed-superseded-or-unlinked) | `build_decision_email(kind='status_changed')` | `notify_subscribers_decision_updated(status_changed=True)` | Organisation's own, then system |
-| Owner assigned | `NFC-014 assigned to you: <title>`, or `Assigned to you: <title>` | The new owner, by account or by address alone | Web only: an owner named on `POST /api/decisions` or changed on `PUT /api/decisions/<id>` | `build_owner_email` | `notify_decision_owner` | The same settings as the decision emails of that request: organisation's own, then system |
+| Owner assigned | `NFC-014 assigned to you: <title>`, or `Assigned to you: <title>` | The new owner, by account or by address alone, never the person who made the change | An owner named when a decision is created (web, Slack's owner picker, the Teams bot's People Picker) or changed on `PUT /api/decisions/<id>`: `decision_lifecycle` queues it, `notifications.notify_owner_changes` sends it after the commit. See [Owner assigned](#owner-assigned) | `build_owner_email` | `notify_owner_changes` → `notify_decision_owner` | Organisation's own, then system |
 | Set-up link | `Set up your Decision Records account` | The account holder | An administrator: `POST /api/admin/users/<id>/send-setup-email` (`api_send_setup_email`). The person: `POST /api/auth/request-setup-link` (`api_request_setup_link`) | `_link_email` | `send_setup_token_email` | System mail (see [Email settings](#email-settings)) |
 | Account set-up link | `Finish setting up your Decision Records account` | Someone whose access request was approved | Approved automatically: `POST /api/auth/access-request` (`api_submit_access_request`). Approved by an administrator: `POST /api/admin/access-requests/<id>/approve` (`api_approve_access_request` → `email_setup_link_after_approval`) | `_link_email` | `send_account_setup_email` | System mail (`app.py:system_email_configured`) |
 | Account recovery | `Reset how you sign in to Decision Records` | The account holder | `POST /api/auth/request-recovery` (`api_request_account_recovery`) | `_link_email` | `send_account_recovery_email` | System mail |
@@ -44,7 +44,7 @@ There is no separate "support" email: the "Can't sign in? Get help" link opens t
 
 Unless a section says otherwise, the email is sent **inline**: in the request, after the database commit, before the response, one SMTP connection per recipient, each with a 15-second timeout (`SMTP_TIMEOUT_SECONDS`). A failed send is logged and never fails the request.
 
-The new, edited and status-changed emails are the exception. Their recipients and content are worked out by the caller, after the commit, and handed over as **one batch per event** to `notifications.deliver_decision_emails`, which reads the login (in the caller's thread) and queues the batch. Handing over never waits for the mail server, in a request or not. The owner email is still sent inline.
+The emails about a decision (new, edited, status changed and owner assigned) are the exception. Their recipients and content are worked out by the caller, after the commit, and handed over as **one batch per event** to `notifications.deliver_decision_emails`, which reads the login (in the caller's thread) and queues the batch. Handing over never waits for the mail server, in a request or not. The owner email is a batch of one.
 
 How a batch is sent (`notifications.send_batch`, `DecisionMailer`):
 
@@ -62,14 +62,16 @@ Callers must hand a batch over only after the change is committed: once queued, 
 
 ### Decision recorded
 
-- Web: `app.py:api_create_decision` → `decision_lifecycle.create_decision` → commit → `notifications.notify_subscribers_new_decision` → `build_decision_email` → `send_email` per subscriber. The same request then emails the owner (see [Owner assigned](#owner-assigned)), posts to Slack (Enterprise, when Slack is connected) and sends `_notify_web_status_changes()` for any decision a supersedes link on the new decision changed.
+- Web: `app.py:api_create_decision` → `decision_lifecycle.create_decision` → commit → `notifications.notify_subscribers_new_decision` → `build_decision_email` → one batch through `deliver_decision_emails`. The same request then emails the owner (`notify_owner_changes`; see [Owner assigned](#owner-assigned)), posts to Slack (Enterprise, when Slack is connected) and sends `_notify_web_status_changes()` for any decision a supersedes link on the new decision changed.
 - Teams tab (Enterprise): `app.py:teams_tab_create_decision` → commit → `notifications.notify_decision_event(db, decision, 'created', channel='teams')`.
 - Teams bot (Enterprise): `ee/backend/teams/teams_service.py:_create_decision_from_button` and `_create_decision_from_form` → `notify_decision_event(..., 'created', channel='teams')`.
 - Slack (Enterprise): `ee/backend/slack/slack_service.py:_create_decision_from_modal` → `notify_decision_event(..., 'created', channel='slack')`. The Slack post is the modal's own; `notify_decision_event` does not post again for the Slack channel.
 - MCP (Enterprise): `ee/backend/ai/mcp/server.py:_create_decision` → `notify_decision_event(..., 'created', channel='mcp')`, then `notify_status_changes` for decisions it superseded.
 - AI REST API (Enterprise): `ee/backend/ai/api/routes.py:api_ai_create_decision` (`POST /api/ai/decisions`) → `notify_decision_event(..., 'created', channel='api')`.
 
-`notify_decision_event` picks the organisation's own settings, then system ones, emails subscribers, then posts to Slack when Slack is enabled and the channel is not Slack. It never raises.
+`notify_decision_event` picks the organisation's own settings, then system ones (`decision_email_config`), emails subscribers, emails the new owner of a decision created with one (`notify_owner_changes`), then posts to Slack when Slack is enabled and the channel is not Slack. It never raises.
+
+A decision created without naming a space goes into the organisation's default space, in every channel (`decision_lifecycle.create_decision`, `in_default_space`). Slack, the MCP server and the AI REST API cannot name a space, so their decisions are always in the default space. The web app keeps the spaces the request names (`space_ids`; an empty list, which the form sends when a person clears the spaces, is no space) and uses the default space only when the request has no `space_ids`. The Teams tab and the Teams bot keep the space chosen, else the default space; the tab leaves a decision in no space when the `space_id` it is sent is not one of the organisation's spaces, as before.
 
 Without email settings: nothing is sent and nothing is logged for subscribers.
 
@@ -99,10 +101,20 @@ Without email settings: nothing is sent.
 
 ### Owner assigned
 
-- Web create: `app.py:api_create_decision` → after commit → `notifications.notify_decision_owner(email_config, decision, owner_email, owner_name, request.host_url)`. Not sent when the owner is the creator.
-- Web edit: `app.py:api_update_decision` → `notify_decision_owner`, only when the owner changed and the new owner is not the person saving.
-- Not sent from Slack, Teams, MCP or the AI REST API.
-- `notify_decision_owner` does not send to an owner whose account has "Email notifications" switched off. An owner named by address has no account and no switch, so it is always sent; their footer then says someone at the organisation named them.
+`decision_lifecycle` queues every change of owner on the session, as it queues status changes: `create_decision` when the new decision has an owner, and `set_owner` when the web edit changes it. After the commit the caller hands the queue to `notifications.notify_owner_changes(db)`, which sends at most one email per decision: to the owner the decision has now, through `notify_decision_owner` → `build_owner_email` → `deliver_decision_emails`. A rollback empties the queue.
+
+- Web create: `app.py:api_create_decision` → commit → `notify_owner_changes`.
+- Web edit: `app.py:api_update_decision` → `decision_lifecycle.set_owner` → commit → `notify_owner_changes`.
+- Slack (owner picker), the Teams bot (People Picker), the Teams tab, the MCP server and the AI REST API: `notify_decision_event(..., 'created')` calls `notify_owner_changes`. The Teams bot and the tab make the creator the owner when nobody else is chosen, and the creator is never emailed. The MCP server and the AI REST API cannot name an owner, so they send none.
+
+Not sent:
+
+- to the person who made the change: naming yourself, as a member or by your own address in any letter case, sends nothing (it used to send an "assigned to you" email when you typed your own address on a save);
+- when the owner's address is the one the decision had before the change (a save that keeps the owner, a change of letter case, or a change undone in the same transaction);
+- to an owner whose account has "Email notifications" switched off, is anonymised, deleted or waiting for deletion, or is a Teams placeholder address;
+- for a decision deleted before the email is sent.
+
+An owner named by address has no account and no switch, so it is always sent; their footer then says someone at the organisation named them. The email names the person who made the change ("Priya Raman made you the owner of NFC-014").
 
 Without email settings: not sent; a warning is logged.
 
@@ -144,7 +156,7 @@ Without settings, or when the send fails, the visitor still gets 200 and the sup
 
 The recipients of the new, edited and status-changed emails are chosen in `notify_subscribers_new_decision` and `notify_subscribers_decision_updated`:
 
-1. **Users in the decision's domain**: `User.sso_domain == decision.domain`, not anonymised (`is_anonymized`), deleted (`deleted_at`) or waiting for deletion (`deletion_requested_at`), and not a Microsoft Teams placeholder account (an address ending in `models.PLACEHOLDER_EMAIL_SUFFIX`, `@placeholder.local`). Whether the address was verified does not matter. A member of the organisation whose account has another `sso_domain` is not included. Members of another organisation never are.
+1. **Members of the decision's organisation**: people with a membership (`tenant_memberships`) of the organisation the decision belongs to (`decision.tenant_id`, or for an older decision without one, the organisation of its domain), whatever the domain of their address. Someone whose membership was removed, or who has only asked for access, gets nothing. Not anonymised (`is_anonymized`), deleted (`deleted_at`) or waiting for deletion (`deletion_requested_at`), and not a Microsoft Teams placeholder account (an address ending in `models.PLACEHOLDER_EMAIL_SUFFIX`, `@placeholder.local`). Whether the address was verified does not matter. Members of another organisation never are included. Until 2026-12-17 recipients were the accounts whose `User.sso_domain` was the decision's domain, so a member with another domain got nothing.
 2. **Who want this email by their Notification preferences** (`notifications._decision_recipients`, `Subscription.wants`):
    - `notify_on_create`: new decision. Default **on**.
    - `notify_on_update`: edited, and also status changed. Default **off**.
@@ -153,16 +165,17 @@ The recipients of the new, edited and status-changed emails are chosen in `notif
    The defaults are `Subscription.DEFAULTS`. A person who never saved Notification preferences has no `Subscription` row and gets the defaults, and `GET /api/user/subscription` shows them the same defaults. Saving the preferences (`PUT /api/user/subscription`) creates the row, and from then on the row decides. So every member of an organisation gets the new-decision and status-change emails until they untick them.
 3. **Whose space choice covers the decision** (`Subscription.space_matches`, part of the same query). Under the three switches on the profile, a person chooses "All spaces" or "Only the spaces I choose":
    - **All spaces** (`subscriptions.space_scope` `'all'`, the default; a person without a row, and a row saved before migration `2.13.0` with `space_scope` NULL, have it too): every decision of the organisation, in any space, in spaces created later, and in no space.
-   - **Only the spaces I choose** (`'selected'`, the spaces in `subscription_spaces`): only a decision linked (`decision_spaces`) to at least one of the chosen spaces. A decision in no space does not reach them. The query gives one row per person, so a decision in several chosen spaces is still one email.
+   - **Only the spaces I choose** (`'selected'`, the spaces in `subscription_spaces`): only a decision linked (`decision_spaces`) to at least one of the chosen spaces that is a space of the decision's organisation (`Subscription.space_matches(decision_id, tenant_id)`). A decision in no space does not reach them. The query gives one row per person (a membership is unique per person and organisation), so a decision in several chosen spaces is still one email.
+   - **A member of two organisations** has one set of preferences (`subscriptions` is one row per person): the three switches apply to both organisations. Spaces can be chosen only in the organisation of their sign-in domain (`PUT /api/user/subscription` refuses others). With "Only the spaces I choose", they hear only about decisions of that organisation in those spaces, and nothing about the other organisation's decisions; a space of one organisation never lets another organisation's decision through, even through a stray link. With "All spaces" they hear about both.
    - The decision's spaces are read when the email is sent, so after a move the next event follows the decision's new spaces. Moving a decision between spaces sends no email of its own.
    - A deleted space is removed from every choice (the ORM cascade on `Space.subscription_links`, and `ON DELETE CASCADE` where the database enforces foreign keys). Someone whose chosen spaces have all been deleted gets **no** decision emails, not all of them; the profile tells them so (`spaces_no_longer_exist` in `GET /api/user/subscription`) and shows nothing ticked.
-   - Decisions created through Slack, the MCP server or the AI REST API are in no space, so they reach only "All spaces" people. The web app, the Teams tab and the Teams bot can put a decision in a space.
+   - Since 2026-12-17 a decision created without naming a space is in the organisation's default space (see [Decision recorded](#decision-recorded)), so decisions from Slack, the MCP server and the AI REST API reach people who chose the default space. Decisions created before that through those channels were not moved: they are still in no space and reach only "All spaces" people, until someone adds them to a space on the web.
    - Saving: `PUT /api/user/subscription` with `space_scope` and, for `'selected'`, `space_ids` (a non-empty list of whole numbers). The list replaces the saved one. An id that is not a space of the person's own organisation, an empty list or anything that is not a list of ids is refused with 400 and nothing is saved. A list of more than 500 ids is refused for its length before it is read. A save without `space_scope` or `space_ids` leaves the choice as it is. Two saves at the same moment (a switch and a space choice, or two quick ticks) can both try to create the person's row or the same link: the route (`_save_subscription`, with the person's row locked `FOR UPDATE` on PostgreSQL) rolls the loser back and applies its change once more on top of the winner's; if that fails as well it answers 409 with "Reload the page and try again". The response (and `GET`) adds `space_scope`, `space_ids` (the chosen spaces that still exist in the person's organisation) and `spaces_no_longer_exist` to the existing fields.
    - The profile hides the Spaces part when the organisation has only its default space, unless the person already chose spaces (so they can see why they get nothing). With "Only the spaces I choose" and nothing ticked, nothing is saved and the page says what still applies ("You still get emails about Finance until you tick another space or choose all spaces.", or every space when the saved choice is all spaces). The controls stay usable while a save is on its way; a further change is sent when that save is answered.
 4. **Whose profile "Email notifications" switch is on**: `notifications.without_notifications_switched_off`, the `email_notifications` consent. It defaults to on. Off stops every decision email, whatever the preferences say.
 5. **Not the person who made the change**: the creator for a new decision, `decision.updated_by_id` for an edit or status change.
 
-The same rule applies in every channel: the web app calls these functions directly, and Teams, Slack, the MCP server and the AI REST API call them through `notify_decision_event`.
+The same rule applies in every channel: the web app calls these functions directly, and Teams, Slack, the MCP server and the AI REST API call them through `notify_decision_event`. One query chooses every recipient of an event.
 
 The owner email has its own rule; see [Owner assigned](#owner-assigned). Account, sign-up and form emails ignore subscriptions and the switch.
 
@@ -197,6 +210,7 @@ The building blocks:
 - **Escape every value a person or another system supplied.** Use `_h(value)` for stored or typed text: it removes tags and escapes the rest. Use `_url(value)` for an address. Text that has already been through `_plain()` is escaped with `_e()` (or `_multiline()` to keep line breaks), not `_h()` again: `_h` would remove a `<b>` that the person typed as text. `render_email` treats `heading` and `preheader` as plain text and escapes them itself.
 - **Keep the plain-text part.** Every email returns or sends `(subject, html, text)`, and the text part carries the same facts as the HTML part. Plain text is not escaped; decision text in it goes through `_plain()`, so markup is removed there too.
 - **Load nothing from elsewhere.** No `<img>`, web fonts, external style sheets, `url(...)`, scripts or `http://` addresses. The tests check this for every email.
+- **Show the decision's type** where it has one: `DecisionEvent.type_text`, the stored text the organisation's template gave it (as the web app shows it, a type kept from an earlier template too). The HTML part shows "Type: <type>" beside the decision's number, above the title; the text part has a "Type: <type>" line under "Status:"; the inbox preview ends with it. A decision without a type shows neither. Every decision email (new, edited, status changed, owner assigned) does this through `_decision_card_html` and `DecisionEvent.facts_lines`.
 - **Use the organisation's template headings** for a decision's three text sections: `notifications.section_labels(decision)` reads `TenantSettings.decision_template_id` and `decision_templates.get_template()`. Do not write "Context", "Decision" or "Consequences".
 - **Put the id first in subjects** (`NFC-014 edited: <title>`), and keep subjects on one line (`_header_text`).
 - **Keep decision emails short.** `preview_text()` shows the first `SECTION_PREVIEW_CHARS` (600) characters of each section, cut at a word and ended with "…", then "Read the rest in Decision Records". Empty sections are left out.
@@ -207,7 +221,7 @@ The building blocks:
 - `notifications.app_base_url()` gives the web app's address: `APP_BASE_URL`, else the current request's host (with `http://` changed to `https://` except on localhost), else nothing.
 - Decision link: `decision_url(decision)` = `<base>/<decision.domain>/decision/<id>`, the route `:tenant/decision/:id` in `frontend/src/app/app.routes.ts`. Profile link: `profile_url(domain)` = `<base>/<domain>/profile`.
 - Without an address, the button, the "Read the rest" link and the profile link are left out. The section then says "The full text is in Decision Records." Every send today happens in a request, so an address is always there.
-- `notify_decision_owner` uses the `base_url` its caller passes (the request host), then `app_base_url()`.
+- `notify_decision_owner` uses the `base_url` its caller passes, then `app_base_url()`; `notify_owner_changes` passes none, so the owner email links like the other decision emails.
 - The set-up, recovery and verification links are built by their routes from `request.host_url`. The welcome and sign-up notice links use `signup_emails._base_url()`, which follows the same rule as `app_base_url()`.
 
 ### Adding an email
@@ -226,7 +240,7 @@ python scripts/preview_emails.py               # writes to a new temporary folde
 python scripts/preview_emails.py --out /tmp/emails
 ```
 
-It renders every email with the real builders, invented `.example` organisations and an in-memory SQLite database. It sends nothing and needs no network. It writes one `.html` and one `.txt` per email, plus `index.html`, which shows each email at 640 px and at 375 px, and the two decision emails in dark mode. The dark-mode files apply the email's own dark rules, which is what Apple Mail and iOS Mail do; Gmail and Outlook recolour by their own inversion, which this does not show. With the repository's virtual environment on Apple silicon, run it with `arch -arm64 .venv/bin/python`.
+It renders every email with the real builders, invented `.example` organisations and an in-memory SQLite database. The decision emails show a decision type; a second new-decision email shows a decision without one, and the owner email is sent through `notify_owner_changes`, as every channel sends it. It sends nothing and needs no network. It writes one `.html` and one `.txt` per email, plus `index.html`, which shows each email at 640 px and at 375 px, and the two decision emails in dark mode. The dark-mode files apply the email's own dark rules, which is what Apple Mail and iOS Mail do; Gmail and Outlook recolour by their own inversion, which this does not show. With the repository's virtual environment on Apple silicon, run it with `arch -arm64 .venv/bin/python`.
 
 ## Tests
 
@@ -257,6 +271,11 @@ It renders every email with the real builders, invented `.example` organisations
 - `tests/test_access_requests.py`: the requester is emailed the set-up link, and no link goes out without email settings.
 - `tests/test_account_links.py`: emailed set-up and verification links open the page or endpoint the app has.
 - `tests/test_decision_trail_web.py`: a web status change notifies subscribers and Slack once.
+- `tests/test_email_recipients_membership.py`: recipients by membership: a member with another address domain, an account of the domain without a membership, a former member, a decision without a `tenant_id`, a person in two organisations (both organisations' decisions, spaces chosen in one do not reach into the other, a stray link to another organisation's space), the earlier exclusions, one recipients query.
+- `tests/test_owner_email.py`: the owner email from the web (create, edit, an address outside the organisation, the switch) and through `notify_decision_event` for every channel name; naming yourself, by account or by your own address in any case, sends nothing; one email per decision; a change undone, rolled back or on a deleted decision sends nothing; no settings; a failure does not raise.
+- `tests/test_owner_email_channels.py` (Enterprise): Slack's owner picker, the Teams bot's People Picker, the Teams tab, MCP and the AI REST API: who gets the owner email, and the default space with who hears about it.
+- `tests/test_decision_type_in_emails.py`: the type in the HTML and text parts and the preview of every decision email, a type from an earlier template, escaping, nothing without a type.
+- `tests/test_default_space.py`: the default space for every channel name, `in_default_space=False`, no default space, an idempotent repeat, a refused create, the web app's `space_ids` (absent, empty, chosen, another organisation's), a person who chose the default space hears about a decision from Slack, MCP or the AI REST API.
 - `tests/test_decision_rules_channels.py` (Enterprise): MCP, AI REST, Slack and Teams notify after a create or a status change.
 - `tests/test_decision_integrity_review_channels.py` (Enterprise): a Slack status change emails once and does not post to Slack again, and a Slack-created decision's email has no markup.
 
@@ -267,5 +286,5 @@ It renders every email with the real builders, invented `.example` organisations
 - **Gmail** may drop the head `<style>` block in some views: the email is then shown in its light design at all widths.
 - **Decision emails are queued in memory.** Batches waiting in the queue, or a batch being sent, are lost when the process stops (a deploy or restart). A batch that takes longer than 60 seconds is cut short, so a very large organisation on a slow mail server may not get every email of one event. With more than one gunicorn worker, each has its own sending thread, so the mail server can see one connection per worker at a time. There is no retry. An organisation that changes many statuses in a row sends one email per change (see `docs/TODO.md`).
 - **System mail and decision mail share one mail account** when the decision's organisation has no settings of its own (the system settings send both). The provider's daily quota and rate limit apply to the total: an organisation that becomes busy can use up quota that set-up and recovery links also need.
-- **Owner emails** are sent only from the web app.
-- **Recipients are matched by `sso_domain`.** Members of an organisation with a different `sso_domain` get no decision emails.
+- **Decisions created before 2026-12-17 through Slack, the MCP server or the AI REST API** are in no space, and reach only people with "All spaces". They were not moved into the default space.
+- **One set of preferences per person.** A member of two organisations who chooses spaces hears nothing about the organisation whose spaces they cannot choose.

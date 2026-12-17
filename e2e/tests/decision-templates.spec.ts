@@ -347,18 +347,19 @@ test.describe('Decision templates', () => {
     const finance = (await created.json()).id;
     const general = (await (await page.request.get('/api/spaces')).json())
       .find((space: { is_default: boolean }) => space.is_default).id;
-    const decisions: Array<[string, number[] | undefined]> = [
+    // An empty list is no space; leaving space_ids out puts a decision in the default space
+    const decisions: Array<[string, number[]]> = [
       ['Budget for 2027', [finance]],
       ['Shared office costs', [general, finance]],
       ['Team offsite', [general]],
-      ['Logo refresh', undefined],
+      ['Logo refresh', []],
     ];
     for (const [title, spaceIds] of decisions) {
       const response = await page.request.post('/api/decisions', {
         data: {
           title, context: `Context of ${title}`, decision: `Decision of ${title}`,
           consequences: `Consequences of ${title}`, allow_duplicate: true,
-          ...(spaceIds ? { space_ids: spaceIds } : {}),
+          space_ids: spaceIds,
         },
         headers,
       });

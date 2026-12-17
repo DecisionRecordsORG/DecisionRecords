@@ -77,7 +77,8 @@ def render(out_dir: Path) -> list:
     os.environ.setdefault('DECISION_RECORDS_EDITION', 'community')
 
     from flask import Flask
-    from models import db, User, Subscription, Tenant, TenantSettings, AuthConfig, EmailConfig
+    from models import (db, User, Subscription, Tenant, TenantMembership, TenantSettings, AuthConfig,
+                        EmailConfig)
     import notifications
     import decision_lifecycle
 
@@ -107,10 +108,14 @@ def render(out_dir: Path) -> list:
         def person(email, name, **subscription):
             # Without a saved choice a member gets the default emails; the people
             # who act here choose none, so each email goes to one reader
-            user = User(email=email, sso_domain=email.split('@')[1], auth_type='local')
+            domain = email.split('@')[1]
+            user = User(email=email, sso_domain=domain, auth_type='local')
             user.set_name(full_name=name)
             db.session.add(user)
             db.session.flush()
+            # Decision emails go to the members of the decision's organisation
+            tenant = northfield if domain == northfield.domain else riverside
+            db.session.add(TenantMembership(user_id=user.id, tenant_id=tenant.id))
             db.session.add(Subscription(user_id=user.id, **(subscription or nothing)))
             return user
 
@@ -119,6 +124,7 @@ def render(out_dir: Path) -> list:
         tomas = person('tomas.lind@northfield-components.example', 'Tomas Lind')
         person('ada.okafor@northfield-components.example', 'Ada Okafor', **everything)
         gareth = person('gareth.hughes@riverside-council.example', 'Gareth Hughes')
+        ana = person('ana.ferreira@riverside-council.example', 'Ana Ferreira')
         person('mina.shah@riverside-council.example', 'Mina Shah', **everything)
 
         db.session.commit()
@@ -127,11 +133,12 @@ def render(out_dir: Path) -> list:
             domain=northfield.domain, tenant_id=northfield.id, actor=tomas, channel='web',
             title='Switch the coolant supplier for press line 3', context=COOLANT_CONTEXT[:200],
             decision=COOLANT_DECISION, consequences=COOLANT_CONSEQUENCES,
+            decision_type='Supplier or material change',
             created_at=datetime(2026, 12, 2, 8, 15)).decision
         library = decision_lifecycle.create_decision(
             domain=riverside.domain, tenant_id=riverside.id, actor=gareth, channel='web',
             title='Extend central library opening hours on Thursdays', context=LIBRARY_CONTEXT,
-            decision=LIBRARY_DECISION, consequences=LIBRARY_CONSEQUENCES,
+            decision=LIBRARY_DECISION, consequences=LIBRARY_CONSEQUENCES, decision_type='Service change',
             created_at=datetime(2026, 12, 15, 10, 4)).decision
         db.session.commit()
         reason = 'Calder Fluids confirmed weekly delivery without a minimum order.'
@@ -155,8 +162,19 @@ def render(out_dir: Path) -> list:
             lambda: notifications.notify_subscribers_decision_updated(db, coolant, config, note, True)))
         add('decision-recorded', 'New decision', sent_one(
             lambda: notifications.notify_subscribers_new_decision(db, library, config)))
-        add('owner-assigned', 'Owner assigned', sent_one(lambda: notifications.notify_decision_owner(
-            config, library, 'ana.ferreira@riverside-council.example', 'Ana Ferreira', BASE)))
+        # The owner email goes out after the commit, from every channel, through one function
+        decision_lifecycle.set_owner(library, actor=gareth, owner_id=ana.id)
+        db.session.commit()
+        add('owner-assigned', 'Owner assigned', sent_one(lambda: notifications.notify_owner_changes(db)))
+        # A decision without a type: no type line
+        untyped = decision_lifecycle.create_decision(
+            domain=riverside.domain, tenant_id=riverside.id, actor=gareth, channel='web',
+            title='Close the Elm Street car park on market days', context='Stalls need the space.',
+            decision='Close it from 06:00 to 16:00 on Saturdays.', consequences='Signs go up a week before.',
+            created_at=datetime(2026, 12, 16, 9, 0)).decision
+        db.session.commit()
+        add('decision-recorded-no-type', 'New decision, without a type', sent_one(
+            lambda: notifications.notify_subscribers_new_decision(db, untyped, config)))
         setup_url = f'{BASE}/riverside-council.example/setup?token=preview'
         add('setup-link', 'Access approved: set-up link', sent_one(lambda: notifications.send_setup_token_email(
             config, 'Ana Ferreira', 'ana.ferreira@riverside-council.example', setup_url, 48)))

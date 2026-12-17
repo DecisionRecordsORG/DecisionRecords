@@ -12,7 +12,7 @@ import pytest
 
 import notifications
 from tests.email_capture import capture_emails
-from models import ArchitectureDecision, AuthConfig, EmailConfig, Subscription, User, db
+from models import ArchitectureDecision, AuthConfig, EmailConfig, Subscription, Tenant, TenantMembership, User, db
 
 DOMAIN = 'example.com'
 OLD_WORDING = ('[ADR]', 'ADR-', 'Architecture Decision', 'architecture decision',
@@ -31,10 +31,19 @@ def email_config(session):
 
 
 def make_user(session, email, **subscription):
-    user = User(email=email, sso_domain=email.split('@')[1], auth_type='local')
+    """An account and its membership of the organisation of its address's domain
+    (decision emails go to the members of the decision's organisation)."""
+    domain = email.split('@')[1]
+    tenant = Tenant.query.filter_by(domain=domain).first()
+    if tenant is None:
+        tenant = Tenant(domain=domain, name=domain)
+        session.add(tenant)
+        session.flush()
+    user = User(email=email, sso_domain=domain, auth_type='local')
     user.set_name(full_name=email.split('@')[0].title())
     session.add(user)
     session.flush()
+    session.add(TenantMembership(user_id=user.id, tenant_id=tenant.id))
     if subscription:
         session.add(Subscription(user_id=user.id, **subscription))
     session.commit()

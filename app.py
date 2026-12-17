@@ -30,7 +30,8 @@ from data_export import build_personal_data_export
 import decision_templates
 import retention
 from models import RetentionRun
-from notifications import notify_subscribers_new_decision, notify_subscribers_decision_updated, notify_decision_event
+from notifications import (notify_subscribers_new_decision, notify_subscribers_decision_updated, notify_decision_event,
+                           notify_owner_changes)
 from webauthn_auth import (
     create_registration_options, verify_registration,
     create_authentication_options, verify_authentication,
@@ -3597,6 +3598,9 @@ def api_create_decision():
             actor=g.current_user,
             channel=decision_lifecycle.CHANNEL_WEB,
             allow_duplicate=allow_duplicate,
+            # The form names its spaces (an empty list is no space); a request
+            # without space_ids gets the organisation's default space
+            in_default_space='space_ids' not in data,
         ).decision
 
         # Handle infrastructure associations
@@ -3628,23 +3632,8 @@ def api_create_decision():
         email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
     notify_subscribers_new_decision(db, decision, email_config)
 
-    # Notify decision owner if assigned (and it's not the creator)
-    if decision.owner_id or decision.owner_email:
-        try:
-            from notifications import notify_decision_owner
-            owner_email = decision.owner_email
-            owner_name = None
-            if decision.owner_id and decision.owner:
-                owner_email = decision.owner.email
-                owner_name = decision.owner.name
-                # Don't notify if owner is the creator
-                if decision.owner_id == decision.created_by_id:
-                    owner_email = None
-            if owner_email:
-                base_url = request.host_url.rstrip('/')
-                notify_decision_owner(email_config, decision, owner_email, owner_name, base_url)
-        except Exception as e:
-            logger.warning(f"Failed to notify decision owner: {e}")
+    # The owner, when one was named and it is not the creator (every channel's rule)
+    notify_owner_changes(db)
 
     # Send Slack notification if configured (Enterprise only)
     if is_slack_enabled():
@@ -4010,8 +3999,6 @@ def api_update_decision(decision_id):
 
     # Check for owner changes and track if owner is being assigned/changed
     owner_changed = False
-    old_owner_id = decision.owner_id
-    old_owner_email = decision.owner_email
     # (an id sent as text and an address that differs only in case are the same owner)
     if 'owner_id' in data and _owner_id_value(owner_id) != decision.owner_id:
         has_changes = True
@@ -4075,17 +4062,21 @@ def api_update_decision(decision_id):
         return lifecycle_error_response(exc)
     status_changed = edit.status_changed
 
-    # Handle owner updates
-    if 'owner_id' in data:
-        if owner_id:
-            # Validate owner_id is in the same tenant
-            owner_user = User.query.filter_by(id=owner_id, sso_domain=g.current_user.sso_domain).first()
-            if owner_user:
-                decision.owner_id = owner_id
-        else:
-            decision.owner_id = None
-    if 'owner_email' in data:
-        decision.owner_email = owner_email
+    # Handle owner updates (an owner_id outside the organisation is ignored, as before).
+    # decision_lifecycle queues the new owner's email for after the commit.
+    if owner_changed:
+        new_owner_id = decision.owner_id
+        if 'owner_id' in data:
+            if owner_id:
+                # Validate owner_id is in the same tenant
+                owner_user = User.query.filter_by(id=owner_id, sso_domain=g.current_user.sso_domain).first()
+                if owner_user:
+                    new_owner_id = owner_user.id
+            else:
+                new_owner_id = None
+        new_owner_email = owner_email if 'owner_email' in data else decision.owner_email
+        decision_lifecycle.set_owner(decision, actor=g.current_user, owner_id=new_owner_id,
+                                     owner_email=new_owner_email)
 
     # Handle infrastructure associations
     if 'infrastructure_ids' in data:
@@ -4131,32 +4122,8 @@ def api_update_decision(decision_id):
     if text_changed or status_changed:
         notify_subscribers_decision_updated(db, decision, email_config, change_reason, status_changed)
 
-    # Notify new decision owner if owner was changed
-    if owner_changed and (decision.owner_id or decision.owner_email):
-        # Only notify if it's a new owner (not same as old)
-        new_owner_email = decision.owner_email
-        new_owner_name = None
-        should_notify = True
-
-        if decision.owner_id and decision.owner:
-            new_owner_email = decision.owner.email
-            new_owner_name = decision.owner.name
-            # Don't notify if owner is the person making the update
-            if decision.owner_id == g.current_user.id:
-                should_notify = False
-            # Don't notify if owner hasn't actually changed (same user)
-            if decision.owner_id == old_owner_id:
-                should_notify = False
-        elif decision.owner_email and decision.owner_email == old_owner_email:
-            should_notify = False
-
-        if should_notify and new_owner_email:
-            try:
-                from notifications import notify_decision_owner
-                base_url = request.host_url.rstrip('/')
-                notify_decision_owner(email_config, decision, new_owner_email, new_owner_name, base_url)
-            except Exception as e:
-                logger.warning(f"Failed to notify decision owner on update: {e}")
+    # A new owner, unless it is the person saving (every channel's rule)
+    notify_owner_changes(db)
 
     # Decisions whose status a supersedes link added or removed here changed
     _notify_web_status_changes()
@@ -13977,6 +13944,14 @@ def teams_tab_create_decision():
 
     from models import Space, DecisionSpace
 
+    # The chosen space (one of this tenant's). Without a choice the decision goes
+    # into the default space (decision_lifecycle does that for every channel); a
+    # space id that is not one of this tenant's spaces leaves it in no space, as before.
+    space_id = data.get('space_id')
+    space = None
+    if isinstance(space_id, int) and not isinstance(space_id, bool):
+        space = Space.query.filter_by(id=space_id, tenant_id=tenant.id).first()
+
     # Create the decision (the tab has always left updated_by empty). The tab
     # shows a refusal's message (a duplicate title is not created anyway).
     try:
@@ -13996,20 +13971,12 @@ def teams_tab_create_decision():
             actor=user,
             channel=decision_lifecycle.CHANNEL_TEAMS,
             record_updated_by=False,
+            in_default_space=space_id is None,
         ).decision
     except decision_lifecycle.LifecycleError as exc:
         db.session.rollback()
         return lifecycle_error_response(exc)
 
-    # Link to the chosen space (one of this tenant's), or to the default one
-    # when none was chosen
-    space_id = data.get('space_id')
-    if space_id is None:
-        space = Space.query.filter_by(tenant_id=tenant.id, is_default=True).first()
-    elif isinstance(space_id, int) and not isinstance(space_id, bool):
-        space = Space.query.filter_by(id=space_id, tenant_id=tenant.id).first()
-    else:
-        space = None
     if space:
         db.session.add(DecisionSpace(decision_id=decision.id, space_id=space.id))
 

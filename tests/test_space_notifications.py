@@ -109,7 +109,8 @@ def decision_by(author, in_spaces=(), title='Move invoices to the new ledger'):
     tenant = organisation(author.sso_domain)
     decision = decision_lifecycle.create_decision(
         domain=author.sso_domain, tenant_id=tenant.id, title=title, context='c', decision='d',
-        consequences='x', actor=author, channel='web').decision
+        consequences='x', actor=author, channel='web',
+        in_default_space=False).decision  # exactly the spaces named here
     for linked in in_spaces:
         db.session.add(DecisionSpace(decision_id=decision.id, space_id=linked.id))
     db.session.commit()
