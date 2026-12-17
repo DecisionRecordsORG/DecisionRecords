@@ -27,7 +27,7 @@ from models import (
     db, Tenant, TenantMembership, AuditLog, LoginHistory, Inquiry, UserConsent,
     WebAuthnCredential, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment,
     AccessRequest, RoleRequest, SlackUserMapping, TeamsUserMapping, AIApiKey, AIInteractionLog,
-    OAuthGrant,
+    OAuthGrant, Space,
 )
 
 # Most rows of one kind in an export. The existing sections used 500.
@@ -57,6 +57,8 @@ EXPORT_RULES = {
     'user_consents.user_id': ('consents', "the person's consent choices"),
     'webauthn_credentials.user_id': ('passkeys', 'passkey names and dates, without key material'),
     'subscriptions.user_id': ('notification_settings', "the person's email notification choices"),
+    'subscription_spaces.user_id': ('notification_settings', 'the spaces the person chose to get decision '
+                                                             'emails about'),
     'role_requests.user_id': ('role_requests', 'role requests the person made'),
     'role_requests.reviewed_by_id': (None, "a decision on someone else's request"),
     'access_requests.processed_by_id': (None, "a decision on someone else's request"),
@@ -215,6 +217,9 @@ def build_personal_data_export(user):
         'notify_on_create': subscription.notify_on_create,
         'notify_on_update': subscription.notify_on_update,
         'notify_on_status_change': subscription.notify_on_status_change,
+        'space_scope': subscription.scope,
+        'spaces': [{'id': space.id, 'name': space.name} for space in Space.query.filter(
+            Space.id.in_(Subscription.chosen_space_ids(user.id) or [-1])).order_by(Space.name, Space.id).all()],
         'created_at': _iso(subscription.created_at),
         'updated_at': _iso(subscription.updated_at),
     } if subscription else None

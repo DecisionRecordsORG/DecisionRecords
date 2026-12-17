@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Decision emails by space
+
+- Under the three switches in Notification preferences, each person chooses which spaces they get decision emails about: "All spaces" (the default, and what everyone had before) or "Only the spaces I choose", with the organisation's spaces as checkboxes. With chosen spaces, an email about a new decision, an edit or a status change is sent only when the decision is in at least one of them; a decision in no space reaches only people with "All spaces"; a decision in several chosen spaces is still one email. The choice combines with the switches: the event must be wanted and the space must match
+- The decision's spaces are read when the email is sent, so after a decision moves, later emails follow its new spaces. Moving a decision sends no email of its own
+- A deleted space disappears from everyone's choice. Someone whose chosen spaces have all been deleted gets no decision emails (not all of them), and their profile says so in plain words with nothing ticked
+- The Spaces part is hidden when the organisation has only its default space, unless the person had already chosen spaces
+- `GET` and `PUT /api/user/subscription` add `space_scope` (`all` or `selected`), `space_ids` and `spaces_no_longer_exist` to the existing fields. A save with an unknown space, a space of another organisation, an empty list or a malformed list is refused with 400 and changes nothing; a save of the switches alone keeps the space choice. Two saves at the same moment no longer fail: the second is applied again on top of the first, and only if that fails too is the person asked to reload (409)
+- With "Only the spaces I choose" and nothing ticked, the profile says which spaces still decide the emails until one is ticked; the boxes keep the keyboard focus while a choice is saved
+- Decisions created through Slack, the MCP server or the AI REST API are in no space, so people who chose spaces do not hear about them
+- The `ee` submodule pointer moves to the private repository's main (`bd87d93`), which holds the private half of the comments change
+- Database: migration `2.13.0` adds the nullable `subscriptions.space_scope` (NULL reads as all spaces; no existing row is written) and the `subscription_spaces` table (person, space, unique pair, both foreign keys `ON DELETE CASCADE`). Account erasure, organisation erasure and the personal data export cover the new table; the organisation export does not include anyone's notification choices, as before
+
+
 ### Comments on the decision page
 
 - The decision page has a Comments section under the three text sections: the comments oldest first, each with its author's name, the date and, for a comment written through an AI client, "via an AI client"; line breaks are kept and nothing is cut off. Formatting a comment was stored with (bold, lists, links, code: the tags decision text may keep, for example from a comment written through an AI client) shows as formatting, set by the same renderer as the decision's text; the box itself takes plain text. "No comments yet." when there are none, and the number of comments beside the heading

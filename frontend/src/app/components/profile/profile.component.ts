@@ -27,6 +27,7 @@ import { RoleRequestDialogComponent } from '../shared/role-request-dialog.compon
 import { ConnectedAppsComponent } from '@ee/components/oauth/connected-apps/connected-apps.component';
 import { ProfileNameComponent } from './profile-name.component';
 import { PrivacyPreferencesComponent } from './privacy-preferences.component';
+import { NotificationSpacesComponent } from './notification-spaces.component';
 
 // API Key interface
 interface AIApiKey {
@@ -73,7 +74,8 @@ const PASSWORD_REQUIRES_NUMBER = true;
     RouterLink,
     ConnectedAppsComponent,
     ProfileNameComponent,
-    PrivacyPreferencesComponent
+    PrivacyPreferencesComponent,
+    NotificationSpacesComponent
   ],
   template: `
     <div class="profile-container">
@@ -396,6 +398,9 @@ const PASSWORD_REQUIRES_NUMBER = true;
                   </mat-slide-toggle>
                 </div>
               </div>
+
+              <app-notification-spaces [subscription]="subscription" (saved)="subscription = $event">
+              </app-notification-spaces>
 
               @if (isSaving) {
                 <div class="saving-indicator">
@@ -1478,7 +1483,9 @@ export class ProfileComponent implements OnInit {
 
   saveSubscription(): void {
     this.isSaving = true;
-    this.authService.updateSubscription(this.subscription).subscribe({
+    // Only the three switches: the space choice is saved by its own part
+    const { notify_on_create, notify_on_update, notify_on_status_change } = this.subscription;
+    this.authService.updateSubscription({ notify_on_create, notify_on_update, notify_on_status_change }).subscribe({
       next: (subscription) => {
         this.subscription = subscription;
         this.isSaving = false;

@@ -8,12 +8,13 @@ import traceback
 import threading
 import mimetypes
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.exc import IntegrityError
 
 from flask import Flask, Response, render_template, request, jsonify, session, redirect, url_for, g, send_from_directory, make_response
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.requests_client import OAuth2Session
 # Core models (always available)
-from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
+from models import db, User, MasterAccount, SSOConfig, EmailConfig, Subscription, SubscriptionSpace, ArchitectureDecision, DecisionHistory, DecisionComment, DecisionRelationship, AuthConfig, WebAuthnCredential, AccessRequest, EmailVerification, ITInfrastructure, SystemConfig, DomainApproval, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, GlobalRole, MaturityState, AuditLog, RoleRequest, RequestedRole, RequestStatus, SetupToken, LoginHistory, log_login_attempt, UserConsent, Inquiry, TEAM_SIZE_OPTIONS, TEAM_SIZE_CODES, TEAM_FOCUS_MAX_LENGTH, team_size_label, decision_relationships_changed, get_tenant_relationship_catalog, normalize_decision_relationships, sync_decision_relationships, lock_decisions, supersedes_targets_of_sync
 import decision_lifecycle
 import decision_comments
 
@@ -4531,8 +4532,46 @@ def api_get_subscription():
     if not subscription:
         # Never saved: the defaults, which are what decides their emails
         # (notifications.py chooses recipients with the same Subscription.DEFAULTS)
-        return jsonify(dict(Subscription.DEFAULTS))
+        return jsonify(Subscription.defaults_dict())
     return jsonify(subscription.to_dict())
+
+
+# Most spaces one person can choose (checked on the list as sent, before anything is built from it)
+MAX_SUBSCRIPTION_SPACES = 500
+
+
+def _parse_subscription_spaces(data):
+    """Validate space_scope and space_ids of a preferences save.
+
+    Returns (scope, space_ids, error). scope is None when the save does not
+    touch the space choice. space_ids is a sorted list of distinct ids, all
+    spaces of the person's own organisation; an unknown id or one of another
+    organisation is refused, without saying which it was.
+    """
+    if 'space_scope' not in data and 'space_ids' not in data:
+        return None, None, None
+    scope = data.get('space_scope')
+    if scope not in Subscription.SPACE_SCOPES:
+        return None, None, "space_scope must be 'all' or 'selected'"
+    if scope == Subscription.SPACE_SCOPE_ALL:
+        return scope, [], None
+
+    raw_ids = data.get('space_ids')
+    if not isinstance(raw_ids, list):
+        return None, None, 'space_ids must be a list of space ids'
+    if len(raw_ids) > MAX_SUBSCRIPTION_SPACES:
+        return None, None, 'Too many spaces'
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in raw_ids):
+        return None, None, 'space_ids must be a list of space ids'
+    space_ids = sorted(set(raw_ids))
+    if not space_ids:
+        return None, None, 'Choose at least one space, or choose all spaces'
+    tenant = get_current_tenant()
+    found = {row[0] for row in db.session.query(Space.id).filter(
+        Space.id.in_(space_ids), Space.tenant_id == tenant.id).all()} if tenant else set()
+    if found != set(space_ids):
+        return None, None, 'One or more of the chosen spaces do not exist in your organisation'
+    return scope, space_ids, None
 
 
 @app.route('/api/user/subscription', methods=['PUT'])
@@ -4544,11 +4583,37 @@ def api_update_subscription():
         return jsonify({'error': 'Master accounts do not support subscriptions'}), 400
 
     data = request.get_json() or {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Send the preferences as a JSON object'}), 400
 
-    subscription = Subscription.query.filter_by(user_id=g.current_user.id).first()
+    scope, space_ids, error = _parse_subscription_spaces(data)
+    if error:
+        return jsonify({'error': error}), 400
+
+    # Two saves at the same moment (a switch and a space choice, or two quick
+    # ticks) can both create the row or both write the same link. The loser
+    # gets an IntegrityError: roll back and apply its change once more on top
+    # of what the other save wrote; if that fails too, ask for a reload.
+    for attempt in range(2):
+        try:
+            subscription = _save_subscription(g.current_user.id, data, scope, space_ids)
+            return jsonify(subscription.to_dict())
+        except IntegrityError:
+            db.session.rollback()
+            logger.info('Notification preferences: a concurrent save got there first (attempt %d)', attempt + 1)
+    return jsonify({'error': 'Your preferences were changed somewhere else at the same moment. '
+                             'Reload the page and try again.'}), 409
+
+
+def _save_subscription(user_id, data, scope, space_ids):
+    """Apply a validated preferences save and commit it. Returns the Subscription.
+    Raises IntegrityError when a concurrent save created the same row or link."""
+    # Lock the person's row (where it exists) so that two saves replace the
+    # chosen spaces one after the other; SQLite ignores FOR UPDATE
+    subscription = Subscription.query.filter_by(user_id=user_id).with_for_update().first()
 
     if not subscription:
-        subscription = Subscription(user_id=g.current_user.id)
+        subscription = Subscription(user_id=user_id)
         db.session.add(subscription)
 
     if 'notify_on_create' in data:
@@ -4558,9 +4623,15 @@ def api_update_subscription():
     if 'notify_on_status_change' in data:
         subscription.notify_on_status_change = bool(data['notify_on_status_change'])
 
-    db.session.commit()
+    if scope is not None:
+        subscription.space_scope = scope
+        # The chosen spaces are replaced as a whole; with 'all' none are kept
+        SubscriptionSpace.query.filter_by(user_id=user_id).delete(synchronize_session=False)
+        for space_id in space_ids:
+            db.session.add(SubscriptionSpace(user_id=user_id, space_id=space_id))
 
-    return jsonify(subscription.to_dict())
+    db.session.commit()
+    return subscription
 
 
 @app.route('/api/user/dismiss-admin-onboarding', methods=['POST'])

@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, AuditLog, LoginHistory, Inquiry, UserConsent,
-    DomainApproval, WebAuthnCredential, Subscription, ArchitectureDecision, DecisionHistory,
+    DomainApproval, WebAuthnCredential, Subscription, SubscriptionSpace, Space, ArchitectureDecision, DecisionHistory,
     DecisionComment, AccessRequest, RoleRequest, RequestedRole, SetupToken, EmailVerification,
     SlackWorkspace, SlackUserMapping, TeamsWorkspace, TeamsUserMapping, TeamsConversationReference,
     AIApiKey, AIInteractionLog, AIChannel, AIAction, GlobalRole, MaturityState,
@@ -56,13 +56,14 @@ def make_organisation(domain, key):
     db.session.flush()
     slack = SlackWorkspace(workspace_id=f'T{key}', bot_token_encrypted='token', tenant_id=tenant.id)
     teams = TeamsWorkspace(ms_tenant_id=f'ms-{key}', tenant_id=tenant.id)
+    space = Space(tenant_id=tenant.id, name='Clinical governance', is_default=False)
     db.session.add_all([
         TenantSettings(tenant_id=tenant.id, tenant_prefix=key[:3].upper()),
         TenantMembership(user_id=admin.id, tenant_id=tenant.id, global_role=GlobalRole.ADMIN),
-        slack, teams,
+        slack, teams, space,
     ])
     db.session.commit()
-    return {'tenant': tenant, 'admin': admin, 'slack': slack, 'teams': teams}
+    return {'tenant': tenant, 'admin': admin, 'slack': slack, 'teams': teams, 'space': space}
 
 
 
@@ -123,7 +124,8 @@ def make_person(organisation, first, last, key, ip, *, first_requester=False):
         WebAuthnCredential(user_id=user.id, credential_id=f'credential-{first.lower()}'.encode(),
                            public_key=f'public-key-{first.lower()}'.encode(), device_name=f"{first}'s phone",
                            transports=json.dumps(['internal', f'hybrid-{first.lower()}'])),
-        Subscription(user_id=user.id, notify_on_create=True, notify_on_update=True),
+        Subscription(user_id=user.id, notify_on_create=True, notify_on_update=True, space_scope='selected'),
+        SubscriptionSpace(user_id=user.id, space_id=organisation['space'].id),
         UserConsent(user_id=user.id, consent_type='analytics', granted=True, granted_at=now, ip_address=ip),
         UserConsent(user_id=user.id, consent_type='ai_processing', granted=False, withdrawn_at=now, ip_address=ip),
         SetupToken(user_id=user.id, email=email, token_hash=f'tokenhash-{first.lower()}-1',

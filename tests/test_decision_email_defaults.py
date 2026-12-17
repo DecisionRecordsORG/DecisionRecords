@@ -130,7 +130,7 @@ class TestDefaults:
     def test_profile_shows_the_defaults_before_anything_is_saved(self, api_app):
         user = member(f'pat@{ACME}')
         body = sign_in(api_app, user).get('/api/user/subscription').get_json()
-        assert body == Subscription.DEFAULTS
+        assert body == dict(Subscription.DEFAULTS, space_scope='all', space_ids=[], spaces_no_longer_exist=False)
         assert Subscription.query.count() == 0  # reading creates no row
 
     def test_profile_shows_a_saved_choice(self, api_app):

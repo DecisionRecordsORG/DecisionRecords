@@ -168,6 +168,8 @@ class TestExportContainsWhatIsPublished:
             'device_name': "Zebedee's phone", 'created_at': export['passkeys'][0]['created_at'],
             'last_used_at': None}]
         assert export['notification_settings']['notify_on_update'] is True
+        assert export['notification_settings']['space_scope'] == 'selected'
+        assert [space['name'] for space in export['notification_settings']['spaces']] == ['Clinical governance']
         assert [(request['requested_role'], request['status'], request['reason'])
                 for request in export['role_requests']] == [('steward', 'pending', 'Zebedee looks after the records')]
         (access,) = export['access_requests']

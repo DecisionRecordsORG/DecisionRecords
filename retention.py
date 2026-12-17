@@ -87,7 +87,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, Space, DecisionSpace, AuditLog,
     LoginHistory, Inquiry, UserConsent, SSOConfig, EmailConfig, AuthConfig, DomainApproval,
-    WebAuthnCredential, Subscription, ITInfrastructure, ArchitectureDecision,
+    WebAuthnCredential, Subscription, SubscriptionSpace, ITInfrastructure, ArchitectureDecision,
     DecisionRelationship, DecisionHistory, DecisionComment, AccessRequest, RoleRequest,
     SetupToken, EmailVerification, SlackWorkspace, SlackUserMapping, TeamsWorkspace,
     TeamsUserMapping, TeamsConversationReference, AIApiKey, AIInteractionLog, SystemConfig,
@@ -629,6 +629,7 @@ def _account_text_rules():
         'domain_approvals': 'domain status rejection_reason',
         'login_history': 'tenant_domain login_method failure_reason',
         'user_consents': 'consent_type',
+        'subscriptions': 'space_scope',                            # 'all' or 'selected'; rows deleted
         # organisation, area of interest and the team answers describe an organisation; handled_by is a super admin
         'inquiries': 'source organisation area_of_interest team_focus team_size tenant_domain handled_by',
         # decision_type is one of a fixed list from the decision template, never free text.
@@ -861,6 +862,8 @@ def _anonymise_user_record(user):
     ).update({'query_text': None}, synchronize_session=False)
 
     # Rows that only describe this person
+    counts['subscription_spaces'] = SubscriptionSpace.query.filter_by(user_id=user.id).delete(
+        synchronize_session=False)
     counts['subscriptions'] = Subscription.query.filter_by(user_id=user.id).delete(synchronize_session=False)
     # Linked chat accounts, and unlinked ones that carry the person's address
     slack_filter = SlackUserMapping.user_id == user.id
@@ -1092,6 +1095,7 @@ TENANT_ERASE_RULES = {
                        'another tenant is kept untouched'),
     'webauthn_credentials': ('erase', 'credentials of its users'),
     'subscriptions': ('erase', 'rows of its users'),
+    'subscription_spaces': ('erase', "rows of its users and rows that name one of T's spaces"),
     'user_consents': ('erase', 'rows of its users'),
     'setup_tokens': ('erase', 'tokens of its users and tokens sent to their email addresses'),
     'login_history': ('erase', 'rows of its users and rows whose tenant domain is D'),
@@ -1197,6 +1201,7 @@ def _erase_tenant(tenant, record):
     comments = DecisionComment.__table__
     delete(decision_infrastructure, decision_infrastructure.c.infrastructure_id.in_(infrastructure_ids))
     delete(links, links.c.space_id.in_(space_ids))
+    delete(SubscriptionSpace.__table__, SubscriptionSpace.__table__.c.space_id.in_(space_ids))
     delete(comments, comments.c.tenant_id == tenant_id)
     for name, removed in _delete_decisions(
         decision_ids, extra_relationship_filter=relationships.c.tenant_id == tenant_id
@@ -1269,6 +1274,7 @@ def _erase_tenant(tenant, record):
 
     # The tenant's users
     delete_for_users(WebAuthnCredential.__table__, WebAuthnCredential.__table__.c.user_id)
+    delete_for_users(SubscriptionSpace.__table__, SubscriptionSpace.__table__.c.user_id)
     delete_for_users(Subscription.__table__, Subscription.__table__.c.user_id)
     delete_for_users(UserConsent.__table__, UserConsent.__table__.c.user_id)
     delete_for_users(SetupToken.__table__, SetupToken.__table__.c.user_id)
