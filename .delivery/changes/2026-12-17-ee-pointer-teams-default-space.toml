@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-17-ee-pointer-teams-default-space"
+title = "Advance the ee pointer: the Teams bot leaves the default space to the lifecycle module"
+summary = "Pointer only. The private submodule now carries the Enterprise half of the email recipients and default space change: the Teams bot no longer links the default space itself and tells decision_lifecycle whether a space was chosen. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
