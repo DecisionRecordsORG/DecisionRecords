@@ -128,7 +128,8 @@ class TestExportContainsWhatIsPublished:
         first = next(comment for comment in export['comments'] if comment['body'] == 'Comment body alpha')
         assert first['decision_title'] == 'Decision written by alpha'
         assert first['deleted_at'] is None
-        assert set(first) == {'id', 'decision_id', 'decision_title', 'body', 'created_at', 'updated_at', 'deleted_at'}
+        assert set(first) == {'id', 'decision_id', 'decision_title', 'body', 'channel', 'created_at', 'updated_at',
+                              'deleted_at'}
 
     def test_a_comment_the_person_removed_is_still_their_data(self, export):
         removed = next(comment for comment in export['comments'] if comment['body'] == 'Second comment body alpha')

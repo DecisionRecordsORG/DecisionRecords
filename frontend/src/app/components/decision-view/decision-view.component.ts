@@ -11,9 +11,10 @@ import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { DecisionService } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { DecisionTemplateService, formCopyFor } from '../../services/decision-template.service';
-import { Decision, DecisionRelationship, DecisionStatus, StatusRules } from '../../models/decision.model';
+import { Decision, DecisionComment, DecisionRelationship, DecisionStatus, StatusRules } from '../../models/decision.model';
 import { DECISION_FORM_COPY, DecisionFormCopy } from '../shared/decision-form-copy';
 import { DecisionHistoryListComponent } from '../shared/decision-history-list.component';
+import { DecisionCommentsComponent } from './decision-comments.component';
 import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.component';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
 import { buildDecisionDeleteMessage } from '../shared/decision-delete-message';
@@ -42,6 +43,7 @@ const INFRA_ICONS: Record<string, string> = {
  * organisation's template headings. Editing is a deliberate second step (Edit goes to the
  * edit form); the status changes in its own dialog, offered as the server's rules allow.
  * Linked decisions, spaces, infrastructure and the history trail are secondary material.
+ * Comments follow the text, in the main column.
  */
 @Component({
   selector: 'app-decision-view',
@@ -55,6 +57,7 @@ const INFRA_ICONS: Record<string, string> = {
     MatSnackBarModule,
     MatDialogModule,
     DecisionHistoryListComponent,
+    DecisionCommentsComponent,
     DecisionLockNoticeComponent,
     DecodeEntitiesPipe
   ],
@@ -231,6 +234,10 @@ const INFRA_ICONS: Record<string, string> = {
                   }
                 </section>
               }
+
+              <app-decision-comments [decisionId]="decision.id" [comments]="decision.comments"
+                                     [readOnly]="authService.isMasterAccount" [ownUserId]="currentUserId"
+                                     (commentsChange)="onCommentsChange($event)"></app-decision-comments>
             </div>
 
             <aside class="secondary" aria-label="More about this decision">
@@ -837,6 +844,19 @@ export class DecisionViewComponent implements OnInit, AfterViewChecked, OnDestro
       return false;
     }
     return rules.can_supersede === true && !rules.text_locked;
+  }
+
+  /** The signed-in person's id, so their own comments can be told apart. */
+  get currentUserId(): number | null {
+    const user = this.authService.currentUser?.user as { id?: number } | null | undefined;
+    return this.authService.isMasterAccount ? null : (user?.id ?? null);
+  }
+
+  /** A comment added or deleted: the page keeps the list (and the count) the section shows. */
+  onCommentsChange(comments: DecisionComment[]): void {
+    if (this.decision) {
+      this.decision = { ...this.decision, comments, comment_count: comments.length };
+    }
   }
 
   get canDelete(): boolean {

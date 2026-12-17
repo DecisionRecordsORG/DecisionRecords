@@ -318,7 +318,8 @@ class TestDecisionHistory:
         assert len(decision.history) == 3
 
     def test_to_dict_with_history(self, session, sample_decision, admin_user):
-        """to_dict_with_history includes history entries and comments."""
+        """to_dict_with_history includes history entries and no comments: those are listed only
+        through decision_comments (the web decision page adds them)."""
         from models import save_history
 
         save_history(sample_decision, change_reason='Test', changed_by=admin_user)
@@ -326,7 +327,7 @@ class TestDecisionHistory:
             decision_id=sample_decision.id,
             tenant_id=sample_decision.tenant_id,
             user_id=admin_user.id,
-            body='Comment included in detail response'
+            body='Comment not included in the history payload'
         )
         session.add(comment)
         session.commit()
@@ -335,16 +336,16 @@ class TestDecisionHistory:
         assert 'history' in data
         assert len(data['history']) == 1
         assert data['history'][0]['change_reason'] == 'Test'
-        assert 'comments' in data
-        assert len(data['comments']) == 1
-        assert data['comments'][0]['body'] == 'Comment included in detail response'
+        assert 'comments' not in data
+        assert data['comment_count'] == 1
 
 
 class TestDecisionComments:
     """Test decision comments."""
 
-    def test_comment_to_dict_uses_author_name(self, session, sample_decision, admin_user):
-        """DecisionComment serializes author and timestamps."""
+    def test_comment_payload_uses_author_name(self, session, sample_decision, admin_user):
+        """A comment is serialised by decision_comments: author name, timestamps, no tenant id."""
+        import decision_comments
         comment = DecisionComment(
             decision_id=sample_decision.id,
             tenant_id=sample_decision.tenant_id,
@@ -354,13 +355,13 @@ class TestDecisionComments:
         session.add(comment)
         session.commit()
 
-        data = comment.to_dict()
+        data = decision_comments.comment_payload(comment)
         assert data['decision_id'] == sample_decision.id
         assert data['body'] == 'Please review the rollback plan.'
         assert data['author'] == admin_user.get_full_name()
         assert data['created_at'] is not None
-
-
+        assert 'tenant_id' not in data
+        assert not hasattr(comment, 'to_dict') and not hasattr(comment, 'get_author_name')
 class TestDecisionModel:
     """Test ArchitectureDecision model methods."""
 

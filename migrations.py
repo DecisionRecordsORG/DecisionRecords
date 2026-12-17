@@ -231,6 +231,11 @@ MIGRATIONS = [
         "description": "Add users.welcome_email_sent_at and mark existing accounts as welcomed",
         "migrate": lambda db: migrate_2_11_0(db)
     },
+    {
+        "version": "2.12.0",
+        "description": "Add decision_comments.channel (where a comment was written)",
+        "migrate": lambda db: migrate_2_12_0(db)
+    },
 ]
 
 
@@ -937,6 +942,21 @@ def migrate_2_11_0(db):
         logger.info(f"Marked {stamped} existing account(s) as not needing a welcome email")
         changes += stamped
     return changes
+
+
+def migrate_2_12_0(db):
+    """Migration for v2.12.0 - comments on the decision page (decision_comments.py).
+
+    decision_comments.channel, a nullable VARCHAR(20), is added without a
+    database default, so no existing row is written. It holds the channel a
+    comment was written through ('web', 'mcp', ...), with the same values as
+    decision_history.channel. Comments written before this version keep NULL:
+    where they came from was not recorded, and the decision page shows no
+    channel for them. A second run finds the column and changes nothing.
+    """
+    if not table_exists(db, 'decision_comments'):
+        return 0
+    return 1 if add_column(db, 'decision_comments', 'channel', 'VARCHAR(20)') else 0
 
 
 def index_exists(db, index_name):
