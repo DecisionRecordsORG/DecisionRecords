@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-17-ee-pointer-membership"
+title = "Advance the ee pointer: the Teams bot gives a known person their membership"
+summary = "Pointer only. The private submodule now carries the Enterprise half of the membership change: the Teams bot adds an ordinary membership for a person known from an older mapping, through the shared helper in governance.py, and the production server notes say which start-up log lines to read after migration 2.14.0. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
