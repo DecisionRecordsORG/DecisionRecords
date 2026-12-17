@@ -324,8 +324,11 @@ class TestEmailBuildersEscape:
         author.set_name(full_name='<b onmouseover="x()">Author</b>')
         reader = User(email='reader@raw.example', sso_domain='raw.example', auth_type='local')
         reader.set_name(full_name='Reader')
-        session.add_all([author, reader])
+        tenant = Tenant(domain='raw.example', name='Raw')
+        session.add_all([author, reader, tenant])
         session.flush()
+        # Decision emails go to the members of the decision's organisation
+        session.add(TenantMembership(user_id=reader.id, tenant_id=tenant.id))
         session.add(Subscription(user_id=reader.id, notify_on_create=True, notify_on_update=True,
                                  notify_on_status_change=True))
         session.commit()

@@ -294,7 +294,8 @@ async function createSpacedOrganisation(): Promise<Org> {
   await createDecision(admin, 'Approve the travel budget', { status: 'accepted', space_ids: [finance] });
   await createDecision(admin, 'Share the budget with the board', { space_ids: [general, finance] });
   await createDecision(admin, 'Plan the summer party', { space_ids: [general] });
-  await createDecision(admin, 'Pick a new logo');
+  // An empty list is no space; leaving space_ids out puts a decision in the default space
+  await createDecision(admin, 'Pick a new logo', { space_ids: [] });
   await admin.dispose();
   return org;
 }

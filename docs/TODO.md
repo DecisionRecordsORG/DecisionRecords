@@ -42,7 +42,7 @@ Update rules:
 
 ## Decision templates
 
-- [ ] Slack and Teams cannot set a decision's type (their create forms have no type field), and the notification emails do not show the type. Every channel shows the organisation's headings (2026-12-16) and Slack, Teams, the AI REST API and MCP show the type; the AI REST API and MCP accept it on create.
+- [ ] Slack and Teams cannot set a decision's type (their create forms have no type field). (The notification emails show the type since 2026-12-17.) Every channel shows the organisation's headings (2026-12-16) and Slack, Teams, the AI REST API and MCP show the type; the AI REST API and MCP accept it on create.
 - [ ] Bulk type changes are written to the audit log only, not to each decision's change history. Decide whether the history of a decision should show them.
 - [ ] Decide whether the super admin should see a tenant's industry and template (as with the team profile). Today they are visible to the tenant only and are not sent to analytics; the privacy wording that covers the team profile does not mention the industry answer.
 - [ ] Not built, by decision: per-space templates, custom templates, translated templates, a guided rewrite of old decisions, example decisions created as records.
@@ -102,7 +102,7 @@ Update rules:
 
 ## Emails (found while documenting them on 2026-12-16; see `docs/emails.md`)
 
-- [ ] Decisions created through Slack, the MCP server and the AI REST API are in no space, so someone who chose "Only the spaces I choose" for decision emails (2026-12-17) never hears about them. Put such decisions in the organisation's default space when they are created, or let those channels name a space.
+- [x] Decisions created through Slack, the MCP server and the AI REST API are in no space, so someone who chose "Only the spaces I choose" for decision emails (2026-12-17) never hears about them. Put such decisions in the organisation's default space when they are created, or let those channels name a space. Done 2026-12-17: `decision_lifecycle.create_decision` puts every decision created without naming a space into the default space (`in_default_space`); the web app with `space_ids` and the Teams tab and bot with a chosen space keep their choice. Decisions created earlier were not moved (see `docs/emails.md`). Letting those channels name a space is not done.
 - [x] The verification email and a set-up link a person asks for fall back to any enabled email settings when there are no system settings, which can be another organisation's server. Send these with the system settings only, and say so on the page when none are configured. Done 2026-12-16: every system email uses `notifications.system_email_config()` (system settings, or the only organisation's own on a single-organisation installation).
 - [x] Contact, feedback and sponsorship messages are sent with the first enabled email settings of any kind. Use the system settings only. Done 2026-12-16.
 - [x] A person gets no decision emails until they save their notification preferences once, because only that creates their `Subscription` row. Decide the default (the profile switch says emails are on by default) and make the code match it. Done 2026-12-16: no row means `Subscription.DEFAULTS` (new decisions and status changes on, edits off), read at send time; the profile page shows the same.
@@ -110,10 +110,10 @@ Update rules:
 - [x] Decision emails were sent one SMTP connection per recipient, sequentially, in a request thread. Done 2026-12-16: one connection per batch, a 60-second budget, one sending thread per process with a bounded queue (`notifications.send_batch`, `DecisionMailer`).
 - [ ] Decision emails are queued in memory: a batch waiting or being sent is lost when the process stops, a batch longer than 60 seconds is cut short, and there is no retry. If organisations grow large or deploys become frequent, move sending to a durable queue.
 - [x] `PUT /api/decisions/<id>` with only a different `space_ids` (the decision page sends it on every save) answers 200 without changing the spaces: `has_changes` in `api_update_decision` does not count a space change, so the route returns before `apply_decision_space_links`. Found 2026-12-16 while testing the "edited" email rule; not changed there. Fixed on 2026-12-16 with the comments change: a spaces change counts as a change (an edit that changed the spaces, no "edited" email), and a list that is not space ids gets 400 (`tests/test_decision_update_spaces.py`).
-- [ ] Recipients of decision emails are matched by `User.sso_domain`, not by membership: a member whose account has another domain gets none (see `docs/emails.md`, known limits).
-- [ ] The owner email ("assigned to you") is sent only from the web app, not when the owner is set from Slack, Teams, MCP or the AI REST API.
+- [x] Recipients of decision emails are matched by `User.sso_domain`, not by membership: a member whose account has another domain gets none (see `docs/emails.md`, known limits). Done 2026-12-17: recipients are the members of the decision's organisation (`tenant_memberships`), in one query; chosen spaces match only spaces of that organisation.
+- [x] The owner email ("assigned to you") is sent only from the web app, not when the owner is set from Slack, Teams, MCP or the AI REST API. Done 2026-12-17: `decision_lifecycle` queues every owner change and `notifications.notify_owner_changes` sends it after the commit for every channel (MCP and the AI REST API cannot name an owner). Naming yourself, also by your own address, no longer emails you.
 - [ ] The emails have not been looked at in real mail clients (Gmail, Outlook, Apple Mail, dark mode). Do it once and note the result in `docs/emails.md`.
-- [ ] The notification emails do not show the decision's type.
+- [x] The notification emails do not show the decision's type. Done 2026-12-17: "Type: ..." beside the number in the HTML part and under the status in the text part, in every decision email, when the decision has a type.
 
 ## Sign-up emails (deferred from the 2026-12-15 change; see `signup_emails.py`)
 

@@ -1672,16 +1672,21 @@ class Subscription(db.Model):
         ).order_by(Space.is_default.desc(), Space.name, Space.id).all()]
 
     @classmethod
-    def space_matches(cls, decision_id):
+    def space_matches(cls, decision_id, tenant_id):
         """SQL condition, for a query outer-joined to subscriptions: the person's
-        space choice covers this decision. True for someone without a row or
-        with 'all' (also for a decision in no space); with 'selected', true only
-        when the decision is in at least one of their chosen spaces."""
+        space choice covers this decision of organisation `tenant_id`. True for
+        someone without a row or with 'all' (also for a decision in no space);
+        with 'selected', true only when the decision is in at least one of their
+        chosen spaces that is a space of that organisation. A space of another
+        organisation never matches, even through a stray link."""
         chosen = db.session.query(SubscriptionSpace.id).join(
             DecisionSpace, DecisionSpace.space_id == SubscriptionSpace.space_id
+        ).join(
+            Space, Space.id == SubscriptionSpace.space_id
         ).filter(
             SubscriptionSpace.user_id == cls.user_id,
             DecisionSpace.decision_id == decision_id,
+            Space.tenant_id == tenant_id,
         ).exists()
         return db.or_(
             cls.id.is_(None),

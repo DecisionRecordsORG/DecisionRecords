@@ -558,6 +558,9 @@ class DecisionEvent:
         self.reference = self.display_id or 'this decision'
         self.title_text = _plain(decision.title)
         self.status_text = status_label(decision.status)
+        # The decision's type as the web app shows it (the stored text, chosen from
+        # the organisation's template), or '' when it has none
+        self.type_text = _header_text(_plain(getattr(decision, 'decision_type', None)))
         self.url = decision_url(decision, base_url)
         self.organisation = organisation_name(decision)
         self.previous_status = None
@@ -634,11 +637,28 @@ class DecisionEvent:
     def note_label(self):
         return 'Note' if self.kind == 'status_changed' else 'Reason for the change'
 
+    @property
+    def type_line(self):
+        """'Type: Policy' for the plain-text part, or '' when the decision has no type."""
+        return f"Type: {self.type_text}" if self.type_text else ''
+
+    def facts_lines(self):
+        """The plain-text lines under the heading: status, type, who and when."""
+        lines = [f"Status: {self.status_text}"]
+        if self.type_line:
+            lines.append(self.type_line)
+        if self.byline:
+            lines.append(self.byline)
+        return lines
+
 
 def _decision_card_html(event):
-    """The decision's id, title, status chip and who and when."""
+    """The decision's id and type, title, status chip and who and when."""
+    kicker = [_e(event.display_id)] if event.display_id else []
+    if event.type_text:
+        kicker.append(f'<span style="font-weight: 400;">Type: {_e(event.type_text)}</span>')
     id_line = (f'<p class="dr-faint" style="margin: 0 0 2px 0; font-size: 14px; line-height: 1.4; '
-               f'font-weight: 600; color: {FAINT};">{_h(event.display_id)}</p>' if event.display_id else '')
+               f'font-weight: 600; color: {FAINT};">{" &middot; ".join(kicker)}</p>' if kicker else '')
     title = _e(event.title_text)
     byline = (f'<span class="dr-muted" style="font-size: 14px; color: {MUTED};">&nbsp; {event.byline_html}</span>'
               if event.byline else '')
@@ -700,6 +720,12 @@ def _subscriber_footer(reason, organisation, settings_url):
     return _h(start + "your profile page."), start + "your profile page."
 
 
+def _preheader(event):
+    """The inbox preview line: the title, the status and the type when there is one."""
+    facts = f"Status: {event.status_text}." + (f" {event.type_line}." if event.type_line else '')
+    return f"{event.title_text}. {facts}" if event.title_text else facts
+
+
 def build_decision_email(decision, kind, *, note=None, base_url=None, reason=None):
     """A subscriber's email about a decision. Returns (subject, html, text).
 
@@ -720,13 +746,10 @@ def build_decision_email(decision, kind, *, note=None, base_url=None, reason=Non
     if sections:
         body += _rule() + _sections_html(sections, event.url)
 
-    preheader = f"{event.title_text}. Status: {event.status_text}." if event.title_text else f"Status: {event.status_text}."
-    html_content = render_email(heading=event.lead, preheader=preheader, body_html=body, footer_html=footer_html)
+    html_content = render_email(heading=event.lead, preheader=_preheader(event), body_html=body,
+                                footer_html=footer_html)
 
-    lines = [event.lead, '', event.heading_text,
-             f"Status: {event.status_text}"]
-    if event.byline:
-        lines.append(event.byline)
+    lines = [event.lead, '', event.heading_text, *event.facts_lines()]
     if event.note:
         lines += ['', f"{event.note_label}:", event.note]
     if event.url:
@@ -754,36 +777,58 @@ def without_notifications_switched_off(users):
     return [user for user in users if user.id not in switched_off]
 
 
+def decision_tenant_id(decision):
+    """The id of the organisation a decision belongs to: its tenant_id, or for an
+    older decision without one, the organisation of its domain. None when neither."""
+    if decision.tenant_id is not None:
+        return decision.tenant_id
+    from models import Tenant
+    tenant = Tenant.query.filter_by(domain=decision.domain).first()
+    return tenant.id if tenant is not None else None
+
+
 def _decision_recipients(db, decision, wanted):
     """(user, subscription or None) for every member of the decision's organisation
     who wants this email by their preferences, saved or default.
 
-    Members are the accounts of the decision's domain (`User.sso_domain`), not
-    anonymised, deleted or waiting for deletion, and not a Teams placeholder
-    account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which no one reads). A member who never saved Notification preferences has
-    no Subscription row and gets the defaults (`Subscription.DEFAULTS`).
+    Members are the people with a membership (`tenant_memberships`) of the
+    decision's organisation, whatever the domain of their address: someone
+    whose membership was removed, or who only asked for access, gets nothing.
+    Not anonymised, deleted or waiting for deletion, and not a Teams
+    placeholder account (an address ending in PLACEHOLDER_EMAIL_SUFFIX, which
+    no one reads). A member who never saved Notification preferences has no
+    Subscription row and gets the defaults (`Subscription.DEFAULTS`).
 
     The space choice is applied here too (`Subscription.space_matches`):
     someone who chose "Only the spaces I choose" is included only when the
-    decision is in at least one of those spaces, read now, so a decision
-    moved between spaces is judged by where it is at the time of the event.
-    A decision in no space reaches only people with "All spaces". The query
-    gives one row per person, so a decision in several chosen spaces is one
-    email.
+    decision is in at least one of those spaces that belongs to the decision's
+    organisation, read now, so a decision moved between spaces is judged by
+    where it is at the time of the event. A decision in no space reaches only
+    people with "All spaces". A person has one set of preferences: a member of
+    two organisations who chose spaces (always of their own organisation, the
+    one of their sign-in domain) hears nothing about the other organisation's
+    decisions. The membership is unique per person and organisation, so the
+    query gives one row per person, and a decision in several chosen spaces is
+    one email.
     The "Email notifications" switch and the actor are filtered by the callers.
     """
-    from models import User, Subscription, PLACEHOLDER_EMAIL_SUFFIX
+    from models import User, Subscription, TenantMembership, PLACEHOLDER_EMAIL_SUFFIX
 
-    return db.session.query(User, Subscription).outerjoin(
+    tenant_id = decision_tenant_id(decision)
+    if tenant_id is None:
+        return []
+    return db.session.query(User, Subscription).join(
+        TenantMembership, db.and_(TenantMembership.user_id == User.id,
+                                  TenantMembership.tenant_id == tenant_id)
+    ).outerjoin(
         Subscription, Subscription.user_id == User.id
     ).filter(
-        User.sso_domain == decision.domain,
         User.is_anonymized.isnot(True),
         User.deleted_at.is_(None),
         User.deletion_requested_at.is_(None),
         User.email.notilike(f'%{PLACEHOLDER_EMAIL_SUFFIX}'),
         wanted,
-        Subscription.space_matches(decision.id),
+        Subscription.space_matches(decision.id, tenant_id),
     ).order_by(User.id).all()
 
 
@@ -1092,20 +1137,20 @@ def notify_decision_event(db, decision, event, note=None, channel=None):
     its own action (it confirms in Slack itself). Call it after the commit.
     Never raises: the change is already saved.
 
+    The new owner of a decision created with one (or of any decision whose owner
+    was set in the same transaction) is emailed too (notify_owner_changes).
+
     event: 'created' or 'status_changed'.
     """
-    from models import EmailConfig
-
     try:
-        email_config = EmailConfig.query.filter_by(domain=decision.domain, enabled=True).first()
-        if not email_config:
-            email_config = EmailConfig.query.filter_by(domain='system', enabled=True).first()
+        email_config = decision_email_config(decision)
         if event == 'created':
             notify_subscribers_new_decision(db, decision, email_config)
         else:
             notify_subscribers_decision_updated(db, decision, email_config, note, True)
     except Exception as e:
         logger.warning(f"Failed to email subscribers about a decision ({event}): {e}")
+    notify_owner_changes(db)
 
     if channel == 'slack':
         return
@@ -1142,10 +1187,14 @@ def notify_status_changes(db, channel=None):
         notify_decision_event(db, decision, 'status_changed', note=change.note, channel=channel)
 
 
-def build_owner_email(decision, owner_name, *, base_url=None, has_account=True):
-    """The email to a person made the owner of a decision. Returns (subject, html, text)."""
+def build_owner_email(decision, owner_name, *, base_url=None, has_account=True, assigned_by=None):
+    """The email to a person made the owner of a decision. Returns (subject, html, text).
+
+    assigned_by: the person who made them the owner; without one, the decision's
+    last editor or its creator is named."""
     event = DecisionEvent(decision, 'edited', base_url=base_url)
-    assigner = _person_name(decision.updated_by) or _person_name(decision.creator)
+    assigner = (_person_name(assigned_by) if assigned_by is not None else None) or \
+        _person_name(decision.updated_by) or _person_name(decision.creator)
     reference = event.display_id or 'a decision'
     lead = f"{assigner} made you the owner of {reference}" if assigner else f"You are now the owner of {reference}"
     subject = (f"{event.display_id} assigned to you: {_header_text(event.title_text)}" if event.display_id
@@ -1171,11 +1220,9 @@ def build_owner_email(decision, owner_name, *, base_url=None, has_account=True):
                        f"of a decision in Decision Records.")
         footer_html = _h(footer_text)
 
-    html_content = render_email(heading=lead, preheader=f"{event.title_text}. Status: {event.status_text}.",
+    html_content = render_email(heading=lead, preheader=_preheader(event),
                                 body_html=body, footer_html=footer_html)
-    lines = [lead, '', greeting, '', event.heading_text, f"Status: {event.status_text}"]
-    if card_event.byline:
-        lines.append(card_event.byline)
+    lines = [lead, '', greeting, '', event.heading_text, *card_event.facts_lines()]
     lines += ['', explain]
     if event.url:
         lines += ['', f"Open the decision: {event.url}"]
@@ -1183,8 +1230,27 @@ def build_owner_email(decision, owner_name, *, base_url=None, has_account=True):
     return subject, html_content, '\n'.join(lines) + '\n'
 
 
-def notify_decision_owner(email_config, decision, owner_email, owner_name=None, base_url=None):
-    """Notify a person that they've been assigned as the owner of a decision.
+def decision_email_config(decision):
+    """The email settings that send mail about a decision: its organisation's own,
+    then the system settings, or None."""
+    from models import EmailConfig
+    return (EmailConfig.query.filter_by(domain=decision.domain, enabled=True).first()
+            or EmailConfig.query.filter_by(domain='system', enabled=True).first())
+
+
+def notify_decision_owner(email_config, decision, owner_email, owner_name=None, base_url=None,
+                          assigned_by=None):
+    """Email a person that they are now the owner of a decision.
+
+    Handed to the sending thread with deliver_decision_emails, so call it after
+    the commit; notify_owner_changes does, for every channel. Returns True when
+    the email was handed over.
+
+    Not sent to an owner whose account switched "Email notifications" off, is
+    anonymised, deleted or waiting for deletion, or is a Teams placeholder account.
+    An owner named by address alone has no account and no switch, so it is sent.
+    Whether to send at all (not to the person who made the change, not to an
+    address-only owner named outside the web app) is notify_owner_changes' rule.
 
     Args:
         email_config: Email configuration to use for sending
@@ -1193,24 +1259,71 @@ def notify_decision_owner(email_config, decision, owner_email, owner_name=None, 
         owner_name: Name of the owner (optional, will use email if not provided)
         base_url: Base URL for links (e.g., https://decisionrecords.org); APP_BASE_URL
             or the request's host when not given
+        assigned_by: The User who made them the owner, if known
     """
     if not email_config or not email_config.enabled:
         logger.warning("Decision owner notification not sent: Email configuration is missing or disabled")
         return False
 
-    # An owner who has an account and switched "Email notifications" off is not
-    # mailed. An owner named by address alone has no account and no switch.
-    from models import User, UserConsent
+    from models import User, UserConsent, PLACEHOLDER_EMAIL_SUFFIX
     import sqlalchemy as sa
-    recipient = User.query.filter(sa.func.lower(User.email) == (owner_email or '').strip().lower()).first()
+    address = (owner_email or '').strip()
+    if not address or address.lower().endswith(PLACEHOLDER_EMAIL_SUFFIX):
+        return False
+    recipient = User.query.filter(sa.func.lower(User.email) == address.lower()).first()
+    if recipient is not None and (recipient.is_anonymized or recipient.deleted_at is not None
+                                  or recipient.deletion_requested_at is not None):
+        return False
     if recipient and not UserConsent.is_granted(recipient.id, UserConsent.CONSENT_EMAIL_NOTIFICATIONS):
         logger.info("Decision owner notification not sent: the owner switched email notifications off")
         return False
 
-    name = owner_name or owner_email.split('@')[0]
+    name = owner_name or address.split('@')[0]
     subject, html_content, text_content = build_owner_email(
-        decision, name, base_url=base_url, has_account=recipient is not None)
-    return send_email(email_config, owner_email, subject, html_content, text_content)
+        decision, name, base_url=base_url, has_account=recipient is not None, assigned_by=assigned_by)
+    deliver_decision_emails(email_config, [(address, subject, html_content, text_content)])
+    return True
+
+
+def notify_owner_changes(db, base_url=None):
+    """After the commit: email the new owner of every decision whose owner was set in
+    this transaction (decision_lifecycle queues it: a create with an owner, or
+    `set_owner`), once per decision, from any channel. Not sent when the owner's
+    address is where it started, nor to the person who made the change, however
+    they were named (as a member or by their own address). Outside the web app the
+    owner is emailed only when they are a member of the decision's organisation:
+    Slack's owner picker records a person of another company (a Slack Connect
+    channel) by their address, and they are not told about the decision. Never raises.
+    """
+    import decision_lifecycle
+    from models import ArchitectureDecision, TenantMembership, User
+
+    for change in decision_lifecycle.take_owner_changes():
+        try:
+            decision = db.session.get(ArchitectureDecision, change.decision_id)
+            if decision is None or decision.deleted_at is not None:
+                continue
+            address = decision_lifecycle.owner_address(decision)
+            if not address or address == change.previous_address:
+                continue
+            actor = db.session.get(User, change.actor_id) if change.actor_id is not None else None
+            if actor is not None and (decision.owner_id == actor.id
+                                      or (actor.email or '').strip().lower() == address):
+                continue
+            owner = db.session.get(User, decision.owner_id) if decision.owner_id is not None else None
+            if change.channel != decision_lifecycle.CHANNEL_WEB:
+                tenant_id = decision_tenant_id(decision)
+                if owner is None or tenant_id is None or TenantMembership.query.filter_by(
+                        user_id=owner.id, tenant_id=tenant_id).first() is None:
+                    continue  # only a member of the organisation, outside the web app
+            if owner is not None:
+                to_email, owner_name = owner.email, (owner.get_full_name() or None)
+            else:
+                to_email, owner_name = decision.owner_email.strip(), None
+            notify_decision_owner(decision_email_config(decision), decision, to_email, owner_name,
+                                  base_url, assigned_by=actor)
+        except Exception as e:  # the change is saved; one failed email must not fail the request
+            logger.warning(f"Failed to email a decision's new owner: {type(e).__name__}")
 
 
 # ==================== Account emails ====================

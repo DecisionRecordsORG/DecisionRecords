@@ -25,6 +25,12 @@ Rules for callers
 * Every status change, whatever caused it, is queued on the session
   (`take_status_changes`); the caller sends one notification per decision
   after its commit. A rollback empties the queue.
+* So is every change of owner (`create_decision` with an owner, `set_owner`):
+  the caller sends the "assigned to you" email after its commit
+  (`take_owner_changes`, `notifications.notify_owner_changes`), once per
+  decision, never to the person who made the change.
+* A decision a channel creates without naming its spaces goes into the
+  organisation's default space (`create_decision`, `in_default_space`).
 * Row locks, always in this order: the organisation's row (creating a
   decision), then decision rows by ascending id (`models.lock_decisions`).
 
@@ -59,8 +65,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import (
-    db, ArchitectureDecision, DecisionHistory, DecisionRelationship, GlobalRole, MaturityState,
-    Tenant, TenantMembership, TenantSettings, live_supersedes_links_query, lock_decisions,
+    db, ArchitectureDecision, DecisionHistory, DecisionRelationship, DecisionSpace, GlobalRole,
+    MaturityState, Space, Tenant, TenantMembership, TenantSettings, User, live_supersedes_links_query,
+    lock_decisions,
 )
 from security import sanitize_text_field, sanitize_title
 
@@ -340,6 +347,79 @@ def discard_status_changes() -> None:
     db.session.info.pop(_PENDING_STATUS_CHANGES, None)
 
 
+# ---------------------------------------------------------------------------
+# Owner changes waiting for their email
+# ---------------------------------------------------------------------------
+
+_PENDING_OWNER_CHANGES = 'decision_lifecycle_owner_changes'
+
+
+@dataclass
+class OwnerChange:
+    """A decision whose owner was set in this transaction: the owner's address before
+    the first change (lower case, or None), who made the last change, and the channel
+    it was made in. Only an owner set in the web app may be emailed at an address that
+    is not a member of the decision's organisation (notifications.notify_owner_changes):
+    a person typed it there on purpose, while Slack's owner picker can name someone of
+    another company in a shared channel."""
+    decision_id: int
+    previous_address: Optional[str]
+    actor_id: Optional[int] = None
+    channel: str = CHANNEL_WEB
+
+
+def owner_address(decision) -> Optional[str]:
+    """The address the decision's owner is reached at, in lower case, or None.
+
+    A member chosen as owner (`owner_id`) is reached at their account's address,
+    whatever `owner_email` holds; otherwise the address named as owner."""
+    if decision.owner_id is not None:
+        owner = db.session.get(User, decision.owner_id)
+        if owner is not None and owner.email:
+            return owner.email.strip().lower()
+    address = (decision.owner_email or '').strip().lower()
+    return address or None
+
+
+def _queue_owner_change(decision, previous_address, actor, channel):
+    pending = db.session.info.setdefault(_PENDING_OWNER_CHANGES, {})
+    actor_id = actor.id if actor is not None else None
+    if decision.id in pending:
+        pending[decision.id].actor_id = actor_id
+        pending[decision.id].channel = channel
+    else:
+        pending[decision.id] = OwnerChange(decision.id, previous_address, actor_id, channel)
+
+
+def take_owner_changes() -> List[OwnerChange]:
+    """The owner changes queued since the last call, once per decision, oldest first.
+
+    Call after the commit (notifications.notify_owner_changes does): the new owner
+    is emailed when the owner's address differs from where it started and is not
+    the address of the person who made the change. The queue is emptied.
+    """
+    pending = db.session.info.pop(_PENDING_OWNER_CHANGES, None) or {}
+    return list(pending.values())
+
+
+def set_owner(decision, *, actor, owner_id=None, owner_email=None, channel=CHANNEL_WEB) -> bool:
+    """Make `owner_id` (a member) and `owner_email` (an address) the decision's owner,
+    and queue the "assigned to you" email for after the commit.
+
+    The caller has checked that the actor may change the owner (`check_owner_change`,
+    which `edit_decision` runs when 'owner' is among the changes) and that `owner_id`
+    is a member of the decision's organisation. Returns whether anything changed.
+    """
+    if decision.owner_id == owner_id and (decision.owner_email or None) == (owner_email or None):
+        return False
+    previous = owner_address(decision)
+    decision.owner_id = owner_id
+    decision.owner_email = owner_email or None
+    db.session.flush()
+    _queue_owner_change(decision, previous, actor, channel)
+    return True
+
+
 @sa.event.listens_for(Session, 'after_soft_rollback')
 def _forget_status_changes_on_rollback(session, previous_transaction):
     # A savepoint rolled back (begin_nested) leaves the outer transaction, and the
@@ -347,6 +427,7 @@ def _forget_status_changes_on_rollback(session, previous_transaction):
     if previous_transaction is not None and previous_transaction.nested:
         return
     session.info.pop(_PENDING_STATUS_CHANGES, None)
+    session.info.pop(_PENDING_OWNER_CHANGES, None)
 
 
 # ---------------------------------------------------------------------------
@@ -801,7 +882,8 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
                     consequences='', status='proposed', decision_type=None, owner_id=None,
                     owner_email=None, owner_is_default=False, client_ref=None, note=None,
                     created_at=None, record_updated_by=True, idempotency_key=None,
-                    allow_duplicate=False, policy: Optional[Policy] = None) -> Outcome:
+                    allow_duplicate=False, in_default_space=True,
+                    policy: Optional[Policy] = None) -> Outcome:
     """Create a decision with the organisation's next number and a `created` history entry.
 
     The organisation's row is locked first, so two creates at once cannot get
@@ -816,7 +898,16 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     the person chose it (`owner_is_default=False`: refused with `not_permitted`,
     `action: "change_owner"`) or the channel filled it in on its own, such as the
     Teams bot making the creator the owner (`owner_is_default=True`: the decision is
-    created without an owner).
+    created without an owner). A new decision with an owner queues the "assigned to
+    you" email (`take_owner_changes`); the creator is never sent one.
+
+    Spaces: with `in_default_space` (the default) the decision is put in the
+    organisation's default space, so a channel that has no way to choose a space
+    (Slack, the MCP server, the AI REST API) creates it where people who chose
+    spaces for their emails can hear about it. A caller that links the spaces the
+    person chose itself passes False: the web app when the request names
+    `space_ids` (an empty list means no space), the Teams tab and the Teams bot
+    when a space was chosen.
     """
     _check_channel(channel)
     policy = policy or policy_for_channel(channel)
@@ -913,9 +1004,30 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
 
     entry = _record(record, EVENT_CREATED, actor=actor, channel=channel, client_ref=client_ref,
                     note=note, new_status=status)
+    if in_default_space:
+        _link_default_space(record, actor_id)
     db.session.flush()
+    if record.owner_id is not None or record.owner_email:
+        _queue_owner_change(record, None, actor, channel)
     return Outcome(decision=record, changed=True, event_type=EVENT_CREATED, created=True,
                    history_entry=entry)
+
+
+def default_space_of(tenant_id=None, domain=None):
+    """The organisation's default space (by id, or by domain for a decision without
+    a tenant_id), or None when it has none."""
+    if tenant_id is None and domain:
+        tenant = Tenant.query.filter_by(domain=domain).first()
+        tenant_id = tenant.id if tenant is not None else None
+    if tenant_id is None:
+        return None
+    return Space.query.filter_by(tenant_id=tenant_id, is_default=True).order_by(Space.id).first()
+
+
+def _link_default_space(record, actor_id):
+    space = default_space_of(record.tenant_id, record.domain)
+    if space is not None:
+        db.session.add(DecisionSpace(decision_id=record.id, space_id=space.id, added_by_id=actor_id))
 
 
 # ---------------------------------------------------------------------------
