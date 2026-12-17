@@ -193,6 +193,11 @@ def complete_setup_and_login(user):
     user.last_login = datetime.now(timezone.utc)
     db.session.commit()
 
+    # A missing membership of the person's own organisation is added now
+    # (setting a password or a first passkey from a set-up link)
+    from governance import repair_own_membership_on_sign_in
+    repair_own_membership_on_sign_in(user)
+
     logger.info(f"Setup completed for user {user.email} - full session created")
 
 

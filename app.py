@@ -27,6 +27,7 @@ import signup_emails
 from auth import login_required, admin_required, get_current_user, set_session_expiry, start_user_session, complete_setup_and_login, mark_social_sign_in, get_or_create_user, get_oidc_config, extract_domain_from_email, is_master_account, authenticate_master, master_required, steward_or_admin_required, get_current_tenant, get_current_membership
 from governance import log_admin_action, ensure_own_organisation_membership
 from governance import ensure_membership as governance_ensure_membership, normalised_domain
+from governance import repair_own_membership_on_sign_in, own_organisation
 from data_export import build_personal_data_export
 import decision_templates
 import retention
@@ -4957,8 +4958,16 @@ def api_get_user_consents():
 
 
 def _own_membership(user):
-    """The person's membership of their own organisation, or None."""
+    """The person's membership of their own organisation, or None.
+
+    The organisation whose domain is exactly the account's; failing that, the
+    one the membership paths and migration 2.14.0 chose by comparing domains
+    without case or surrounding spaces (governance.own_organisation), so the
+    AI Processing switch reaches the membership they were given.
+    """
     tenant = Tenant.query.filter_by(domain=user.sso_domain).first() if user.sso_domain else None
+    if tenant is None:
+        tenant = own_organisation(user)
     if tenant is None:
         return None
     return TenantMembership.query.filter_by(user_id=user.id, tenant_id=tenant.id).first()
@@ -6395,25 +6404,6 @@ def api_test_log_forwarding():
 # EE:END - Log Forwarding Settings
 
 
-def repair_own_membership_on_sign_in(user):
-    """Add the membership of their own organisation that a signed-in account lacks.
-
-    Password and passkey sign-in create no account, so they never made a
-    membership. An account left without one (a tenant restored after migration
-    2.14.0, a path not yet known) is repaired the next time the person signs
-    in. It runs after the sign-in's own commit, as a commit of its own, and
-    never fails the sign-in: on any error it is undone and logged (the error
-    class only), and the sign-in stands.
-    """
-    try:
-        membership = ensure_own_organisation_membership(user)
-        if membership is not None and membership in db.session.new:
-            db.session.commit()
-    except Exception as e:
-        db.session.rollback()
-        logger.error(f"Membership repair at sign-in failed: {type(e).__name__}")
-
-
 def get_tenant_user_count(domain):
     """Number of accounts that count towards a tenant's user limit.
 
@@ -7315,6 +7305,7 @@ def api_direct_signup():
         start_user_session(user, is_admin=False)  # 8 hours default for regular users
         user.last_login = datetime.now(timezone.utc)
         db.session.commit()
+        repair_own_membership_on_sign_in(user)
         redirect_url = f'/{domain}'
         setup_passkey = False
 
@@ -8952,6 +8943,7 @@ def api_webauthn_register_verify():
     else:
         # Standard registration - log the user in
         start_user_session(user, is_admin=False)  # 8 hours default for regular users
+        repair_own_membership_on_sign_in(user)
 
     return jsonify({
         'message': 'Registration successful',

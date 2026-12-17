@@ -23,10 +23,22 @@ logger = logging.getLogger(__name__)
 
 def normalised_domain(domain):
     """A domain as it is compared when finding a person's own organisation:
-    surrounding spaces removed, lower case. None for an empty value."""
+    surrounding spaces removed, lower case. None for an empty value.
+
+    The same rule as the SQL used for it (`domain_match_key`, and migration
+    2.14.0): only the space character is trimmed, as SQL TRIM does on SQLite
+    and PostgreSQL, not tabs or newlines. Domains are ASCII (international
+    names are stored in their punycode form), where Python's lower() and SQL
+    LOWER agree.
+    """
     if not domain:
         return None
-    return domain.strip().lower() or None
+    return domain.strip(' ').lower() or None
+
+
+def domain_match_key(column):
+    """The SQL expression of normalised_domain for a domain column."""
+    return sa.func.lower(sa.func.trim(column))
 
 
 def ai_switched_off(user_id):
@@ -78,7 +90,8 @@ def ensure_membership(user, tenant, role=GlobalRole.USER):
     caller decides the role; every path that admits an ordinary member passes
     the default.
 
-    Returns the membership, or None when there is no user or tenant.
+    Returns the membership, or None when there is no user or tenant. A
+    membership created by this call has `created_now` set to True.
     """
     if user is None or tenant is None:
         return None
@@ -95,6 +108,10 @@ def ensure_membership(user, tenant, role=GlobalRole.USER):
         ai_opt_out=ai_switched_off(user.id),
     )
     db.session.add(membership)
+    # Read by callers that commit only when a row was added (the sign-in
+    # repair). `membership in db.session.new` is not reliable: the key revoke
+    # below autoflushes, after which the row is no longer "new".
+    membership.created_now = True
     revoked = revoke_keys_refused_without_membership(user.id, tenant.id)
     if revoked:
         logger.info(f"Revoked {revoked} API key(s) of user {user.id} that were refused "
@@ -105,15 +122,22 @@ def ensure_membership(user, tenant, role=GlobalRole.USER):
 def own_organisation(user):
     """The tenant of the account's domain, or None.
 
-    Domains are compared trimmed and in lower case. Deleted tenants are
-    ignored. When two tenants match (domains differing only by case or by
-    surrounding spaces), there is no safe choice and None is returned.
+    A tenant whose domain is exactly the account's domain is the one. Otherwise
+    domains are compared trimmed of spaces and in lower case
+    (normalised_domain). Deleted tenants are ignored. When two tenants match
+    that way (domains differing only by case or by surrounding spaces) and
+    neither is exact, there is no safe choice and None is returned. Migration
+    2.14.0 applies the same rule.
     """
     domain = normalised_domain(getattr(user, 'sso_domain', None))
     if domain is None:
         return None
+    exact = Tenant.query.filter(
+        Tenant.domain == user.sso_domain, Tenant.deleted_at.is_(None)).first()
+    if exact is not None:
+        return exact
     tenants = Tenant.query.filter(
-        sa.func.lower(sa.func.trim(Tenant.domain)) == domain,
+        domain_match_key(Tenant.domain) == domain,
         Tenant.deleted_at.is_(None)
     ).limit(2).all()
     if len(tenants) != 1:
@@ -122,6 +146,40 @@ def own_organisation(user):
                            "no membership added")
         return None
     return tenants[0]
+
+
+def may_join_own_organisation(user):
+    """Whether an account may be given a membership of its own organisation
+    here: not anonymised, not deleted, not waiting for deletion, and not a
+    Microsoft Teams placeholder (an address ending in PLACEHOLDER_EMAIL_SUFFIX,
+    which no one reads). The same accounts migration 2.14.0 leaves out. A
+    person who cancels a deletion request gets the membership at their next
+    sign-in (repair_own_membership_on_sign_in)."""
+    from models import PLACEHOLDER_EMAIL_SUFFIX
+    if user.is_anonymized or user.deleted_at is not None or user.deletion_requested_at is not None:
+        return False
+    return not (user.email or '').lower().endswith(PLACEHOLDER_EMAIL_SUFFIX.lower())
+
+
+def repair_own_membership_on_sign_in(user):
+    """Add the membership of their own organisation that a signed-in account lacks.
+
+    Sign-in paths that do not settle the membership themselves (password,
+    passkey, a set-up link, passkey registration, direct sign-up) call this.
+    An account left without one (a tenant restored after migration 2.14.0, a
+    path not yet known) is repaired the next time the person signs in. It
+    runs after the sign-in's own commit, as a commit of its own, and never
+    fails the sign-in: on any error it is undone and logged (the error class
+    only), and the sign-in stands. It commits only when a membership was
+    created (`created_now`).
+    """
+    try:
+        membership = ensure_own_organisation_membership(user)
+        if membership is not None and getattr(membership, 'created_now', False):
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Membership repair at sign-in failed: {type(e).__name__}")
 
 
 def ensure_own_organisation_membership(user):
@@ -141,7 +199,8 @@ def ensure_own_organisation_membership(user):
     The role is always the ordinary member role. Nothing here makes anyone an
     administrator: an account that is an administrator by the older
     `users.is_admin` column stays one through that column (auth.is_tenant_admin).
-    An erased account (anonymised or deleted) is left alone. An existing
+    An account that may not join (may_join_own_organisation: anonymised,
+    deleted, waiting for deletion, Teams placeholder) is left alone. An existing
     membership is kept as it is. Not committed: see ensure_membership, which
     also carries over a withdrawn AI consent and revokes keys that were
     refused.
@@ -150,7 +209,7 @@ def ensure_own_organisation_membership(user):
     """
     if user is None or not user.sso_domain:
         return None
-    if user.is_anonymized or user.deleted_at is not None:
+    if not may_join_own_organisation(user):
         return None
     tenant = own_organisation(user)
     if tenant is None:

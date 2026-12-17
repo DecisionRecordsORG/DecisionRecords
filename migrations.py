@@ -1009,9 +1009,11 @@ def membership_backfill_candidates_sql(db):
 
     Columns: users_id, tenant_id, created_at, is_admin, has_membership (the
     account is already a member of that organisation), ai_off (the account
-    switched "AI Processing" off: a withdrawn `ai_processing` consent).
-    Domains are compared trimmed and in lower case on both sides, so an
-    account can match more than one organisation; the caller decides.
+    switched "AI Processing" off: a withdrawn `ai_processing` consent), exact
+    (the domains are equal as stored). Domains are compared trimmed of spaces
+    and in lower case on both sides (governance.normalised_domain is the same
+    rule in Python), so an account can match more than one organisation; the
+    caller decides.
 
     A database from an early version may lack a column or table that a
     condition reads (tenants.deleted_at, the users erasure columns,
@@ -1044,7 +1046,8 @@ def membership_backfill_candidates_sql(db):
         f"{is_admin} AS is_admin, "
         "CASE WHEN EXISTS (SELECT 1 FROM tenant_memberships m "
         "WHERE m.user_id = u.id AND m.tenant_id = t.id) THEN 1 ELSE 0 END AS has_membership, "
-        f"{ai_off} AS ai_off "
+        f"{ai_off} AS ai_off, "
+        "CASE WHEN t.domain = u.sso_domain THEN 1 ELSE 0 END AS exact "
         "FROM users u JOIN tenants t ON LOWER(TRIM(t.domain)) = LOWER(TRIM(u.sso_domain)) "
         "WHERE " + " AND ".join(conditions) + " ORDER BY u.id, t.id"
     )
@@ -1103,8 +1106,10 @@ def migrate_2_14_0(db):
     - is not anonymised, not deleted and not waiting for deletion,
     - is not a Teams placeholder (an address ending in
       models.PLACEHOLDER_EMAIL_SUFFIX, in any letter case),
-    - has a domain (users.sso_domain) that is, trimmed and in lower case, the
-      domain of exactly one organisation that is not deleted, and
+    - has a domain (users.sso_domain) that is exactly the domain of an
+      organisation that is not deleted, or else, trimmed of spaces and in
+      lower case, the domain of exactly one such organisation
+      (governance.own_organisation applies the same rule), and
     - has no membership of that organisation.
     An account whose domain has no organisation is left alone. An account
     whose domain matches two organisations (domains that differ only by case
@@ -1155,7 +1160,7 @@ def migrate_2_14_0(db):
         # Typed columns, so created_at arrives as a datetime on SQLite too
         query = db.text(candidates_sql).columns(
             users_id=sa.Integer, tenant_id=sa.Integer, created_at=sa.DateTime, is_admin=sa.Boolean,
-            has_membership=sa.Integer, ai_off=sa.Integer)
+            has_membership=sa.Integer, ai_off=sa.Integer, exact=sa.Integer)
         found = conn.execute(query, {
             "no": False,
             "placeholder": f"%{PLACEHOLDER_EMAIL_SUFFIX.lower()}",
@@ -1166,14 +1171,22 @@ def migrate_2_14_0(db):
         for row in found:
             by_user.setdefault(row.users_id, []).append(row)
 
-        rows, per_tenant, ambiguous, legacy_admins = [], {}, 0, 0
+        rows, per_tenant, ambiguous, legacy_admins, normalised_only = [], {}, 0, 0, 0
         for matches in by_user.values():
-            if any(match.has_membership for match in matches):
-                continue  # already a member of (one of) its organisation(s)
-            if len(matches) > 1:
-                ambiguous += 1
+            # The organisation is the one whose domain is exactly the
+            # account's, else the only one that matches trimmed and in lower
+            # case (governance.own_organisation, the same rule)
+            exact = [match for match in matches if match.exact]
+            chosen = exact[:1] or (matches if len(matches) == 1 else [])
+            if not chosen:
+                if not any(match.has_membership for match in matches):
+                    ambiguous += 1
                 continue
-            match = matches[0]
+            match = chosen[0]
+            if match.has_membership:
+                continue
+            if not match.exact:
+                normalised_only += 1
             row = {"user_id": match.users_id, "tenant_id": match.tenant_id, "global_role": GlobalRole.USER}
             values = {"joined_at": match.created_at or now, "deletion_count": 0,
                       "ai_opt_out": bool(match.ai_off)}
@@ -1201,6 +1214,11 @@ def migrate_2_14_0(db):
     logger.info(f"Added {added} ordinary membership(s) for accounts without one"
                 f"{f' ({tenants})' if tenants else ''}; "
                 f"{legacy_admins} of them administrators by the legacy flag, which they keep")
+    if normalised_only:
+        # These people match their organisation only without case or spaces;
+        # get_current_tenant still compares exactly (see docs/TODO.md)
+        logger.warning(f"{normalised_only} of them match their organisation only when the domain "
+                       "is compared without case or surrounding spaces")
     if ambiguous:
         logger.warning(f"Skipped {ambiguous} account(s) whose domain matches more than one organisation")
     if revoked:
