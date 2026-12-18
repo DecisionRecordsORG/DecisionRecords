@@ -127,6 +127,15 @@ test.describe('New space from the list and the form', () => {
     await expect(entry).toHaveText(/New space…/);
     await expect(entry).toHaveAttribute('aria-disabled', 'false');
     await expect(page.getByTestId('space-filter-new-why')).toHaveCount(0);
+
+    // Cancel: focus goes back to the Space button
+    await entry.click();
+    await expect(dialog(page)).toBeVisible();
+    await page.getByTestId('new-space-cancel').click();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(filter).toBeFocused();
+
+    await filter.click();
     await entry.click();
 
     // A name that is taken: the server's reason shows and the dialog stays open
@@ -138,6 +147,8 @@ test.describe('New space from the list and the form', () => {
     await fillDialog(page, 'Suppliers', 'Contracts, onboarding and reviews of the companies we buy from.');
     await page.getByTestId('new-space-submit').click();
     await expect(dialog(page)).toHaveCount(0);
+    // Created: focus goes back to the Space button too
+    await expect(filter).toBeFocused();
 
     await expect(snackbar(page, 'Space created')).toBeVisible();
     await expect(filter).toContainText('Suppliers');
@@ -179,6 +190,8 @@ test.describe('New space from the list and the form', () => {
     await expect(snackbar(page, 'Space created')).toBeVisible();
 
     const select = page.locator('mat-select[data-testid="spaces-select"]');
+    // Focus goes back to the Spaces field
+    await expect(select).toBeFocused();
     await expect(select).toContainText('General');
     await expect(select).toContainText('Trustees');
     await expect(page.locator('[data-testid="title-input"]')).toHaveValue(title);
@@ -189,6 +202,7 @@ test.describe('New space from the list and the form', () => {
     await page.getByTestId('spaces-select-new').click();
     await page.getByTestId('new-space-cancel').click();
     await expect(dialog(page)).toHaveCount(0);
+    await expect(select).toBeFocused();
     await expect(select).toContainText('General');
     await expect(select).toContainText('Trustees');
 
@@ -200,6 +214,75 @@ test.describe('New space from the list and the form', () => {
     await expect(spaces).toContainText('Trustees');
   });
 
+  test('in-flight: Escape and a click beside the dialog do not close it while the space is being created', async ({ page }) => {
+    await openList(page, org, org.admin);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/spaces', async route => {
+      if (route.request().method() === 'POST') {
+        await held;
+      }
+      await route.continue();
+    });
+
+    await page.getByTestId('space-filter').click();
+    await page.getByTestId('space-filter-new').click();
+    await fillDialog(page, `Volunteers ${Date.now()}`, '');
+    await page.getByTestId('new-space-submit').click();
+    await expect(page.getByTestId('new-space-submit')).toBeDisabled();
+
+    await page.keyboard.press('Escape');
+    await page.mouse.click(10, 400);
+    await expect(dialog(page)).toBeVisible();
+
+    release();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(page.getByTestId('space-filter')).toContainText('Volunteers');
+    await page.unroute('**/api/spaces');
+  });
+
+  test('form-keys: Ctrl+A ticks all spaces and then none, Shift+arrow passes over New space…, Enter opens it', async ({ page }) => {
+    // At least two spaces, whatever ran before
+    const admin = await apiAs(org.admin);
+    const extra = await admin.post('/api/spaces', { data: { name: `Allotments ${Date.now()}` }, headers: await csrf(admin) });
+    expect(extra.status(), await extra.text()).toBe(201);
+    await admin.dispose();
+
+    await loginAsUser(page, org.admin, PASSWORD);
+    await openNewForm(page, org);
+    const select = page.locator('mat-select[data-testid="spaces-select"]');
+    const realOptions = page.locator('mat-option:not([data-testid="spaces-select-new"])');
+    await openSpacesSelect(page);
+    const count = await realOptions.count();
+    expect(count).toBeGreaterThan(1);
+
+    await page.keyboard.press('Control+a');
+    await expect(page.locator('mat-option[aria-selected="true"]')).toHaveCount(count);
+    await expect(page.getByTestId('spaces-select-new')).toHaveAttribute('aria-selected', 'false');
+    await expect(dialog(page)).toHaveCount(0);
+
+    await page.keyboard.press('Control+a');
+    await expect(page.locator('mat-option[aria-selected="true"]')).toHaveCount(0);
+    await expect(dialog(page)).toHaveCount(0);
+
+    // Shift+arrow onto New space… ticks nothing and opens nothing
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Shift+ArrowDown');
+    const newOptionId = await page.getByTestId('spaces-select-new').getAttribute('id');
+    await expect(select).toHaveAttribute('aria-activedescendant', newOptionId!);
+    await expect(page.getByTestId('spaces-select-new')).toHaveAttribute('aria-selected', 'false');
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(page.locator('mat-option').first()).toBeVisible();
+
+    // Enter on it opens the dialog
+    await page.keyboard.press('Enter');
+    await expect(dialog(page)).toBeVisible();
+    await page.getByTestId('new-space-cancel').click();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(select).toBeFocused();
+  });
+
   test('steward: a steward gets the active entry too', async ({ page }) => {
     await openList(page, org, org.steward);
     await page.getByTestId('space-filter').click();
@@ -208,6 +291,7 @@ test.describe('New space from the list and the form', () => {
     await expect(dialog(page)).toBeVisible();
     await page.getByTestId('new-space-cancel').click();
     await expect(dialog(page)).toHaveCount(0);
+    await expect(page.getByTestId('space-filter')).toBeFocused();
   });
 
   test('member: a member sees the entry greyed with the reason, and cannot create a space', async ({ page }) => {

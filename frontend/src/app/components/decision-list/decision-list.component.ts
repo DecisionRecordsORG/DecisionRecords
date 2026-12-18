@@ -37,7 +37,7 @@ import {
 } from '../../services/decision-template.service';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 import { DecisionPlainTextPipe, decisionTextPlain } from '../shared/decision-text';
-import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog } from '../shared/new-space-dialog.component';
+import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog, withNewSpace } from '../shared/new-space-dialog.component';
 import { InertMenuItemDirective } from '../shared/inert-menu-item.directive';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 
@@ -206,7 +206,7 @@ export const NO_SPACE_FILTER = 'none';
               A space matches the decisions in it, also when they are in other spaces too.
             -->
             @if (showSpaceFilter) {
-              <button type="button" class="menu-filter" data-testid="space-filter"
+              <button type="button" class="menu-filter" data-testid="space-filter" #spaceFilterButton
                       [class.active]="spaceFilter !== null"
                       [matMenuTriggerFor]="spaceMenu"
                       [attr.aria-label]="'Space: ' + spaceFilterLabel">
@@ -235,7 +235,7 @@ export const NO_SPACE_FILTER = 'none';
                 }
                 <mat-divider></mat-divider>
                 @if (authService.canCreateSpaces) {
-                  <button mat-menu-item data-testid="space-filter-new" (click)="openNewSpace()">
+                  <button mat-menu-item data-testid="space-filter-new" (click)="openNewSpace(spaceFilterButton)">
                     <mat-icon aria-hidden="true">add</mat-icon>New space…
                   </button>
                 } @else {
@@ -1788,7 +1788,7 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     this.onboardingWaitSubscription = null;
   }
 
-  loadSpaces(then?: () => void): void {
+  loadSpaces(): void {
     this.spaceService.getSpaces().subscribe({
       next: (spaces) => {
         this.spaces = spaces;
@@ -1798,7 +1798,6 @@ export class DecisionListComponent implements OnInit, OnDestroy {
           this.spaceFilter = null;
           this.filterDecisions();
         }
-        then?.();
       },
       error: (err) => {
         console.error('Failed to load spaces', err);
@@ -2071,16 +2070,18 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     return !this.authService.isMasterAccount && this.spaces.length > 0;
   }
 
-  /** "New space…" in the Space menu: create it, then show the list filtered to it. */
-  openNewSpace(): void {
+  /**
+   * "New space…" in the Space menu: create it, then show the list filtered to
+   * it. Focus goes back to the Space button when the dialog closes.
+   */
+  openNewSpace(returnFocusTo?: HTMLElement): void {
     if (!this.authService.canCreateSpaces) return;
-    openNewSpaceDialog(this.dialog).subscribe(space => {
+    openNewSpaceDialog(this.dialog, returnFocusTo ? () => returnFocusTo.focus() : undefined).subscribe(space => {
       if (!space) return;
-      this.loadSpaces(() => {
-        if (this.spaces.some(existing => existing.id === space.id)) {
-          this.setSpaceFilter(space.id);
-        }
-      });
+      // The space the server returned is used at once; the reload only refreshes the rest
+      this.spaces = withNewSpace(this.spaces, space);
+      this.setSpaceFilter(space.id);
+      this.loadSpaces();
       this.snackBar.open('Space created', 'Close', { duration: 3000 });
     });
   }

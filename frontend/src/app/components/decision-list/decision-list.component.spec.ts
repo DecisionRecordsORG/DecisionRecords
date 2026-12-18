@@ -499,6 +499,44 @@ describe('DecisionListComponent', () => {
           httpMock.expectNone('/api/spaces');
           expect(component.spaceFilter).toBeNull();
         }));
+
+        it('filters to the new space even when the reload of the spaces fails', fakeAsync(() => {
+          loadPage(spaced, [general, finance], admin);
+          tick();
+          spyOn((component as any).snackBar, 'open');
+          spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(suppliers) } as any);
+          spyOn(console, 'error');
+
+          component.openNewSpace();
+          httpMock.expectOne('/api/spaces').flush({ error: 'Bad gateway' }, { status: 502, statusText: 'Bad Gateway' });
+          fixture.detectChanges();
+          flush();
+
+          expect(component.spaces.map(s => s.name)).toEqual(['General', 'Finance', 'Suppliers']);
+          expect(component.spaceFilter).toBe(suppliers.id);
+          expect(component.spaceFilterLabel).toBe('Suppliers');
+        }));
+
+        for (const [outcome, result] of [['cancelling', undefined], ['creating', suppliers]] as const) {
+          it(`puts focus back on the Space button after ${outcome}`, fakeAsync(() => {
+            loadPage(spaced, [general, finance], admin);
+            tick();
+            spyOn((component as any).snackBar, 'open');
+            const open = spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(result) } as any);
+            openSpaceMenu();
+
+            newSpaceItem().click();
+            fixture.detectChanges();
+            flush();
+            if (result) {
+              httpMock.expectOne('/api/spaces').flush([general, finance, suppliers]);
+              fixture.detectChanges();
+            }
+
+            expect(open.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ restoreFocus: false }));
+            expect(document.activeElement).toBe(toolbar().querySelector('[data-testid="space-filter"]'));
+          }));
+        }
       });
 
       describe('empty state for a space with no decisions', () => {

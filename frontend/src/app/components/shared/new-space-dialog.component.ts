@@ -2,7 +2,7 @@ import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, tap } from 'rxjs';
 import { MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
@@ -18,13 +18,37 @@ export const NEW_SPACE_NOT_ALLOWED = 'Admins and stewards can create spaces.';
 /** The longest name the server takes. */
 export const SPACE_NAME_MAX_LENGTH = 255;
 
-/** Open the dialog; the observable gives the space as the server created it, or undefined on Cancel. */
-export function openNewSpaceDialog(dialog: MatDialog): Observable<Space | undefined> {
-  return dialog.open<NewSpaceDialogComponent, void, Space>(NewSpaceDialogComponent, {
+/**
+ * Open the dialog; the observable gives the space as the server created it,
+ * or undefined on Cancel.
+ *
+ * `returnFocusTo`: where focus goes when the dialog closes, created or not.
+ * Opened from a menu item, the element focused at opening is the item, which
+ * is gone once the menu closes, so the dialog's own focus restoring would
+ * leave focus on the page body.
+ */
+export function openNewSpaceDialog(dialog: MatDialog, returnFocusTo?: () => void): Observable<Space | undefined> {
+  const ref = dialog.open<NewSpaceDialogComponent, void, Space>(NewSpaceDialogComponent, {
     width: '480px',
     maxWidth: '95vw',
-    autoFocus: 'first-tabbable'
-  }).afterClosed();
+    autoFocus: 'first-tabbable',
+    restoreFocus: !returnFocusTo
+  });
+  if (!returnFocusTo) {
+    return ref.afterClosed();
+  }
+  return ref.afterClosed().pipe(tap(() => returnFocusTo()));
+}
+
+/**
+ * The spaces with a newly created one in its place (the default first, then
+ * by name, as GET /api/spaces orders them), so the screen can use the new
+ * space at once, whether or not the reload of the list that follows works.
+ */
+export function withNewSpace(spaces: Space[], space: Space): Space[] {
+  if (spaces.some(existing => existing.id === space.id)) return spaces;
+  return [...spaces, space].sort((a, b) =>
+    Number(b.is_default) - Number(a.is_default) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -186,6 +210,8 @@ export class NewSpaceDialogComponent {
     if (!this.canSubmit) return;
     this.saving = true;
     this.error = null;
+    // Escape or a click beside the dialog must not close it while the space is being created
+    this.dialogRef.disableClose = true;
     const description = this.description.trim();
     this.spaceService.createSpace({
       name: this.name.trim(),
@@ -197,6 +223,7 @@ export class NewSpaceDialogComponent {
       },
       error: (err: HttpErrorResponse) => {
         this.saving = false;
+        this.dialogRef.disableClose = false;
         const serverMessage = err?.error && typeof err.error === 'object' ? err.error.error : null;
         this.error = typeof serverMessage === 'string' && serverMessage
           ? serverMessage

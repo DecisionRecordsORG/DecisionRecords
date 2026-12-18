@@ -17,7 +17,7 @@ import { AuthService } from '../../services/auth.service';
 import { SpaceService } from '../../services/space.service';
 import { CreationRules, Decision, DecisionReference, DecisionRefusal, DecisionRelationshipCatalog, Space, TenantMember, User } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
-import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog } from '../shared/new-space-dialog.component';
+import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog, withNewSpace } from '../shared/new-space-dialog.component';
 import { MatDividerModule } from '@angular/material/divider';
 import { MatSelect } from '@angular/material/select';
 import { MatOptionSelectionChange } from '@angular/material/core';
@@ -223,7 +223,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
             }
 
             @if (showSpacesField) {
-              <mat-form-field appearance="outline" class="full-width">
+              <mat-form-field appearance="outline" class="full-width" #spacesField>
                 <mat-label>Spaces</mat-label>
                 <mat-select #spacesSelect="matSelect"
                             [ngModel]="selectedSpaceIds" (ngModelChange)="onSpacesChange($event)"
@@ -727,6 +727,18 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
   readonly newSpaceNotAllowed = NEW_SPACE_NOT_ALLOWED;
   private spacesLoaded = false;
   @ViewChild('spacesSelect') spacesSelect?: MatSelect;
+  /** True while a Shift+arrow key press is being handled by the Spaces select. */
+  private shiftArrowKeydown = false;
+  private spacesFieldElement: HTMLElement | null = null;
+  private readonly spacesKeydownListener = (event: KeyboardEvent) => this.onSpacesKeydown(event);
+  /** The Spaces field comes and goes with the spaces; its key listener follows it. */
+  @ViewChild('spacesField', { read: ElementRef }) set spacesField(field: ElementRef<HTMLElement> | undefined) {
+    const element = field?.nativeElement ?? null;
+    if (element === this.spacesFieldElement) return;
+    this.spacesFieldElement?.removeEventListener('keydown', this.spacesKeydownListener, true);
+    this.spacesFieldElement = element;
+    element?.addEventListener('keydown', this.spacesKeydownListener, true);
+  }
 
   // Decision owner
   tenantMembers: TenantMember[] = [];
@@ -969,7 +981,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     });
   }
 
-  loadSpaces(then?: () => void): void {
+  loadSpaces(): void {
     this.spaceService.getSpaces().subscribe({
       next: (spaces) => {
         const firstLoad = !this.spacesLoaded;
@@ -987,7 +999,6 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
             }
           }
         }
-        then?.();
       },
       error: (err) => {
         console.error('Failed to load spaces', err);
@@ -1390,26 +1401,55 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
   }
 
   /**
-   * The person chose "New space…" (a click, Enter or Space; not Ctrl+A, which
-   * Material does not count as the person's choice of each option): the list
-   * closes and the New space dialog opens over the form.
+   * The person chose "New space…" with a click, Enter or Space: the list
+   * closes and the New space dialog opens over the form. Shift with an arrow
+   * key ticks each option it lands on; landing on "New space…" that way does
+   * nothing (onSpacesKeydown marks it). Ctrl+A never reaches it.
    */
   onNewSpaceOption(event: MatOptionSelectionChange): void {
-    if (!event.isUserInput || !event.source.selected) return;
+    if (!event.isUserInput || !event.source.selected || this.shiftArrowKeydown) return;
     this.spacesSelect?.close();
     this.openNewSpace();
   }
 
-  /** Create a space from the form and add it to this decision's spaces. */
+  /**
+   * Keys on the open Spaces list, seen before the select handles them (a
+   * capture listener on the field, set up by the spacesField setter):
+   * - Ctrl+A ticks every space, or unticks them all when all are ticked.
+   *   Material's own Ctrl+A would count "New space…" as an option left
+   *   unticked, and so could never untick everything.
+   * - Shift with an arrow key is marked for the length of the key press, so
+   *   that the selection it makes on "New space…" does not open the dialog.
+   */
+  onSpacesKeydown(event: KeyboardEvent): void {
+    if (!this.spacesSelect?.panelOpen) return;
+    const isArrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+    if (event.shiftKey && isArrow) {
+      this.shiftArrowKeydown = true;
+      // Not a microtask: the browser runs those between this listener and the select's own
+      setTimeout(() => { this.shiftArrowKeydown = false; });
+      return;
+    }
+    if (event.ctrlKey && (event.key === 'a' || event.key === 'A') && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      const allIds = this.spaces.map(space => space.id);
+      const allTicked = allIds.every(id => this.selectedSpaceIds.includes(id));
+      this.selectedSpaceIds = allTicked ? [] : allIds;
+    }
+  }
+
+  /** Create a space from the form and add it to this decision's spaces; focus goes back to the field. */
   openNewSpace(): void {
     if (!this.authService.canCreateSpaces) return;
-    openNewSpaceDialog(this.dialog).subscribe(space => {
+    openNewSpaceDialog(this.dialog, () => this.spacesSelect?.focus()).subscribe(space => {
       if (!space) return;
-      this.loadSpaces(() => {
-        if (!this.selectedSpaceIds.includes(space.id)) {
-          this.selectedSpaceIds = [...this.selectedSpaceIds, space.id];
-        }
-      });
+      // The space the server returned is used at once; the reload only refreshes the rest
+      this.spaces = withNewSpace(this.spaces, space);
+      if (!this.selectedSpaceIds.includes(space.id)) {
+        this.selectedSpaceIds = [...this.selectedSpaceIds, space.id];
+      }
+      this.loadSpaces();
       this.snackBar.open('Space created', 'Close', { duration: 3000 });
     });
   }

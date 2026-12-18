@@ -1,4 +1,4 @@
-import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, flush, tick } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -268,17 +268,139 @@ describe('DecisionDetailComponent', () => {
       expect((component as any).snackBar.open).not.toHaveBeenCalled();
     }));
 
-    it('does not open the dialog when everything is selected at once, and never keeps "New space…"', () => {
+    it('never keeps "New space…" in the selection', () => {
       authState.canCreateSpaces = true;
       createPage();
-      const open = spyOn((component as any).dialog, 'open');
 
       component.onSpacesChange([10, component.newSpaceOption]);
-      component.onNewSpaceOption({ isUserInput: false, source: { selected: true } } as any);
 
-      expect(open).not.toHaveBeenCalled();
       expect(component.selectedSpaceIds).toEqual([10]);
     });
+
+    describe('keys on the open list', () => {
+      const product: Space = { ...mockSpaces[0], id: 11, name: 'Product', is_default: false };
+
+      // Material reads keyCode, which a KeyboardEvent built in a script does not carry
+      const KEY_CODES: Record<string, number> = { a: 65, Enter: 13, ArrowDown: 40, ArrowUp: 38 };
+
+      function press(key: string, init: KeyboardEventInit = {}): void {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+        Object.defineProperty(event, 'keyCode', { get: () => KEY_CODES[key] });
+        spacesSelect().dispatchEvent(event);
+        fixture.detectChanges();
+      }
+
+      function active(): string {
+        return (component.spacesSelect as any)._keyManager.activeItem?.value;
+      }
+
+      /** The page with General and Product, the select open and in step with the model. */
+      function openWithTwoSpaces(): jasmine.Spy {
+        authState.canCreateSpaces = true;
+        createPage(undefined, false);
+        spaces$.next([mockSpaces[0], product]);
+        fixture.detectChanges();
+        tick();
+        const open = spyOn((component as any).dialog, 'open');
+        openSelect();
+        tick();
+        return open;
+      }
+
+      function ticked(): number[] {
+        return component.spacesSelect!.options.filter(option => option.selected).map(option => option.value);
+      }
+
+      it('Ctrl+A ticks every space, then unticks them all, and never opens the dialog', fakeAsync(() => {
+        const open = openWithTwoSpaces();
+        expect(component.selectedSpaceIds).toEqual([10]);
+
+        press('a', { ctrlKey: true });
+        tick();
+        fixture.detectChanges();
+        expect(component.selectedSpaceIds).toEqual([10, 11]);
+        expect(ticked()).toEqual([10, 11]);
+
+        press('a', { ctrlKey: true });
+        tick();
+        fixture.detectChanges();
+        expect(component.selectedSpaceIds).toEqual([]);
+        expect(ticked()).toEqual([]);
+
+        press('a', { ctrlKey: true });
+        tick();
+        fixture.detectChanges();
+        expect(component.selectedSpaceIds).toEqual([10, 11]);
+        expect(open).not.toHaveBeenCalled();
+        expect(component.spacesSelect?.panelOpen).toBeTrue();
+        flush();
+      }));
+
+      it('Shift+arrow onto "New space…" neither opens the dialog nor ticks it', fakeAsync(() => {
+        const open = openWithTwoSpaces();
+
+        press('ArrowDown');                       // Product
+        expect(active()).toBe(11 as any);
+        press('ArrowDown', { shiftKey: true });   // New space…, which Material ticks
+        expect(active()).toBe(component.newSpaceOption as any);
+        tick();
+        fixture.detectChanges();
+
+        expect(open).not.toHaveBeenCalled();
+        expect(component.selectedSpaceIds).toEqual([10]);
+        expect(ticked()).toEqual([10]);
+        expect(component.spacesSelect?.panelOpen).toBeTrue();
+        flush();
+      }));
+
+      it('Enter on "New space…" opens the dialog', fakeAsync(() => {
+        const open = openWithTwoSpaces();
+        open.and.returnValue({ afterClosed: () => of(undefined) });
+
+        press('ArrowDown');   // Product
+        press('ArrowDown');   // New space…
+        press('Enter');
+        tick();
+
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(component.selectedSpaceIds).toEqual([10]);
+        flush();
+      }));
+    });
+
+    it('keeps the new space chosen when the reload of the spaces fails', fakeAsync(() => {
+      authState.canCreateSpaces = true;
+      createPage();
+      fixture.detectChanges();
+      tick();
+      spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(suppliers) });
+      spaceService.getSpaces.and.returnValue(throwError(() => new HttpErrorResponse({ status: 502 })));
+      spyOn(console, 'error');
+
+      component.openNewSpace();
+      fixture.detectChanges();
+      tick();
+
+      expect(spaceService.getSpaces).toHaveBeenCalledTimes(2);
+      expect(component.spaces.map(space => space.name)).toEqual(['Default Space', 'Suppliers']);
+      expect(component.selectedSpaceIds).toEqual([10, 12]);
+      expect((component as any).snackBar.open).toHaveBeenCalledWith('Space created', 'Close', jasmine.any(Object));
+    }));
+
+    it('puts focus back on the Spaces field when the dialog closes', fakeAsync(() => {
+      authState.canCreateSpaces = true;
+      createPage();
+      fixture.detectChanges();
+      tick();
+      const open = spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(undefined) });
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      component.openNewSpace();
+      tick();
+
+      expect(open.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ restoreFocus: false }));
+      expect(document.activeElement).toBe(spacesSelect());
+    }));
 
     it('is greyed and inert for a member, with the reason on a visible second line', fakeAsync(() => {
       authState.canCreateSpaces = false;

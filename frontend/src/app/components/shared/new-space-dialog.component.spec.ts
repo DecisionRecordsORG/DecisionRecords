@@ -1,10 +1,10 @@
 import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
-import { MatDialogRef } from '@angular/material/dialog';
+import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Subject, of, throwError } from 'rxjs';
 
-import { NewSpaceDialogComponent } from './new-space-dialog.component';
+import { NewSpaceDialogComponent, openNewSpaceDialog, withNewSpace } from './new-space-dialog.component';
 import { SpaceService } from '../../services/space.service';
 import { Space } from '../../models/decision.model';
 
@@ -136,6 +136,23 @@ describe('NewSpaceDialogComponent', () => {
     expect(el('new-space-error')?.querySelector('span')?.textContent?.trim()).toBe('The space could not be created. Try again.');
   }));
 
+  it('cannot be closed with Escape or a click beside it while the space is being created', fakeAsync(() => {
+    const pending = new Subject<Space>();
+    spaceService.createSpace.and.returnValue(pending);
+    type('new-space-name', 'General');
+    expect(dialogRef.disableClose).toBeFalsy();
+
+    component.submit();
+    fixture.detectChanges();
+    expect(dialogRef.disableClose).toBeTrue();
+    expect((el('new-space-cancel') as HTMLButtonElement).disabled).toBeTrue();
+
+    // Refused: it can be closed again
+    pending.error(new HttpErrorResponse({ status: 400, error: { error: 'A space with this name already exists' } }));
+    tick();
+    expect(dialogRef.disableClose).toBeFalse();
+  }));
+
   it('cannot be sent twice while the first request is under way', () => {
     const pending = new Subject<Space>();
     spaceService.createSpace.and.returnValue(pending);
@@ -149,8 +166,62 @@ describe('NewSpaceDialogComponent', () => {
     expect(submitButton().disabled).toBeTrue();
   });
 
+  it('stays closable after a space is created', fakeAsync(() => {
+    spaceService.createSpace.and.returnValue(of(created));
+    type('new-space-name', 'Suppliers');
+
+    component.submit();
+    tick();
+
+    expect(dialogRef.close).toHaveBeenCalledWith(created);
+  }));
+
   it('closes with nothing on Cancel', () => {
     (el('new-space-cancel') as HTMLButtonElement).click();
     expect(dialogRef.close).toHaveBeenCalledWith();
+  });
+});
+
+describe('openNewSpaceDialog', () => {
+  function fakeDialog(result: Space | undefined) {
+    return jasmine.createSpyObj<MatDialog>('MatDialog', { open: { afterClosed: () => of(result) } as any });
+  }
+
+  it('lets the dialog put focus back itself when no place is given', () => {
+    const dialog = fakeDialog(undefined);
+    openNewSpaceDialog(dialog).subscribe();
+
+    expect(dialog.open.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ restoreFocus: true }));
+  });
+
+  it('puts focus where it is told once the dialog has closed, created or not', () => {
+    for (const result of [undefined, { id: 1 } as Space]) {
+      const dialog = fakeDialog(result);
+      const returnFocus = jasmine.createSpy('returnFocus');
+      let closedWith: Space | undefined | null = null;
+
+      openNewSpaceDialog(dialog, returnFocus).subscribe(space => (closedWith = space));
+
+      expect(dialog.open.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ restoreFocus: false }));
+      expect(returnFocus).toHaveBeenCalledTimes(1);
+      expect(closedWith as Space | undefined | null).toEqual(result);
+    }
+  });
+});
+
+describe('withNewSpace', () => {
+  const space = (id: number, name: string, is_default = false): Space => ({
+    id, tenant_id: 1, name, description: null, is_default, visibility_policy: 'tenant_visible',
+    created_by_id: null, created_at: ''
+  });
+
+  it('puts the new space in the order the server uses: the default first, then by name', () => {
+    const spaces = [space(1, 'General', true), space(2, 'Product'), space(3, 'Volunteers')];
+    expect(withNewSpace(spaces, space(4, 'Suppliers')).map(s => s.id)).toEqual([1, 2, 4, 3]);
+  });
+
+  it('does not add a space twice', () => {
+    const spaces = [space(1, 'General', true)];
+    expect(withNewSpace(spaces, space(1, 'General', true))).toBe(spaces);
   });
 });

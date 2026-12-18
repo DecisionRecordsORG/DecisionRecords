@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New space from the decision list and the decision form
 
-- "New space…" now ends the Space menu on the decision list and the Spaces field on the decision form, and opens a small dialog with a name and a description. The Space menu is shown also when an organisation has only its default space. Admins and stewards can create a space, as before; others see the entry greyed with the line "Admins and stewards can create spaces." A list filtered to a space with no decisions says how to add one
+- "New space…" now ends the Space menu on the decision list and the Spaces field on the decision form, and opens a small dialog with a name and a description. The Space menu is shown also when an organisation has only its default space. Admins and stewards can create a space, as before; others see the entry greyed with the line "Admins and stewards can create spaces." A list filtered to a space with no decisions says how to add one.
 
 ### Spaces in the MCP server (Enterprise)
 
