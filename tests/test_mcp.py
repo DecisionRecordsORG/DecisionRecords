@@ -17,6 +17,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tests.mcp_test_utils import mcp_space_id
 from models import (
     db, User, Tenant, TenantMembership, SystemConfig, GlobalRole, MaturityState,
     AIApiKey, ArchitectureDecision, DecisionHistory, DecisionComment
@@ -62,7 +63,7 @@ class TestGetTools:
     def test_get_tools_returns_correct_number(self, app, session):
         """get_tools returns all relationship-aware MCP tools."""
         tools = get_tools()
-        assert len(tools) == 14
+        assert len(tools) == 15
 
     def test_get_tools_returns_expected_tool_names(self, app, session):
         """get_tools returns tools with expected names."""
@@ -72,6 +73,7 @@ class TestGetTools:
             'search_decisions',
             'get_decision',
             'list_decisions',
+            'list_spaces',
             'create_decision',
             'get_decision_history',
             'list_decision_comments',
@@ -249,6 +251,7 @@ class TestValidateToolInput:
     def test_validate_create_decision_valid(self, app, session):
         """validate_tool_input returns None for valid create_decision input."""
         error = validate_tool_input('create_decision', {
+            'space_id': 1,
             'title': 'Test Decision',
             'context': 'Some context',
             'decision': 'The decision',
@@ -258,8 +261,9 @@ class TestValidateToolInput:
 
     def test_validate_create_decision_missing_required_fields(self, app, session):
         """validate_tool_input returns error for missing required fields."""
-        for field in ['title', 'context', 'decision', 'consequences']:
+        for field in ['space_id', 'title', 'context', 'decision', 'consequences']:
             args = {
+                'space_id': 1,
                 'title': 'Test',
                 'context': 'Context',
                 'decision': 'Decision',
@@ -273,6 +277,7 @@ class TestValidateToolInput:
     def test_validate_create_decision_title_max_length(self, app, session):
         """validate_tool_input returns error for title exceeding max length."""
         error = validate_tool_input('create_decision', {
+            'space_id': 1,
             'title': 'x' * 256,  # maxLength is 255
             'context': 'Context',
             'decision': 'Decision',
@@ -285,6 +290,7 @@ class TestValidateToolInput:
         """validate_tool_input accepts valid status for create_decision."""
         for status in ['proposed', 'accepted']:
             error = validate_tool_input('create_decision', {
+                'space_id': 1,
                 'title': 'Test',
                 'context': 'Context',
                 'decision': 'Decision',
@@ -296,6 +302,7 @@ class TestValidateToolInput:
     def test_validate_create_decision_invalid_status(self, app, session):
         """validate_tool_input returns error for invalid status on create."""
         error = validate_tool_input('create_decision', {
+            'space_id': 1,
             'title': 'Test',
             'context': 'Context',
             'decision': 'Decision',
@@ -308,6 +315,7 @@ class TestValidateToolInput:
     def test_validate_create_decision_accepts_supersedes_id(self, app, session):
         """create_decision accepts a supersedes_id helper argument."""
         error = validate_tool_input('create_decision', {
+            'space_id': 1,
             'title': 'Test',
             'context': 'Context',
             'decision': 'Decision',
@@ -568,6 +576,7 @@ class TestMCPToolHandlerExecuteTool:
     def test_execute_create_decision_requires_write_scope(self, app, session, handler_read_only):
         """execute_tool returns error when write scope is missing."""
         success, result = handler_read_only.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler_read_only.tenant.id),
             'title': 'New Decision',
             'context': 'Context',
             'decision': 'Decision text',
@@ -580,6 +589,7 @@ class TestMCPToolHandlerExecuteTool:
     def test_execute_create_decision_success(self, app, session, handler_with_write, ai_enabled_tenant):
         """execute_tool successfully creates a decision with write scope."""
         success, result = handler_with_write.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler_with_write.tenant.id),
             'title': 'New Decision',
             'context': 'Context for new decision',
             'decision': 'We decided to do X',
@@ -594,6 +604,7 @@ class TestMCPToolHandlerExecuteTool:
         """execute_tool assigns sequential decision number."""
         # Create first decision
         success1, result1 = handler_with_write.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler_with_write.tenant.id),
             'title': 'First Decision',
             'context': 'Context',
             'decision': 'Decision',
@@ -603,6 +614,7 @@ class TestMCPToolHandlerExecuteTool:
 
         # Create second decision
         success2, result2 = handler_with_write.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler_with_write.tenant.id),
             'title': 'Second Decision',
             'context': 'Context',
             'decision': 'Decision',
@@ -730,6 +742,7 @@ class TestMCPToolHandlerExecuteTool:
         session.commit()
 
         success, result = handler_with_write.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler_with_write.tenant.id),
             'title': 'Replacement decision',
             'context': 'Context',
             'decision': 'Decision',
@@ -953,7 +966,7 @@ class TestHandleMCPRequest:
         assert response['id'] == 1
         assert 'result' in response
         assert 'tools' in response['result']
-        assert len(response['result']['tools']) == 14
+        assert len(response['result']['tools']) == 15
 
     def test_handle_request_server_discover(
         self, app, session, enable_mcp, valid_api_key
@@ -1289,7 +1302,7 @@ class TestMCPAPIEndpoint:
         data = response.get_json()
         assert 'result' in data
         assert 'tools' in data['result']
-        assert len(data['result']['tools']) == 14
+        assert len(data['result']['tools']) == 15
         # A request without protocol metadata is served under the earlier revisions.
         assert 'resultType' not in data['result']
 
@@ -1467,6 +1480,7 @@ class TestMCPAPIEndpoint:
     def test_tools_call_create_decision(self, mcp_client, mcp_tenant_and_key):
         """Successfully calls create_decision tool."""
         _, _, api_key = mcp_tenant_and_key
+        space_id = mcp_space_id(Tenant.query.filter_by(domain='test.com').one().id)
         response = mcp_client.post(
             '/api/mcp',
             json={
@@ -1476,6 +1490,7 @@ class TestMCPAPIEndpoint:
                 'params': {
                     'name': 'create_decision',
                     'arguments': {
+                        'space_id': space_id,
                         'title': 'New Decision via MCP',
                         'context': 'Created during test',
                         'decision': 'Test decision text',

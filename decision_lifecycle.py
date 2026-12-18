@@ -30,7 +30,9 @@ Rules for callers
   (`take_owner_changes`, `notifications.notify_owner_changes`), once per
   decision, never to the person who made the change.
 * A decision a channel creates without naming its spaces goes into the
-  organisation's default space (`create_decision`, `in_default_space`).
+  organisation's default space (`create_decision`, `in_default_space`). A
+  channel that names them passes `space_ids`; each must be a space of the
+  organisation, and the decision is linked to exactly those.
 * Row locks, always in this order: the organisation's row (creating a
   decision), then decision rows by ascending id (`models.lock_decisions`).
 
@@ -232,6 +234,7 @@ class LifecycleError(Exception):
     INVALID_IDEMPOTENCY_KEY = 'invalid_idempotency_key'
     NOT_SUPERSEDED = 'not_superseded'
     NO_SUCH_LINK = 'no_such_link'
+    INVALID_SPACE = 'invalid_space'
 
     def __init__(self, code: str, message: str, **details):
         super().__init__(message)
@@ -882,7 +885,7 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
                     consequences='', status='proposed', decision_type=None, owner_id=None,
                     owner_email=None, owner_is_default=False, client_ref=None, note=None,
                     created_at=None, record_updated_by=True, idempotency_key=None,
-                    allow_duplicate=False, in_default_space=True,
+                    allow_duplicate=False, in_default_space=True, space_ids=None,
                     policy: Optional[Policy] = None) -> Outcome:
     """Create a decision with the organisation's next number and a `created` history entry.
 
@@ -908,6 +911,14 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
     person chose itself passes False: the web app when the request names
     `space_ids` (an empty list means no space), the Teams tab and the Teams bot
     when a space was chosen.
+
+    `space_ids` (a list of space ids) links the decision to exactly those spaces
+    and nothing else; `in_default_space` is then ignored. Every id must be a
+    space of this organisation, otherwise nothing is written and `INVALID_SPACE`
+    is raised with the ids that are not (`invalid_ids`), whether they belong to
+    another organisation or to none. A repeat of an `idempotency_key` returns the
+    decision first created before the spaces are looked at, so it adds no link.
+    The MCP server passes the one space the client chose.
     """
     _check_channel(channel)
     policy = policy or policy_for_channel(channel)
@@ -951,6 +962,10 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
                 'Open it, or create this one anyway.',
                 existing_id=duplicate.id, existing_display_id=display_id(duplicate),
             )
+
+    chosen_spaces = None
+    if space_ids is not None:
+        chosen_spaces = _spaces_of_organisation(tenant_id, domain, space_ids)
 
     if not may_create_with_status(status, actor=actor, tenant_id=tenant_id, policy=policy):
         raise LifecycleError(LifecycleError.NOT_PERMITTED, create_status_refusal(status))
@@ -1004,7 +1019,10 @@ def create_decision(*, domain, title, actor, channel, tenant_id=None, context=''
 
     entry = _record(record, EVENT_CREATED, actor=actor, channel=channel, client_ref=client_ref,
                     note=note, new_status=status)
-    if in_default_space:
+    if chosen_spaces is not None:
+        for space in chosen_spaces:
+            db.session.add(DecisionSpace(decision_id=record.id, space_id=space.id, added_by_id=actor_id))
+    elif in_default_space:
         _link_default_space(record, actor_id)
     db.session.flush()
     if record.owner_id is not None or record.owner_email:
@@ -1022,6 +1040,42 @@ def default_space_of(tenant_id=None, domain=None):
     if tenant_id is None:
         return None
     return Space.query.filter_by(tenant_id=tenant_id, is_default=True).order_by(Space.id).first()
+
+
+# The largest value of an INTEGER primary key on PostgreSQL (and the most an id
+# here can be); a larger one is not looked up.
+MAX_ROW_ID = 2147483647
+
+
+def _spaces_of_organisation(tenant_id, domain, space_ids):
+    """The organisation's spaces for `space_ids`, in the order given and without
+    repeats, or LifecycleError INVALID_SPACE naming the ids that are not its spaces."""
+    if not isinstance(space_ids, (list, tuple)):
+        raise LifecycleError(LifecycleError.INVALID_SPACE, 'space_ids must be a list of space ids.',
+                             invalid_ids=[])
+    wanted = []
+    for space_id in space_ids:
+        if not isinstance(space_id, int) or isinstance(space_id, bool):
+            raise LifecycleError(LifecycleError.INVALID_SPACE, 'space_ids must be a list of space ids.',
+                                 invalid_ids=[])
+        if space_id not in wanted:
+            wanted.append(space_id)
+    if tenant_id is None and domain:
+        tenant = Tenant.query.filter_by(domain=domain).first()
+        tenant_id = tenant.id if tenant is not None else None
+    # An id no integer column can hold is no space; looking it up would overflow the driver
+    possible = [space_id for space_id in wanted if 1 <= space_id <= MAX_ROW_ID]
+    found = {}
+    if possible and tenant_id is not None:
+        found = {space.id: space for space in Space.query.filter(
+            Space.id.in_(possible), Space.tenant_id == tenant_id).all()}
+    invalid = [space_id for space_id in wanted if space_id not in found]
+    if invalid:
+        raise LifecycleError(
+            LifecycleError.INVALID_SPACE,
+            f"Not a space of this organisation: {', '.join(str(i) for i in invalid)}.",
+            invalid_ids=invalid)
+    return [found[space_id] for space_id in wanted]
 
 
 def _link_default_space(record, actor_id):

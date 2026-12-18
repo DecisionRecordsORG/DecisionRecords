@@ -108,7 +108,7 @@ They all read `decision_templates.section_headings()` (for a decision, or for an
 
 The decision type is shown next to the status in Slack (decision view, notifications, summaries and lists) and in Teams (decision card, notifications, the decision list and the tab's decision dialog). The AI REST API returns `decision_type` on decisions and history entries and accepts it on create, under the same rule as the web app; the MCP server does the same. Slack and Teams cannot set a type yet, and the notification emails do not show it: see `docs/TODO.md`.
 
-MCP details: `get_decision_template` returns the organisation's headings, guidance and decision types; decisions it returns carry `decision_type` and `section_headings`; `create_decision` accepts a `decision_type` under the same rule as the web app; `list_decisions` and `search_decisions` can filter by it.
+MCP details: `get_decision_template` returns the organisation's headings, guidance and decision types; decisions it returns carry `decision_type` and `section_headings`; `create_decision` accepts a `decision_type` under the same rule as the web app; `list_decisions` and `search_decisions` can filter by it. (Spaces in MCP, `list_spaces` and the required `space_id` of `create_decision`, are described in `ee/docs/ai-integration.md`.)
 
 ## API
 

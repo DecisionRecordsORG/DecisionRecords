@@ -38,6 +38,7 @@ from models import (
     OAuthClient, OAuthGrant, OAuthToken, SystemConfig, Tenant, TenantMembership, User,
 )
 from tests.app_test_utils import load_test_app
+from tests.mcp_test_utils import mcp_space_id
 
 try:
     from ee.backend.ai import AIApiKeyService
@@ -379,7 +380,7 @@ class TestSwitchedOff:
 
         # A key without the write scope is told so inside the tool result, with 200
         response = off.call(read_key, 'create_decision', {
-            'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': 1, 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 200
         assert 'WWW-Authenticate' not in response.headers
         result = response.get_json()['result']
@@ -1353,7 +1354,7 @@ class TestRefreshOverHttp:
         assert same.status_code == 200 and same.get_json()['scope'] == 'decisions:read'
         # Still read only after the refresh
         response = on.call(same.get_json()['access_token'], 'create_decision', {
-            'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': 1, 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 403
 
     def test_asking_for_less_on_refresh_does_not_add_anything(self, on):
@@ -1463,13 +1464,13 @@ class TestMcpWithOAuthToken:
     def test_writing_with_the_write_scope(self, on):
         access = on.tokens()['access_token']
         response = on.call(access, 'create_decision', {
-            'title': 'Adopt OAuth', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': mcp_space_id(on.tenant.id), 'title': 'Adopt OAuth', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 200
         created = ArchitectureDecision.query.filter_by(title='Adopt OAuth').one()
         assert created.tenant_id == on.tenant.id and created.created_by_id == on.user.id
 
     @pytest.mark.parametrize('tool,arguments', [
-        ('create_decision', {'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}),
+        ('create_decision', {'space_id': 1, 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}),
         ('add_decision_comment', {'id': '1', 'body': 'text'}),
         ('update_decision_status', {'id': '1', 'status': 'archived'}),
         ('link_decisions', {'source_decision_id': '1', 'target_decision_id': '1', 'relationship_type': 'relates_to'}),
@@ -1497,7 +1498,7 @@ class TestMcpWithOAuthToken:
 
     def test_an_api_key_without_write_is_answered_as_before_even_with_oauth_on(self, on):
         response = on.call(on.api_key(), 'create_decision', {
-            'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': 1, 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 200
         assert 'WWW-Authenticate' not in response.headers
         assert response.get_json()['result']['isError'] is True
@@ -1506,7 +1507,7 @@ class TestMcpWithOAuthToken:
         key = on.api_key(scopes=('read', 'search', 'write'))
         assert on.mcp(key).status_code == 200
         response = on.call(key, 'create_decision', {
-            'title': 'By key', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': mcp_space_id(on.tenant.id), 'title': 'By key', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 200 and response.get_json()['result'].get('isError') is not True
 
     def test_only_the_chosen_organisation_is_visible(self, on):
@@ -1626,7 +1627,7 @@ class TestMcpWithOAuthToken:
         db.session.commit()
         assert on.mcp(access).status_code == 401
         response = on.call(access, 'create_decision', {
-            'title': 'Should not exist', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
+            'space_id': 1, 'title': 'Should not exist', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert response.status_code == 401
         assert ArchitectureDecision.query.filter_by(title='Should not exist').count() == 0
 
@@ -1697,6 +1698,7 @@ class TestMcpWithOAuthToken:
         response = on.mcp(access, body=[
             {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'create_decision', 'arguments': {
+                'space_id': mcp_space_id(on.tenant.id),
                 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}}},
         ], headers={'MCP-Protocol-Version': '2025-03-26'})
         assert response.status_code == 403
@@ -2204,6 +2206,7 @@ class TestExternalAccessSwitch:
 
         for response in (on.mcp(access), on.call(access, 'list_decisions'),
                          on.call(access, 'create_decision', {
+                             'space_id': mcp_space_id(on.tenant.id),
                              'title': 'Written from outside', 'context': 'c', 'decision': 'd', 'consequences': 'e'})):
             assert response.status_code == 403
             assert response.get_json()['error']['message'] == EXTERNAL_ACCESS_ERROR
@@ -3165,6 +3168,7 @@ class TestTheInstallationsExternalApiSwitch:
 
         for response in (on.mcp(access), on.call(access, 'list_decisions'),
                          on.call(access, 'create_decision', {
+                             'space_id': mcp_space_id(on.tenant.id),
                              'title': 'Written from outside', 'context': 'c', 'decision': 'd', 'consequences': 'e'})):
             assert response.status_code == 403
             assert response.get_json()['error']['message'] == SYSTEM_EXTERNAL_API_ERROR
@@ -3353,10 +3357,10 @@ class TestABatchHasACeiling:
     HEADERS = {'MCP-Protocol-Version': '2025-03-26'}
 
     @staticmethod
-    def _writes(count):
+    def _writes(count, space_id):
         return [{'jsonrpc': '2.0', 'id': index, 'method': 'tools/call', 'params': {
             'name': 'create_decision',
-            'arguments': {'title': f'Batch {index}', 'context': 'c', 'decision': 'd', 'consequences': 'e'},
+            'arguments': {'space_id': space_id, 'title': f'Batch {index}', 'context': 'c', 'decision': 'd', 'consequences': 'e'},
         }} for index in range(count)]
 
     def _credentials(self, on):
@@ -3371,7 +3375,7 @@ class TestABatchHasACeiling:
         bearer = self._credentials(on)[kind]
         before = ArchitectureDecision.query.count()
 
-        response = on.mcp(bearer, body=self._writes(51), headers=headers)
+        response = on.mcp(bearer, body=self._writes(51, mcp_space_id(on.tenant.id)), headers=headers)
 
         assert response.status_code == 400
         body = response.get_json()
@@ -3385,7 +3389,7 @@ class TestABatchHasACeiling:
         bearer = self._credentials(on)[kind]
         before = ArchitectureDecision.query.count()
 
-        response = on.mcp(bearer, body=self._writes(50), headers=self.HEADERS)
+        response = on.mcp(bearer, body=self._writes(50, mcp_space_id(on.tenant.id)), headers=self.HEADERS)
 
         assert response.status_code == 200
         assert len(response.get_json()) == 50

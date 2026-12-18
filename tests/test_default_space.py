@@ -6,9 +6,10 @@ links the spaces the person chose itself).
 
 - The web app: a request without `space_ids` gets the default space; a list,
   even an empty one (the form lets a person clear the spaces), is kept as sent.
-- Slack, the MCP server and the AI REST API have no way to choose a space, so
-  their decisions are in the default space; people who chose that space for
-  their emails now hear about them. The Enterprise channels, the Teams tab and
+- Slack and the AI REST API have no way to choose a space, so their decisions
+  are in the default space; people who chose that space for their emails now
+  hear about them. The MCP server must name a space since 2026-12-18
+  (tests/test_mcp_spaces.py). The Enterprise channels, the Teams tab and
   the Teams bot are driven in tests/test_owner_email_channels.py.
 - An organisation without a default space gets a decision in no space, without
   an error. Existing decisions are not moved.

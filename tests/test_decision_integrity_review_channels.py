@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import decision_lifecycle
+from tests.mcp_test_utils import mcp_space_id
 import notifications
 from tests.email_capture import capture_emails
 from models import (
@@ -458,7 +459,8 @@ class TestMcp:
     def test_create_is_sanitised_and_the_email_has_no_markup(self, org):
         sent = _mailbox(org['tenant'].domain, 'reader@review.example')
         with _recorder(sent):
-            ok, result = _mcp(org).execute_tool('create_decision', dict(self.BODY))
+            ok, result = _mcp(org).execute_tool(
+                'create_decision', dict(self.BODY, space_id=mcp_space_id(org['tenant'].id)))
         assert ok, result
         decision = db.session.get(ArchitectureDecision, result['decision']['id'])
         [email] = _to(sent, 'reader@review.example')
@@ -480,7 +482,7 @@ class TestMcp:
         older = _decision(org['tenant'], org['member'], 'Older', 'accepted')
         with patch(EMAIL_UPDATED) as email:
             ok, result = _mcp(org).execute_tool('create_decision', {
-                'title': 'Replacement', 'context': 'c', 'decision': 'd', 'consequences': 'q',
+                'space_id': mcp_space_id(org['tenant'].id), 'title': 'Replacement', 'context': 'c', 'decision': 'd', 'consequences': 'q',
                 'supersedes_id': str(older.id)})
         assert ok, result
         assert [call.args[1].id for call in email.call_args_list] == [older.id]
