@@ -17,6 +17,10 @@ import { AuthService } from '../../services/auth.service';
 import { SpaceService } from '../../services/space.service';
 import { CreationRules, Decision, DecisionReference, DecisionRefusal, DecisionRelationshipCatalog, Space, TenantMember, User } from '../../models/decision.model';
 import { ConfirmDialogComponent } from '../shared/confirm-dialog.component';
+import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog } from '../shared/new-space-dialog.component';
+import { MatDividerModule } from '@angular/material/divider';
+import { MatSelect } from '@angular/material/select';
+import { MatOptionSelectionChange } from '@angular/material/core';
 import { DecisionLockNoticeComponent } from '../shared/decision-lock-notice.component';
 import { duplicateRefusal, openDuplicateDialog } from '../shared/duplicate-decision-dialog.component';
 import { HasUnsavedChanges } from '../../guards/unsaved-changes.guard';
@@ -28,6 +32,9 @@ import { DecisionTemplate, DecisionTemplateService, decisionTypeOptions, formCop
 import { Observable, isObservable, of } from 'rxjs';
 import { DecisionPageMessageService } from '../../services/decision-page-message.service';
 import { map, catchError } from 'rxjs/operators';
+
+/** The value of "New space…" in the Spaces select: no space has it. */
+export const NEW_SPACE_OPTION = -1;
 
 /** The fields an organisation's "locked" setting keeps from being edited. */
 const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
@@ -51,6 +58,7 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
     MatFormFieldModule,
     MatInputModule,
     MatSelectModule,
+    MatDividerModule,
     MatButtonModule,
     MatIconModule,
     MatProgressSpinnerModule,
@@ -214,10 +222,12 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
               </mat-form-field>
             }
 
-            @if (spaces.length > 0) {
+            @if (showSpacesField) {
               <mat-form-field appearance="outline" class="full-width">
                 <mat-label>Spaces</mat-label>
-                <mat-select [(ngModel)]="selectedSpaceIds" [ngModelOptions]="{standalone: true}" multiple
+                <mat-select #spacesSelect="matSelect"
+                            [ngModel]="selectedSpaceIds" (ngModelChange)="onSpacesChange($event)"
+                            [ngModelOptions]="{standalone: true}" multiple
                             [disabled]="authService.isMasterAccount" data-testid="spaces-select">
                   @for (space of spaces; track space.id) {
                     <mat-option [value]="space.id">
@@ -225,6 +235,30 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
                       @if (space.is_default) {
                         <span class="default-space-badge">(default)</span>
                       }
+                    </mat-option>
+                  }
+                  <!--
+                    Last: "New space…". Choosing it selects nothing; it opens the New space dialog
+                    over the form, so nothing typed is lost. Someone who cannot create a space sees
+                    it greyed with the reason; a disabled option can still be reached with the arrow keys.
+                  -->
+                  @if (spaces.length > 0) {
+                    <mat-divider></mat-divider>
+                  }
+                  @if (authService.canCreateSpaces) {
+                    <mat-option class="new-space-option" [value]="newSpaceOption" data-testid="spaces-select-new"
+                                (onSelectionChange)="onNewSpaceOption($event)">
+                      <mat-icon aria-hidden="true">add</mat-icon>New space…
+                    </mat-option>
+                  } @else {
+                    <mat-option class="new-space-option new-space-unavailable" [value]="newSpaceOption" disabled
+                                data-testid="spaces-select-new"
+                                aria-labelledby="spaces-select-new-label" aria-describedby="spaces-select-new-why">
+                      <mat-icon aria-hidden="true">add</mat-icon>
+                      <span class="new-space-lines">
+                        <span id="spaces-select-new-label">New space…</span>
+                        <small id="spaces-select-new-why" data-testid="spaces-select-new-why">{{ newSpaceNotAllowed }}</small>
+                      </span>
                     </mat-option>
                   }
                 </mat-select>
@@ -522,6 +556,16 @@ const TEXT_FIELDS = ['title', 'context', 'decision', 'consequences'] as const;
 
     .default-space-badge { font-size: 12px; color: var(--page-ink-secondary); margin-left: 4px; }
 
+    /* "New space…" at the end of the Spaces select: an action, so a plus and no checkbox */
+    .new-space-option ::ng-deep .mat-pseudo-checkbox { display: none; }
+    .new-space-option mat-icon { color: #283593; }
+    .new-space-unavailable { padding-top: 8px; padding-bottom: 8px; cursor: not-allowed; }
+    .new-space-unavailable mat-icon { color: rgba(0, 0, 0, 0.38); }
+    .new-space-lines { display: flex; flex-direction: column; line-height: 1.3; }
+    .new-space-lines small { font-size: 12px; color: rgba(0, 0, 0, 0.6); }
+    /* Material fades a disabled option's text to 38%; the reason must stay readable */
+    .new-space-unavailable ::ng-deep .mdc-list-item__primary-text { opacity: 1 !important; color: rgba(0, 0, 0, 0.38); }
+
     .relationship-editor-list { display: flex; flex-direction: column; gap: 4px; }
 
     .relationship-editor-row {
@@ -678,6 +722,11 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
   // Spaces
   spaces: Space[] = [];
   selectedSpaceIds: number[] = [];
+  /** The value of "New space…" in the Spaces select; it is never kept in the selection. */
+  readonly newSpaceOption = NEW_SPACE_OPTION;
+  readonly newSpaceNotAllowed = NEW_SPACE_NOT_ALLOWED;
+  private spacesLoaded = false;
+  @ViewChild('spacesSelect') spacesSelect?: MatSelect;
 
   // Decision owner
   tenantMembers: TenantMember[] = [];
@@ -920,12 +969,14 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
     });
   }
 
-  loadSpaces(): void {
+  loadSpaces(then?: () => void): void {
     this.spaceService.getSpaces().subscribe({
       next: (spaces) => {
+        const firstLoad = !this.spacesLoaded;
         this.spaces = spaces;
-        // For new decisions, pre-select the default space
-        if (this.isNew && this.selectedSpaceIds.length === 0) {
+        this.spacesLoaded = true;
+        // For new decisions, pre-select the default space (once: a reload keeps what the person chose)
+        if (firstLoad && this.isNew && this.selectedSpaceIds.length === 0) {
           const defaultSpace = spaces.find(s => s.is_default);
           if (defaultSpace) {
             // The preselected default space is not something the user entered
@@ -936,6 +987,7 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
             }
           }
         }
+        then?.();
       },
       error: (err) => {
         console.error('Failed to load spaces', err);
@@ -1315,6 +1367,50 @@ export class DecisionDetailComponent implements OnInit, AfterViewChecked, HasUns
         }
         this.snackBar.open(refusal.error || 'The decision could not be created. Try again.', 'Close', { duration: 6000 });
       }
+    });
+  }
+
+  /**
+   * The Spaces field: shown while there are spaces, and for anyone in an
+   * organisation also when there are none yet, so "New space…" can be reached.
+   * The master account has no organisation and no spaces.
+   */
+  get showSpacesField(): boolean {
+    return this.spaces.length > 0 || (this.spacesLoaded && !this.authService.isMasterAccount);
+  }
+
+  /**
+   * A change in the Spaces select. "New space…" is never kept in the
+   * selection: a new array without it, so the select is told again and
+   * unticks it.
+   */
+  onSpacesChange(value: number[]): void {
+    const chosen = Array.isArray(value) ? value : [];
+    this.selectedSpaceIds = chosen.filter(id => id !== NEW_SPACE_OPTION);
+  }
+
+  /**
+   * The person chose "New space…" (a click, Enter or Space; not Ctrl+A, which
+   * Material does not count as the person's choice of each option): the list
+   * closes and the New space dialog opens over the form.
+   */
+  onNewSpaceOption(event: MatOptionSelectionChange): void {
+    if (!event.isUserInput || !event.source.selected) return;
+    this.spacesSelect?.close();
+    this.openNewSpace();
+  }
+
+  /** Create a space from the form and add it to this decision's spaces. */
+  openNewSpace(): void {
+    if (!this.authService.canCreateSpaces) return;
+    openNewSpaceDialog(this.dialog).subscribe(space => {
+      if (!space) return;
+      this.loadSpaces(() => {
+        if (!this.selectedSpaceIds.includes(space.id)) {
+          this.selectedSpaceIds = [...this.selectedSpaceIds, space.id];
+        }
+      });
+      this.snackBar.open('Space created', 'Close', { duration: 3000 });
     });
   }
 

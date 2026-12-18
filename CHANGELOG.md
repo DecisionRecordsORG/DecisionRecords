@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New space from the decision list and the decision form
+
+- "New space…" now ends the Space menu on the decision list and the Spaces field on the decision form, and opens a small dialog with a name and a description. The Space menu is shown also when an organisation has only its default space. Admins and stewards can create a space, as before; others see the entry greyed with the line "Admins and stewards can create spaces." A list filtered to a space with no decisions says how to add one
+
 ### Every admitted account is a member of its organisation
 
 - Decision emails go by membership, and some working accounts had none: people admitted through an access request (approved by an administrator or automatically), accounts created or signed in through the organisation's own SSO (OIDC), email sign-up for an address that already had an account, people the Teams bot knew from an older mapping, and older accounts. They would have stopped receiving decision emails. These paths now add an ordinary membership in the same commit as the account (`governance.ensure_own_organisation_membership`; Google, Slack, Microsoft and email sign-up already did), and password and passkey sign-in, set-up links, passkey registration and direct sign-up add one that is missing, after the sign-in's own commit and without ever failing it. They leave out the same accounts as the migration (anonymised, deleted, waiting for deletion, Teams placeholders)

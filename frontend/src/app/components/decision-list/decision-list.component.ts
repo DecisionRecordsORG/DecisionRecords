@@ -37,6 +37,9 @@ import {
 } from '../../services/decision-template.service';
 import { DecodeEntitiesPipe, decodeEntities } from '../shared/decode-entities';
 import { DecisionPlainTextPipe, decisionTextPlain } from '../shared/decision-text';
+import { NEW_SPACE_NOT_ALLOWED, openNewSpaceDialog } from '../shared/new-space-dialog.component';
+import { InertMenuItemDirective } from '../shared/inert-menu-item.directive';
+import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 
 /** Space filter value for "decisions in no space". */
 export const NO_SPACE_FILTER = 'none';
@@ -61,8 +64,10 @@ export const NO_SPACE_FILTER = 'none';
     MatFormFieldModule,
     MatSelectModule,
     MatDialogModule,
+    MatSnackBarModule,
     DecodeEntitiesPipe,
-    DecisionPlainTextPipe
+    DecisionPlainTextPipe,
+    InertMenuItemDirective
   ],
   template: `
     <div class="decision-list-container">
@@ -196,8 +201,11 @@ export const NO_SPACE_FILTER = 'none';
               </mat-menu>
             }
 
-            <!-- Shown when there is a choice to make: a space matches the decisions in it, also when they are in other spaces too -->
-            @if (spaces.length > 1) {
+            <!--
+              Always shown, also with only the default space, so that "New space…" can be found.
+              A space matches the decisions in it, also when they are in other spaces too.
+            -->
+            @if (showSpaceFilter) {
               <button type="button" class="menu-filter" data-testid="space-filter"
                       [class.active]="spaceFilter !== null"
                       [matMenuTriggerFor]="spaceMenu"
@@ -223,6 +231,22 @@ export const NO_SPACE_FILTER = 'none';
                     @if (space.is_default) {
                       <span class="default-badge">(Default)</span>
                     }
+                  </button>
+                }
+                <mat-divider></mat-divider>
+                @if (authService.canCreateSpaces) {
+                  <button mat-menu-item data-testid="space-filter-new" (click)="openNewSpace()">
+                    <mat-icon aria-hidden="true">add</mat-icon>New space…
+                  </button>
+                } @else {
+                  <button mat-menu-item appInertMenuItem disableRipple class="new-space-unavailable"
+                          data-testid="space-filter-new"
+                          aria-labelledby="space-filter-new-label" aria-describedby="space-filter-new-why">
+                    <mat-icon aria-hidden="true">add</mat-icon>
+                    <span class="new-space-lines">
+                      <span id="space-filter-new-label">New space…</span>
+                      <small id="space-filter-new-why" data-testid="space-filter-new-why">{{ newSpaceNotAllowed }}</small>
+                    </span>
                   </button>
                 }
               </mat-menu>
@@ -257,10 +281,15 @@ export const NO_SPACE_FILTER = 'none';
         <mat-card class="empty-state" appearance="outlined" data-testid="decision-list-empty">
           <mat-card-content>
             <div class="empty-icon-container">
-              <mat-icon>{{ hasActiveFilters() ? 'search_off' : 'description' }}</mat-icon>
+              <mat-icon>{{ hasActiveFilters() && !emptySpace ? 'search_off' : 'description' }}</mat-icon>
             </div>
-            <h2>{{ hasActiveFilters() ? 'No matching decisions' : 'No decisions yet' }}</h2>
-            <p>{{ hasActiveFilters() ? emptyFilteredMessage : 'Create your first decision record to start documenting choices that matter' }}</p>
+            @if (emptySpace; as space) {
+              <h2 data-testid="empty-space-heading">No decisions in {{ space.name }} yet.</h2>
+              <p>When you add a decision, choose this space in the Spaces field and it will appear here.</p>
+            } @else {
+              <h2>{{ hasActiveFilters() ? 'No matching decisions' : 'No decisions yet' }}</h2>
+              <p>{{ hasActiveFilters() ? emptyFilteredMessage : 'Create your first decision record to start documenting choices that matter' }}</p>
+            }
             @if (!hasActiveFilters() && !authService.isMasterAccount && userDomain) {
               <a mat-flat-button color="primary" class="create-btn" [routerLink]="['/', userDomain, 'decision', 'new']">
                 <mat-icon>add</mat-icon>
@@ -831,6 +860,30 @@ export const NO_SPACE_FILTER = 'none';
 
     ::ng-deep .list-filter-menu .mat-mdc-menu-item .mat-icon.unchecked {
       visibility: hidden;
+    }
+
+    /* "New space…" for someone who cannot create one: greyed, with the reason on a second line */
+    ::ng-deep .list-filter-menu .mat-mdc-menu-item.new-space-unavailable {
+      cursor: not-allowed;
+      padding-top: 6px;
+      padding-bottom: 6px;
+      color: rgba(0, 0, 0, 0.38);
+    }
+
+    ::ng-deep .list-filter-menu .mat-mdc-menu-item.new-space-unavailable .mat-icon {
+      color: rgba(0, 0, 0, 0.38);
+    }
+
+    ::ng-deep .list-filter-menu .new-space-lines {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.3;
+      white-space: normal;
+    }
+
+    ::ng-deep .list-filter-menu .new-space-lines small {
+      font-size: 12px;
+      color: rgba(0, 0, 0, 0.6);
     }
 
     /* Only on a phone */
@@ -1566,6 +1619,7 @@ export class DecisionListComponent implements OnInit, OnDestroy {
   readonly noSpaceFilter = NO_SPACE_FILTER;
   showMyDecisionsOnly = false;
   spaces: Space[] = [];
+  readonly newSpaceNotAllowed = NEW_SPACE_NOT_ALLOWED;
   userDomain = '';
   onboardingDialogRef: MatDialogRef<any> | null = null;
   slackWelcomeDialogRef: MatDialogRef<any> | null = null;
@@ -1602,7 +1656,8 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     private router: Router,
     private http: HttpClient,
     private dialog: MatDialog,
-    private templateService: DecisionTemplateService
+    private templateService: DecisionTemplateService,
+    private snackBar: MatSnackBar
   ) {}
 
   ngOnInit(): void {
@@ -1733,16 +1788,17 @@ export class DecisionListComponent implements OnInit, OnDestroy {
     this.onboardingWaitSubscription = null;
   }
 
-  loadSpaces(): void {
+  loadSpaces(then?: () => void): void {
     this.spaceService.getSpaces().subscribe({
       next: (spaces) => {
         this.spaces = spaces;
-        // A space that is gone, or a menu that is no longer shown, filters nothing
+        // A space that is gone filters nothing
         if (typeof this.spaceFilter === 'number' &&
-            (spaces.length < 2 || !spaces.some(space => space.id === this.spaceFilter))) {
+            !spaces.some(space => space.id === this.spaceFilter)) {
           this.spaceFilter = null;
           this.filterDecisions();
         }
+        then?.();
       },
       error: (err) => {
         console.error('Failed to load spaces', err);
@@ -2004,6 +2060,41 @@ export class DecisionListComponent implements OnInit, OnDestroy {
   setSpaceFilter(spaceId: number | typeof NO_SPACE_FILTER | null): void {
     this.spaceFilter = spaceId;
     this.filterDecisions();
+  }
+
+  /**
+   * The Space menu is there for everyone in an organisation, also with only
+   * the default space, so that "New space…" can be found. The master account
+   * has no organisation and no spaces.
+   */
+  get showSpaceFilter(): boolean {
+    return !this.authService.isMasterAccount && this.spaces.length > 0;
+  }
+
+  /** "New space…" in the Space menu: create it, then show the list filtered to it. */
+  openNewSpace(): void {
+    if (!this.authService.canCreateSpaces) return;
+    openNewSpaceDialog(this.dialog).subscribe(space => {
+      if (!space) return;
+      this.loadSpaces(() => {
+        if (this.spaces.some(existing => existing.id === space.id)) {
+          this.setSpaceFilter(space.id);
+        }
+      });
+      this.snackBar.open('Space created', 'Close', { duration: 3000 });
+    });
+  }
+
+  /**
+   * The space the list is filtered to when it is the only thing narrowing the
+   * list and nothing is in it: the empty state then says how to fill it.
+   */
+  get emptySpace(): Space | null {
+    if (typeof this.spaceFilter !== 'number' || this.searchTerm || this.statusFilter ||
+        this.typeFilter !== null || this.showMyDecisionsOnly || this.filteredDecisions.length > 0) {
+      return null;
+    }
+    return this.spaces.find(space => space.id === this.spaceFilter) || null;
   }
 
   /** Clear the search; Escape in a search that is already empty does nothing here. */
