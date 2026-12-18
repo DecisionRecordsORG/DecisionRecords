@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-18-ee-pointer-website-mcp-spaces"
+title = "Advance the ee pointer: the website lists spaces on the MCP page"
+summary = "Pointer only. The private submodule now points at the website version published on 2026-12-18, whose MCP page lists list_spaces and the space argument of create_decision; the Claude Code blog post's example lists spaces first; the project notes no longer name a blog script that does not exist. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
