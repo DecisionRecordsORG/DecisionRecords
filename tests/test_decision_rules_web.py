@@ -302,11 +302,16 @@ class TestCreating:
         assert _create(user_client, title='Use PostgreSQL', allow_duplicate=True)['id'] != first['id']
 
     @pytest.mark.parametrize('seconds,created', [(59, False), (61, True)])
-    def test_duplicate_window(self, user_client, seconds, created):
+    def test_duplicate_window(self, user_client, seconds, created, monkeypatch):
+        import decision_lifecycle
         first = _create(user_client, title='Use PostgreSQL')
         decision = db.session.get(ArchitectureDecision, first['id'])
-        decision.created_at = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).replace(tzinfo=None)
+        # The clock is held still: on the real one, 59 seconds left one second
+        # for the request, and a busy runner used it up.
+        moment = datetime.now(timezone.utc)
+        decision.created_at = (moment - timedelta(seconds=seconds)).replace(tzinfo=None)
         db.session.commit()
+        monkeypatch.setattr(decision_lifecycle, '_now', lambda: moment)
         _create(user_client, expect=201 if created else 409, title='Use PostgreSQL')
 
     def test_allow_duplicate_must_be_a_boolean(self, user_client):
