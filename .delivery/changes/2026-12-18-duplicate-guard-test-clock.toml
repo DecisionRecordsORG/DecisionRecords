@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-18-duplicate-guard-test-clock"
+title = "Tests: the duplicate-guard boundary tests hold the clock still"
+summary = "Test only. tests/test_decision_rules.py aged a decision by 59 seconds on the real clock and expected a second create to be refused inside the 60-second window, which left one second for the rest of the test; on a busy runner the deploy pre-flight of 2026-12-18 lost that second and failed. The 59-second and 61-second tests now patch decision_lifecycle._now to the moment the decision was aged from. tests/test_decision_rules_web.py had the same one-second margin on the web route and is fixed the same way. No application code changes."
+change_type = "ops"
+surfaces = ["ops_docs_only"]
+
+[artifacts]
+enterprise_app = "none"
+community_release = "none"
+community_release_level = "none"
+marketing_website = "none"
