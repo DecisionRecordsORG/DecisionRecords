@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import decision_lifecycle
+from tests.mcp_test_utils import mcp_space_id
 from models import (
     db, User, Tenant, TenantMembership, SystemConfig, GlobalRole, MaturityState, Space,
     ArchitectureDecision, DecisionHistory, OAuthClient, OAuthGrant, SlackWorkspace, SlackUserMapping,
@@ -116,6 +117,7 @@ class TestMcpTrail:
     def test_create_writes_a_created_entry(self, session, key_handler, sample_user):
         api_key, handler = key_handler
         ok, result = handler.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler.tenant.id),
             'title': 'Adopt feature flags', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert ok, result
 
@@ -126,6 +128,7 @@ class TestMcpTrail:
     def test_create_superseding_writes_superseded_on_the_older(self, session, key_handler, sample_decision):
         _, handler = key_handler
         ok, result = handler.execute_tool('create_decision', {
+            'space_id': mcp_space_id(handler.tenant.id),
             'title': 'Newer', 'context': 'c', 'decision': 'd', 'consequences': 'q', 'supersedes_id': 'ADR-1'})
         assert ok, result
 

@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-18-mcp-spaces"
+title = "Spaces in the MCP server: list_spaces, a required space_id on create_decision, space filters and spaces in every result"
+summary = "Shared core, paired with the private branch of the same name (feat/mcp-spaces in DecisionRecordsORG/ee: ee/backend/ai/mcp/tools.py and server.py). 1. decision_lifecycle.create_decision takes space_ids (a list of space ids): the decision is linked to exactly those spaces (added_by the actor) and in_default_space is ignored; every id must be a space of the organisation, otherwise LifecycleError INVALID_SPACE ('invalid_space', details invalid_ids) before anything is written, an id of another organisation's space and an id of no space alike. The ids are checked after the idempotency_key lookup, so a repeated key returns the first decision and adds no link. Callers that do not pass space_ids are unchanged (web, Teams tab, Teams bot, Slack, AI REST API). 2. MCP: new read tool list_spaces (id, name, description, is_default; this organisation only; default first, then by name); create_decision requires space_id (integer, in the schema's required list) and passes space_ids=[space_id], so the decision is in that space only, not the default space as well; list_decisions and search_decisions take an optional space_id filter (through models.own_decision_space_links); every decision returned (get, list, search, create, status change, link results) carries spaces as {id, name}. A missing, non-integer or unknown space_id is refused with a message that says to call list_spaces; nothing is created. The server instructions and tool descriptions say to call list_spaces first and choose by the descriptions. list_spaces is not a write tool, so read-only keys and OAuth connections without decisions:write may call it; there are no per-tool scope lists beyond WRITE_TOOLS. BREAKING for MCP clients: create_decision without space_id is refused; prompts and scripts written for the earlier tool must pass one. No schema change, no migration. Tests: tests/test_mcp_spaces.py (new); MCP create calls in the existing tests pass the default space. Docs: CHANGELOG, docs/decision-lifecycle.md, docs/emails.md, docs/decision-templates.md; ee/docs/ai-integration.md and ee/docs/CLAUDE.md in the private branch. The ee pointer is not moved here."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"

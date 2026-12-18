@@ -150,22 +150,27 @@ class TestUpdateDecisionStatusToolDefinition:
             'supersede_decision': {'source_decision_id', 'target_decision_id', 'notes'},
         }
         added_properties = {
-            'search_decisions': {'decision_type', 'offset'},
-            'list_decisions': {'decision_type'},
+            'search_decisions': {'decision_type', 'offset', 'space_id'},
+            'list_decisions': {'decision_type', 'space_id'},
             'create_decision': {'decision_type', 'idempotency_key', 'allow_duplicate'},
             'get_decision_history': {'offset'},
             'list_decision_comments': {'offset'},
         }
+        # The one deliberate required addition: since 2026-12-18 a new decision must
+        # name its space (the owner's decision), so create_decision requires space_id.
+        required_additions = {'create_decision': {'space_id'}}
         for name, properties in expected_properties.items():
             actual = set(tools[name]['inputSchema']['properties'])
-            assert actual == properties | added_properties.get(name, set()), name
+            expected = properties | added_properties.get(name, set()) | required_additions.get(name, set())
+            assert actual == expected, name
         # What was added is optional. (Step 1b deliberately makes the reason of
         # update_decision_status and the notes of supersede_decision required:
         # a note is required for every status change by an AI client.)
         for name, added in added_properties.items():
             assert not added & set(tools[name]['inputSchema'].get('required', [])), name
         assert tools['search_decisions']['inputSchema']['required'] == ['query']
-        assert tools['create_decision']['inputSchema']['required'] == ['title', 'context', 'decision', 'consequences']
+        assert tools['create_decision']['inputSchema']['required'] == [
+            'space_id', 'title', 'context', 'decision', 'consequences']
         assert tools['create_decision']['inputSchema']['properties']['status']['enum'] == ['proposed', 'accepted']
 
     def test_no_tool_description_limits_the_product_to_architecture(self, app, session):

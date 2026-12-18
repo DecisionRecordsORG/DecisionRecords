@@ -340,11 +340,13 @@ class TestTeamsTab:
 
 class TestMcp:
 
-    def test_create_is_in_the_default_space_and_sends_no_owner_email(self, org, sent):
+    def test_create_is_in_the_space_it_names_and_sends_no_owner_email(self, org, sent):
         api_key, _ = AIApiKeyService.create_key(org['creator'], org['tenant'], 'key',
                                                 scopes=['read', 'search', 'write'])
         handler = MCPToolHandler(api_key, org['tenant'], org['creator'])
+        # MCP must name the space (2026-12-18): the decision is in that one only
         ok, result = handler.execute_tool('create_decision', {
+            'space_id': org['general'].id,
             'title': 'From MCP', 'context': 'c', 'decision': 'd', 'consequences': 'q'})
         assert ok, result
         decision = only_decision()

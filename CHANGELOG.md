@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Spaces in the MCP server (Enterprise)
+
+- **Breaking for MCP clients:** `create_decision` now requires `space_id`, the id of the space the decision is recorded in. A call without it is refused with a message telling the client to call `list_spaces` and pass one of its ids, and nothing is created. Prompts, scripts and saved instructions written for the earlier tool, which put every decision in the default space, stop working until they pass a `space_id`
+- New read tool `list_spaces`: the organisation's spaces with their id, name, description and whether each is the default space. Only the organisation's own spaces are listed; read-only API keys may call it
+- The decision goes in exactly the chosen space, not in the default space as well. A `space_id` that is not a whole number, or that is not a space of this organisation, is refused; another organisation's space is answered exactly like an id that does not exist. A repeat with the same `idempotency_key` returns the first decision and adds no second space link
+- `list_decisions` and `search_decisions` take an optional `space_id` filter, and every decision an MCP tool returns shows its spaces (`spaces`, each with `id` and `name`)
+- The server's instructions and the tool descriptions tell clients to call `list_spaces` first and choose the space by its description
+- `decision_lifecycle.create_decision` takes `space_ids`, a list of the organisation's space ids to link the new decision to, and refuses an id that is not one of them (`invalid_space`) before anything is written. The web app, the Teams tab and bot, Slack and the AI REST API do not use it and behave as before: Slack and the AI REST API still put new decisions in the default space
+
 ### Every admitted account is a member of its organisation
 
 - Decision emails go by membership, and some working accounts had none: people admitted through an access request (approved by an administrator or automatically), accounts created or signed in through the organisation's own SSO (OIDC), email sign-up for an address that already had an account, people the Teams bot knew from an older mapping, and older accounts. They would have stopped receiving decision emails. These paths now add an ordinary membership in the same commit as the account (`governance.ensure_own_organisation_membership`; Google, Slack, Microsoft and email sign-up already did), and password and passkey sign-in, set-up links, passkey registration and direct sign-up add one that is missing, after the sign-in's own commit and without ever failing it. They leave out the same accounts as the migration (anonymised, deleted, waiting for deletion, Teams placeholders)

@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decision_templates
+from tests.mcp_test_utils import mcp_space_id
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, SystemConfig, GlobalRole, MaturityState,
     ArchitectureDecision, DecisionComment, DecisionHistory, save_history,
@@ -57,7 +58,7 @@ META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo'
 READ_ONLY_TOOLS = {
     'search_decisions', 'get_decision', 'list_decisions', 'get_decision_history',
     'list_decision_comments', 'get_relationship_catalog', 'get_decision_template',
-    'list_decision_relationships',
+    'list_decision_relationships', 'list_spaces',
 }
 WRITE_TOOLS = {
     'create_decision', 'add_decision_comment', 'link_decisions', 'supersede_decision',
@@ -265,7 +266,7 @@ class TestHandshakeRevisions:
         )
         assert response.status_code == 200
         result = response.get_json()['result']
-        assert len(result['tools']) == 14
+        assert len(result['tools']) == 15
         # Fields of the newer revision are not pushed on older clients.
         assert 'resultType' not in result and 'ttlMs' not in result
 
@@ -294,7 +295,7 @@ class TestCurrentRevision:
         assert response.content_type == 'application/json'
         result = response.get_json()['result']
         assert result['resultType'] == 'complete'
-        assert len(result['tools']) == 14
+        assert len(result['tools']) == 15
         assert result['ttlMs'] > 0
         assert result['cacheScope'] == 'public'
         assert 'nextCursor' not in result
@@ -791,7 +792,7 @@ class TestSearchAndList:
         summary = _ok(workspace['read'].execute_tool('search_decisions', {'query': 'PostgreSQL'}))['decisions'][0]
         assert set(summary) == {
             'id', 'display_id', 'title', 'status', 'decision_type', 'created_at', 'updated_at',
-            'comment_count', 'context_preview',
+            'comment_count', 'context_preview', 'spaces',
         }
         by_number = _ok(workspace['read'].execute_tool('get_decision', {'id': str(summary['id'])}))
         by_display = _ok(workspace['read'].execute_tool('get_decision', {'id': summary['display_id']}))
@@ -859,7 +860,7 @@ class TestTolerantInputAndClearErrors:
         assert 'Second org' not in message
 
     @pytest.mark.parametrize('tool, arguments', [
-        ('create_decision', {'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}),
+        ('create_decision', {'space_id': 1, 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}),
         ('add_decision_comment', {'id': 'ADR-1', 'body': 'Hello'}),
         ('link_decisions', {'source_decision_id': 'ADR-1', 'target_decision_id': 'ADR-2', 'relationship_type': 'supersedes'}),
         # Step 1b: with the note each now requires, so the scope refusal is what answers
@@ -893,7 +894,7 @@ class TestTolerantInputAndClearErrors:
     def test_a_server_fault_rolls_back_and_hides_the_cause(self, workspace):
         with patch.object(MCPToolHandler, '_format_decision_full', side_effect=RuntimeError('column xyz missing')):
             success, result = workspace['write'].execute_tool('create_decision', {
-                'title': 'Will not be kept', 'context': 'c', 'decision': 'd', 'consequences': 'q',
+                'space_id': mcp_space_id(workspace['tenant'].id), 'title': 'Will not be kept', 'context': 'c', 'decision': 'd', 'consequences': 'q',
             })
         assert success is False
         assert 'xyz' not in result['error'] and 'server error' in result['error']
@@ -936,6 +937,11 @@ class TestCommentsAndHistoryPaging:
 
 class TestCreateDecision:
     ARGUMENTS = {'title': 'Close the Leeds warehouse', 'context': 'c', 'decision': 'd', 'consequences': 'q'}
+
+    @pytest.fixture(autouse=True)
+    def _in_the_default_space(self, workspace):
+        # create_decision requires a space (2026-12-18); these tests are about other things
+        self.ARGUMENTS = dict(type(self).ARGUMENTS, space_id=mcp_space_id(workspace['tenant'].id))
 
     def test_create_returns_ids_to_chain_and_writes_as_the_keys_user(self, workspace):
         result = _ok(workspace['write'].execute_tool('create_decision', dict(self.ARGUMENTS)))
@@ -1063,6 +1069,11 @@ class TestGetDecisionTemplate:
 class TestDecisionTypeOnCreate:
     ARGUMENTS = {'title': 'Raise list prices by 4%', 'context': 'c', 'decision': 'd', 'consequences': 'q'}
 
+    @pytest.fixture(autouse=True)
+    def _in_the_default_space(self, workspace):
+        # create_decision requires a space (2026-12-18); these tests are about other things
+        self.ARGUMENTS = dict(type(self).ARGUMENTS, space_id=mcp_space_id(workspace['tenant'].id))
+
     def test_a_type_of_the_organizations_template_is_stored(self, workspace):
         created = _ok(workspace['write'].execute_tool(
             'create_decision', dict(self.ARGUMENTS, decision_type='Pricing and commercial terms')
@@ -1105,7 +1116,8 @@ class TestDecisionTypeOnCreate:
                 expected_ok = False
             # The same title each time: allow_duplicate, or the guard against double submits answers
             success, result = workspace['other'].execute_tool(
-                'create_decision', dict(self.ARGUMENTS, decision_type=candidate, allow_duplicate=True)
+                'create_decision', dict(self.ARGUMENTS, decision_type=candidate, allow_duplicate=True,
+                                        space_id=mcp_space_id(workspace['other_tenant'].id))
             )
             assert success is expected_ok, candidate
             if expected_ok:

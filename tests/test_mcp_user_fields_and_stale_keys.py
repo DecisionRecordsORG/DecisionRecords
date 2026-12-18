@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from tests.mcp_test_utils import mcp_space_id
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models import (
@@ -222,8 +224,10 @@ class TestMcpResultsNamePeopleByIdAndName:
 
     def test_create_decision_result_has_the_same_shape(self, app, session, world):
         payload, _ = _tools_call(world['key'], 'create_decision', {
+            'space_id': mcp_space_id(world['tenant'].id),
             'title': 'Adopt a thing', 'context': 'Because', 'decision': 'We do', 'consequences': 'Then',
         })
+        assert _structured(payload)['created'] is True
         _no_email_anywhere(payload, ['named.person@example.com'])
         text = json.dumps(payload)
         for field in ('auth_type', 'has_passkey', 'has_seen_admin_onboarding'):
@@ -365,6 +369,7 @@ class TestKeyOwnerMustStillBelong:
         before = ArchitectureDecision.query.filter_by(tenant_id=member['tenant'].id).count()
 
         _tools_call(member['key'], 'create_decision', {
+            'space_id': mcp_space_id(member['tenant'].id),
             'title': 'Should not exist', 'context': 'c', 'decision': 'd', 'consequences': 'q',
         })
 

@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import decision_lifecycle
+from tests.mcp_test_utils import mcp_space_id
 from models import (
     db, User, Tenant, TenantMembership, TenantSettings, SystemConfig, GlobalRole, MaturityState, Space,
     ArchitectureDecision, DecisionHistory, DecisionRelationship, OAuthClient, OAuthGrant, SlackWorkspace,
@@ -131,9 +132,9 @@ def _mcp(org, who='member'):
 
 class TestMcpTools:
 
-    def test_fourteen_tools_with_unlink(self):
+    def test_fifteen_tools_with_unlink(self):
         names = [tool['name'] for tool in get_tools()]
-        assert len(names) == 14 and names[-1] == 'unlink_decisions'
+        assert len(names) == 15 and names[-1] == 'unlink_decisions'
         unlink = get_tool_by_name('unlink_decisions')
         assert unlink['inputSchema']['required'] == [
             'source_decision_id', 'target_decision_id', 'relationship_type', 'note']
@@ -158,7 +159,8 @@ class TestMcpTools:
 
     def test_boolean_is_validated(self):
         error = validate_tool_input('create_decision', {
-            'title': 't', 'context': 'c', 'decision': 'd', 'consequences': 'q', 'allow_duplicate': 'yes'})
+            'space_id': 1, 'title': 't', 'context': 'c', 'decision': 'd', 'consequences': 'q',
+            'allow_duplicate': 'yes'})
         assert error == "Field 'allow_duplicate' must be true or false"
 
     def test_server_instructions_mention_the_rules(self):
@@ -261,6 +263,11 @@ class TestMcpStatus:
 class TestMcpCreate:
 
     BODY = {'title': 'Adopt queues', 'context': 'c', 'decision': 'd', 'consequences': 'q'}
+
+    @pytest.fixture(autouse=True)
+    def _in_the_default_space(self, org):
+        # create_decision requires a space (2026-12-18); these tests are about other things
+        self.BODY = dict(type(self).BODY, space_id=mcp_space_id(org['tenant'].id))
 
     def test_created_flag_and_notifications(self, org):
         with patch(EMAIL_NEW) as email, patch(SLACK_CREATED) as slack, \
