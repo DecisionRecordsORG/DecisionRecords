@@ -207,4 +207,38 @@ describe('AuthService', () => {
       expect(service.isAuthenticated).toBe(false);
     }));
   });
+  describe('canCreateSpaces', () => {
+    const asRole = (role: string) => ({
+      ...mockUser,
+      global_role: role,
+      membership: { id: 1, user_id: 1, tenant_id: 1, global_role: role, joined_at: '2024-01-01T00:00:00Z' }
+    });
+
+    for (const role of ['admin', 'steward', 'provisional_admin']) {
+      it(`is true for ${role}, as POST /api/spaces allows`, () => {
+        httpMock.expectOne('/api/user/me').flush(asRole(role));
+        expect(service.canCreateSpaces).toBeTrue();
+      });
+    }
+
+    it('is false for an ordinary member', () => {
+      httpMock.expectOne('/api/user/me').flush(asRole('user'));
+      expect(service.canCreateSpaces).toBeFalse();
+    });
+
+    it('goes by the membership role, not the legacy admin flag, as the server does', () => {
+      httpMock.expectOne('/api/user/me').flush({ ...asRole('user'), is_admin: true });
+      expect(service.canCreateSpaces).toBeFalse();
+    });
+
+    it('is false for the master account, which has no organisation', () => {
+      httpMock.expectOne('/api/user/me').flush(mockMaster);
+      expect(service.canCreateSpaces).toBeFalse();
+    });
+
+    it('is false when nobody is signed in', () => {
+      httpMock.expectOne('/api/user/me').flush({ error: 'Authentication required' }, { status: 401, statusText: 'Unauthorized' });
+      expect(service.canCreateSpaces).toBeFalse();
+    });
+  });
 });

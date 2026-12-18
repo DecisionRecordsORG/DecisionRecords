@@ -62,6 +62,20 @@ export class AuthService {
   }
 
   /**
+   * Whether the person may create a space: their membership role is admin,
+   * steward or provisional admin, the same check as POST /api/spaces
+   * (steward_or_admin_required). The master account has no organisation and
+   * no spaces, so it cannot.
+   */
+  get canCreateSpaces(): boolean {
+    if (this.isMasterAccount) return false;
+    const user = this.currentUser?.user as User;
+    if (!user) return false;
+    const role = user.membership?.global_role ?? user.global_role;
+    return role === 'admin' || role === 'steward' || role === 'provisional_admin';
+  }
+
+  /**
    * Check if user needs to complete credential setup (no passkey and no password).
    * Users in this state should not be able to access the app.
    */

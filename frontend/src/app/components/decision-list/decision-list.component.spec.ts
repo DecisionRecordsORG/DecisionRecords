@@ -8,6 +8,10 @@ import { DecisionService } from '../../services/decision.service';
 import { AuthService } from '../../services/auth.service';
 import { Decision, Space } from '../../models/decision.model';
 import { tenantTemplate } from '../../services/decision-template.testing';
+import { MatDialog } from '@angular/material/dialog';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { of } from 'rxjs';
+import { NewSpaceDialogComponent } from '../shared/new-space-dialog.component';
 
 describe('DecisionListComponent', () => {
   let component: DecisionListComponent;
@@ -87,8 +91,8 @@ describe('DecisionListComponent', () => {
    * template. The verify() above fails a spec that leaves any of them open,
    * so a new request added to the page has to be answered here.
    */
-  function loadPage(decisions: Decision[], spaces: Space[] = []): void {
-    httpMock.expectOne('/api/user/me').flush(mockUser);
+  function loadPage(decisions: Decision[], spaces: Space[] = [], user: object = mockUser): void {
+    httpMock.expectOne('/api/user/me').flush(user);
     fixture.detectChanges();
     httpMock.expectOne('/api/decisions').flush(decisions);
     httpMock.expectOne('/api/spaces').flush(spaces);
@@ -388,12 +392,192 @@ describe('DecisionListComponent', () => {
         { ...typed[2], spaces: [] }
       ];
 
-      it('is not offered while the organisation has one space', fakeAsync(() => {
+      it('is offered also while the organisation has only its default space', fakeAsync(() => {
         loadPage(spaced, [general]);
         tick();
 
-        expect(toolbar().querySelector('[data-testid="space-filter"]')).toBeNull();
+        expect(toolbar().querySelector('[data-testid="space-filter"]')).toBeTruthy();
       }));
+
+      describe('New space…', () => {
+        const admin = { ...mockUser, is_admin: true, global_role: 'admin', membership: { global_role: 'admin' } };
+        const steward = { ...mockUser, is_admin: true, global_role: 'steward', membership: { global_role: 'steward' } };
+        const member = { ...mockUser, global_role: 'user', membership: { global_role: 'user' } };
+        const suppliers = space(12, 'Suppliers');
+        let dialog: MatDialog;
+
+        function openSpaceMenu(): void {
+          (toolbar().querySelector('[data-testid="space-filter"]') as HTMLButtonElement).click();
+          fixture.detectChanges();
+          flush();
+        }
+
+        function newSpaceItem(): HTMLElement {
+          return document.querySelector('.list-filter-menu [data-testid="space-filter-new"]') as HTMLElement;
+        }
+
+        beforeEach(() => {
+          // The component's own MatDialog: its standalone imports provide one
+          dialog = (component as any).dialog;
+        });
+
+        for (const [role, user] of [['an admin', admin], ['a steward', steward]] as const) {
+          it(`ends the menu with an active entry for ${role}`, fakeAsync(() => {
+            loadPage(spaced, [general], user);
+            tick();
+            openSpaceMenu();
+
+            const item = newSpaceItem();
+            expect(item).toBeTruthy();
+            expect(item.textContent).toContain('New space…');
+            expect(item.getAttribute('aria-disabled')).toBe('false');
+            expect(item.querySelector('[data-testid="space-filter-new-why"]')).toBeNull();
+            // It comes last, after a divider
+            const panel = document.querySelector('.list-filter-menu .mat-mdc-menu-content') as HTMLElement;
+            const children = Array.from(panel.children);
+            expect(children[children.length - 1]).toBe(item);
+            expect(children[children.length - 2].tagName).toBe('MAT-DIVIDER');
+          }));
+        }
+
+        it('is greyed and inert for a member, with the reason on a visible second line', fakeAsync(() => {
+          loadPage(spaced, [general, finance], member);
+          tick();
+          spyOn(dialog, 'open').and.callThrough();
+          openSpaceMenu();
+          fixture.detectChanges();
+
+          const item = newSpaceItem();
+          expect(item.getAttribute('aria-disabled')).toBe('true');
+          expect(item.classList).toContain('new-space-unavailable');
+          const why = item.querySelector('[data-testid="space-filter-new-why"]') as HTMLElement;
+          expect(why.textContent?.trim()).toBe('Admins and stewards can create spaces.');
+          expect(why.offsetHeight).toBeGreaterThan(0);
+          expect(item.getAttribute('aria-describedby')).toBe(why.id);
+          expect(document.getElementById(item.getAttribute('aria-labelledby')!)?.textContent?.trim()).toBe('New space…');
+          // Still reachable with the keyboard: not a disabled button
+          expect(item.hasAttribute('disabled')).toBeFalse();
+
+          item.click();
+          fixture.detectChanges();
+          flush();
+          expect(dialog.open).not.toHaveBeenCalled();
+          // The menu stays open
+          expect(newSpaceItem()).toBeTruthy();
+          expect(component.spaceFilter).toBeNull();
+        }));
+
+        it('creates a space from the menu, then filters the list to it and says so', fakeAsync(() => {
+          loadPage(spaced, [general, finance], admin);
+          tick();
+          const snackBar: MatSnackBar = (component as any).snackBar;
+          spyOn(snackBar, 'open');
+          spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(suppliers) } as any);
+          openSpaceMenu();
+
+          newSpaceItem().click();
+          fixture.detectChanges();
+          flush();
+          expect(dialog.open).toHaveBeenCalledWith(NewSpaceDialogComponent, jasmine.any(Object));
+          httpMock.expectOne('/api/spaces').flush([general, finance, suppliers]);
+          fixture.detectChanges();
+
+          expect(component.spaces.length).toBe(3);
+          expect(component.spaceFilter).toBe(suppliers.id);
+          expect(component.spaceFilterLabel).toBe('Suppliers');
+          expect(snackBar.open).toHaveBeenCalledWith('Space created', 'Close', jasmine.any(Object));
+          flush();
+        }));
+
+        it('leaves the filter alone when the dialog is cancelled', fakeAsync(() => {
+          loadPage(spaced, [general, finance], admin);
+          tick();
+          spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(undefined) } as any);
+
+          component.openNewSpace();
+          flush();
+          httpMock.expectNone('/api/spaces');
+          expect(component.spaceFilter).toBeNull();
+        }));
+
+        it('filters to the new space even when the reload of the spaces fails', fakeAsync(() => {
+          loadPage(spaced, [general, finance], admin);
+          tick();
+          spyOn((component as any).snackBar, 'open');
+          spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(suppliers) } as any);
+          spyOn(console, 'error');
+
+          component.openNewSpace();
+          httpMock.expectOne('/api/spaces').flush({ error: 'Bad gateway' }, { status: 502, statusText: 'Bad Gateway' });
+          fixture.detectChanges();
+          flush();
+
+          expect(component.spaces.map(s => s.name)).toEqual(['General', 'Finance', 'Suppliers']);
+          expect(component.spaceFilter).toBe(suppliers.id);
+          expect(component.spaceFilterLabel).toBe('Suppliers');
+        }));
+
+        for (const [outcome, result] of [['cancelling', undefined], ['creating', suppliers]] as const) {
+          it(`puts focus back on the Space button after ${outcome}`, fakeAsync(() => {
+            loadPage(spaced, [general, finance], admin);
+            tick();
+            spyOn((component as any).snackBar, 'open');
+            const open = spyOn(dialog, 'open').and.returnValue({ afterClosed: () => of(result) } as any);
+            openSpaceMenu();
+
+            newSpaceItem().click();
+            fixture.detectChanges();
+            flush();
+            if (result) {
+              httpMock.expectOne('/api/spaces').flush([general, finance, suppliers]);
+              fixture.detectChanges();
+            }
+
+            expect(open.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ restoreFocus: false }));
+            expect(document.activeElement).toBe(toolbar().querySelector('[data-testid="space-filter"]'));
+          }));
+        }
+      });
+
+      describe('empty state for a space with no decisions', () => {
+        const empty = space(12, 'Suppliers');
+
+        function emptyCard(): HTMLElement {
+          fixture.detectChanges();
+          return fixture.nativeElement.querySelector('[data-testid="decision-list-empty"]') as HTMLElement;
+        }
+
+        it('says how to fill the space when the space is the only filter', fakeAsync(() => {
+          loadPage(spaced, [general, finance, empty]);
+          tick();
+          component.setSpaceFilter(empty.id);
+
+          const card = emptyCard();
+          expect(card.querySelector('h2')?.textContent?.trim()).toBe('No decisions in Suppliers yet.');
+          expect(card.querySelector('p')?.textContent?.trim())
+            .toBe('When you add a decision, choose this space in the Spaces field and it will appear here.');
+          expect(card.querySelector('[data-testid="empty-clear-filters"]')).toBeTruthy();
+        }));
+
+        it('keeps the usual text when another filter or the search narrows the list too', fakeAsync(() => {
+          loadPage(spaced, [general, finance, empty]);
+          tick();
+          component.setSpaceFilter(finance.id);
+          component.filterByStatus('archived');
+          expect(emptyCard().querySelector('h2')?.textContent?.trim()).toBe('No matching decisions');
+
+          component.clearFilters();
+          component.setSpaceFilter(empty.id);
+          component.searchTerm = 'Angular';
+          component.filterDecisions();
+          expect(emptyCard().querySelector('h2')?.textContent?.trim()).toBe('No matching decisions');
+
+          component.clearFilters();
+          component.setSpaceFilter(component.noSpaceFilter);
+          component.filterByStatus('proposed');
+          expect(emptyCard().querySelector('h2')?.textContent?.trim()).toBe('No matching decisions');
+        }));
+      });
 
       it('narrows the list to a space; a decision in two spaces matches each', fakeAsync(() => {
         loadPage(spaced, [general, finance]);

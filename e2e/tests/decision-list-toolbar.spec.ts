@@ -392,10 +392,13 @@ test.describe('Decision list space filter', () => {
     await expect(cards(page)).toHaveCount(4);
   });
 
-  test('one-space: an organisation with only its default space gets no space menu', async ({ page }) => {
+  test('one-space: an organisation with only its default space still gets the space menu, which ends with New space…', async ({ page }) => {
     const single = await createOrganisation();
     await openList(page, single);
     await expect(page.getByTestId('type-filter')).toBeVisible();
-    await expect(page.getByTestId('space-filter')).toHaveCount(0);
+    await expect(page.getByTestId('space-filter')).toBeVisible();
+    await page.getByTestId('space-filter').click();
+    await expect(page.getByRole('menuitemradio')).toHaveText([/All spaces/, /No space/, /General\s*\(Default\)/]);
+    await expect(page.getByTestId('space-filter-new')).toContainText('New space…');
   });
 });
