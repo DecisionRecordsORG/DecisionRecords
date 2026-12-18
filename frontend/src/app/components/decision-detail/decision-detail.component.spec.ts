@@ -26,7 +26,7 @@ describe('DecisionDetailComponent', () => {
   let templateService: jasmine.SpyObj<DecisionTemplateService>;
   let router: Router;
   let spaces$: Subject<Space[]>;
-  let authState: { isMasterAccount: boolean; canDeleteDecisions: boolean };
+  let authState: { isMasterAccount: boolean; canDeleteDecisions: boolean; canCreateSpaces?: boolean };
 
   const mockSpaces: Space[] = [
     {
@@ -169,6 +169,157 @@ describe('DecisionDetailComponent', () => {
         { provide: AuthService, useValue: authState }
       ]
     }).compileComponents();
+  });
+
+  describe('New space… in the Spaces field', () => {
+    const suppliers: Space = { ...mockSpaces[0], id: 12, name: 'Suppliers', is_default: false };
+
+    function spacesSelect(): HTMLElement {
+      return fixture.nativeElement.querySelector('[data-testid="spaces-select"]') as HTMLElement;
+    }
+
+    function openSelect(): void {
+      fixture.detectChanges();
+      spacesSelect().click();
+      fixture.detectChanges();
+    }
+
+    function options(): HTMLElement[] {
+      return Array.from(document.querySelectorAll('.mat-mdc-select-panel mat-option')) as HTMLElement[];
+    }
+
+    function optionText(option: HTMLElement): string {
+      return (option.querySelector('.mdc-list-item__primary-text')?.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function newSpaceOption(): HTMLElement {
+      return document.querySelector('.mat-mdc-select-panel [data-testid="spaces-select-new"]') as HTMLElement;
+    }
+
+    afterEach(() => {
+      component.spacesSelect?.close();
+      fixture.detectChanges();
+    });
+
+    it('ends the list with an active entry for an admin or steward, after a divider and without a checkbox', () => {
+      authState.canCreateSpaces = true;
+      createPage();
+      openSelect();
+
+      const all = options();
+      expect(all.map(optionText)).toEqual(['Default Space (default)', 'New space…']);
+      const entry = newSpaceOption();
+      expect(entry).toBe(all[all.length - 1]);
+      expect(entry.previousElementSibling?.tagName).toBe('MAT-DIVIDER');
+      expect(entry.getAttribute('aria-disabled')).toBe('false');
+      const checkbox = entry.querySelector('.mat-pseudo-checkbox') as HTMLElement | null;
+      expect(!checkbox || getComputedStyle(checkbox).display === 'none').toBeTrue();
+    });
+
+    it('opens the dialog without selecting anything or losing what was typed, then adds the new space', fakeAsync(() => {
+      authState.canCreateSpaces = true;
+      createPage();
+      component.form.patchValue({ title: 'Use one supplier checklist', context: 'We missed the same check twice' });
+      expect(component.selectedSpaceIds).toEqual([10]);
+      // The select takes the model on the next turn, as in the browser
+      fixture.detectChanges();
+      tick();
+      const afterClosed = new Subject<Space | undefined>();
+      const open = spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => afterClosed });
+      openSelect();
+
+      newSpaceOption().click();
+      fixture.detectChanges();
+      tick();
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(component.selectedSpaceIds).toEqual([10]);
+      expect(component.spacesSelect?.panelOpen).toBeFalse();
+      expect(component.form.value.title).toBe('Use one supplier checklist');
+      expect(component.form.value.context).toBe('We missed the same check twice');
+
+      afterClosed.next(suppliers);
+      afterClosed.complete();
+      expect(spaceService.getSpaces).toHaveBeenCalledTimes(2);
+      spaces$.next([...mockSpaces, suppliers]);
+      fixture.detectChanges();
+      tick();
+
+      expect(component.spaces.map(space => space.name)).toEqual(['Default Space', 'Suppliers']);
+      expect(component.selectedSpaceIds).toEqual([10, 12]);
+      expect((component as any).snackBar.open).toHaveBeenCalledWith('Space created', 'Close', jasmine.any(Object));
+      expect(component.form.value.title).toBe('Use one supplier checklist');
+    }));
+
+    it('keeps the selection as it was when the dialog is cancelled', fakeAsync(() => {
+      authState.canCreateSpaces = true;
+      createPage();
+      fixture.detectChanges();
+      tick();
+      spyOn((component as any).dialog, 'open').and.returnValue({ afterClosed: () => of(undefined) });
+      openSelect();
+
+      newSpaceOption().click();
+      fixture.detectChanges();
+      tick();
+
+      expect(component.selectedSpaceIds).toEqual([10]);
+      expect(spaceService.getSpaces).toHaveBeenCalledTimes(1);
+      expect((component as any).snackBar.open).not.toHaveBeenCalled();
+    }));
+
+    it('does not open the dialog when everything is selected at once, and never keeps "New space…"', () => {
+      authState.canCreateSpaces = true;
+      createPage();
+      const open = spyOn((component as any).dialog, 'open');
+
+      component.onSpacesChange([10, component.newSpaceOption]);
+      component.onNewSpaceOption({ isUserInput: false, source: { selected: true } } as any);
+
+      expect(open).not.toHaveBeenCalled();
+      expect(component.selectedSpaceIds).toEqual([10]);
+    });
+
+    it('is greyed and inert for a member, with the reason on a visible second line', fakeAsync(() => {
+      authState.canCreateSpaces = false;
+      createPage();
+      const open = spyOn((component as any).dialog, 'open');
+      openSelect();
+
+      const entry = newSpaceOption();
+      expect(entry.getAttribute('aria-disabled')).toBe('true');
+      const why = entry.querySelector('[data-testid="spaces-select-new-why"]') as HTMLElement;
+      expect(why.textContent?.trim()).toBe('Admins and stewards can create spaces.');
+      expect(why.offsetHeight).toBeGreaterThan(0);
+      expect(entry.getAttribute('aria-describedby')).toBe(why.id);
+      expect(document.getElementById(entry.getAttribute('aria-labelledby')!)?.textContent?.trim()).toBe('New space…');
+
+      entry.click();
+      fixture.detectChanges();
+      tick();
+      expect(open).not.toHaveBeenCalled();
+      expect(component.selectedSpaceIds).toEqual([10]);
+    }));
+
+    it('shows the field with only "New space…" when the organisation has no spaces', () => {
+      authState.canCreateSpaces = true;
+      createPage(undefined, false);
+      spaces$.next([]);
+      openSelect();
+
+      expect(options().map(optionText)).toEqual(['New space…']);
+      expect(document.querySelector('.mat-mdc-select-panel mat-divider')).toBeNull();
+    });
+
+    it('shows no Spaces field to the master account, which has no spaces', () => {
+      authState.isMasterAccount = true;
+      createPage(undefined, false);
+      spyOn(console, 'error');
+      spaces$.error(new HttpErrorResponse({ status: 403 }));
+      fixture.detectChanges();
+
+      expect(spacesSelect()).toBeNull();
+    });
   });
 
   describe('owner picker', () => {

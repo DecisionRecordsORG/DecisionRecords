@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-18-new-space-entry-points"
+title = "New space from the decision list and the decision form"
+summary = "Shared core, frontend only; no backend, schema or migration change. Who may create a space is unchanged: POST /api/spaces stays steward_or_admin_required. The decision list's Space menu is now shown whenever the organisation has a space (before, only with two or more) and ends, after a divider, with 'New space…'. The decision form's Spaces select ends the same way, and is shown for anyone in an organisation also when it has no spaces yet; choosing the entry selects nothing (its sentinel value is stripped from the selection) and opens the dialog over the form, so nothing typed is lost. Both open one new standalone NewSpaceDialogComponent (Name, required; Description with a hint) that calls SpaceService.createSpace, shows the server's refusal text (a taken name) and stays open. After creating, the list reloads spaces, filters to the new space and shows 'Space created'; the form reloads spaces and adds the new space to the selection. For people who cannot create a space (AuthService.canCreateSpaces: the membership role is admin, steward or provisional admin, as the server checks; false for the master account) the entry is greyed, inert and stays reachable by keyboard (aria-disabled=true via InertMenuItemDirective in the menu; a disabled mat-option, which Material keeps focusable in an open select), with a visible second line 'Admins and stewards can create spaces.' linked by aria-describedby. The list's empty state says 'No decisions in {space} yet.' when the space filter is the only filter and nothing is in it. The Spaces tab in Organisation settings is unchanged. Tests: unit specs (new-space-dialog, decision-list, decision-detail, auth.service), browser spec e2e/tests/new-space.spec.ts, decision-list-toolbar.spec.ts updated for the menu with one space, backend tests/test_space_create_authority.py (member refused, legacy admin flag alone refused, admin, steward and provisional admin allowed, taken and blank names refused)."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "minor"
+marketing_website = "none"
