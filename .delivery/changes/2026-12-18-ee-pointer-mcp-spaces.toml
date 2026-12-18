@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-18-ee-pointer-mcp-spaces"
+title = "Advance the ee pointer: spaces in the MCP server"
+summary = "Pointer only. The private submodule now carries the Enterprise half of the MCP spaces change: the list_spaces tool, the required space_id on create_decision, the space_id filter on list_decisions and search_decisions, and spaces on every returned decision. No public code changes."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
