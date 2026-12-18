@@ -17,9 +17,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tests.mcp_test_utils import mcp_space_id
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.mcp_test_utils import mcp_space_id
 
 from models import (
     db, User, Tenant, TenantMembership, SystemConfig, GlobalRole, MaturityState,

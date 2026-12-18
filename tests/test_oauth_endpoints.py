@@ -1698,6 +1698,7 @@ class TestMcpWithOAuthToken:
         response = on.mcp(access, body=[
             {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'create_decision', 'arguments': {
+                'space_id': mcp_space_id(on.tenant.id),
                 'title': 'T', 'context': 'c', 'decision': 'd', 'consequences': 'q'}}},
         ], headers={'MCP-Protocol-Version': '2025-03-26'})
         assert response.status_code == 403
@@ -2205,6 +2206,7 @@ class TestExternalAccessSwitch:
 
         for response in (on.mcp(access), on.call(access, 'list_decisions'),
                          on.call(access, 'create_decision', {
+                             'space_id': mcp_space_id(on.tenant.id),
                              'title': 'Written from outside', 'context': 'c', 'decision': 'd', 'consequences': 'e'})):
             assert response.status_code == 403
             assert response.get_json()['error']['message'] == EXTERNAL_ACCESS_ERROR
@@ -3166,6 +3168,7 @@ class TestTheInstallationsExternalApiSwitch:
 
         for response in (on.mcp(access), on.call(access, 'list_decisions'),
                          on.call(access, 'create_decision', {
+                             'space_id': mcp_space_id(on.tenant.id),
                              'title': 'Written from outside', 'context': 'c', 'decision': 'd', 'consequences': 'e'})):
             assert response.status_code == 403
             assert response.get_json()['error']['message'] == SYSTEM_EXTERNAL_API_ERROR

@@ -234,11 +234,14 @@ class TestCreateDecisionInASpace:
         assert DecisionSpace.query.count() == 0
         assert DecisionHistory.query.count() == 0
 
-    @pytest.mark.parametrize('bad', [0, -1])
-    def test_zero_and_negative_ids_are_no_space(self, org, bad):
+    @pytest.mark.parametrize('bad', [0, -1, 2**31, 2**63, 10**30])
+    def test_ids_no_space_can_have_are_refused_like_an_unknown_one(self, org, bad):
+        # Out of the id column's range: the same answer as any unknown id, not a server error
         message = _refused(org['handler'].execute_tool('create_decision', dict(BODY, space_id=bad)))
-        assert f'There is no space with id {bad} in this organization' in message
+        assert message == (f"There is no space with id {bad} in this organization, so nothing was "
+                           "created. Call list_spaces and pass one of the ids it returns as space_id.")
         assert _decision_count(org['tenant']) == 0
+        assert DecisionSpace.query.count() == 0
 
     def test_a_read_only_key_is_still_refused_for_writing(self, org):
         handler = _handler(org['tenant'], org['user'], scopes=('read', 'search'))
@@ -274,7 +277,7 @@ class TestCreateDecisionInASpace:
 
 
 class TestLifecycleSpaceIds:
-    """decision_lifecycle.create_decision(space_ids=...), the one place that links them."""
+    """decision_lifecycle.create_decision(space_ids=...), which the MCP server uses to link the chosen space."""
 
     def test_links_exactly_the_given_spaces(self, org):
         outcome = decision_lifecycle.create_decision(
@@ -300,6 +303,25 @@ class TestLifecycleSpaceIds:
                 space_ids=[org['platform'].id, other_org['space'].id])
         assert caught.value.code == decision_lifecycle.LifecycleError.INVALID_SPACE
         assert caught.value.details['invalid_ids'] == [other_org['space'].id]
+        # Before any rollback: nothing pending, nothing flushed
+        assert not db.session.new
+        assert not [obj for obj in db.session.identity_map.values()
+                    if isinstance(obj, (ArchitectureDecision, DecisionSpace, DecisionHistory))]
+        assert ArchitectureDecision.query.filter_by(title='Lifecycle foreign').count() == 0
+        assert DecisionSpace.query.count() == 0 and DecisionHistory.query.count() == 0
+        db.session.rollback()
+        assert _decision_count(org['tenant']) == 0
+
+    @pytest.mark.parametrize('bad', [0, -1, 2**31, 2**63, 10**30])
+    def test_an_id_no_space_can_have_is_invalid_not_an_overflow(self, org, bad):
+        with pytest.raises(decision_lifecycle.LifecycleError) as caught:
+            decision_lifecycle.create_decision(
+                domain=org['tenant'].domain, tenant_id=org['tenant'].id, title='Lifecycle huge',
+                actor=org['user'], channel=decision_lifecycle.CHANNEL_MCP,
+                space_ids=[org['platform'].id, bad])
+        assert caught.value.code == decision_lifecycle.LifecycleError.INVALID_SPACE
+        assert caught.value.details['invalid_ids'] == [bad]
+        assert not db.session.new
         db.session.rollback()
         assert _decision_count(org['tenant']) == 0
 
@@ -362,6 +384,17 @@ class TestSpaceFilters:
                            "for the ids of this organization's spaces, or leave space_id out to include "
                            "every space.")
         assert missing == foreign.replace(str(foreign_id), str(foreign_id + 1000))
+
+    @pytest.mark.parametrize('bad', [0, -1, 2**31, 2**63, 10**30])
+    @pytest.mark.parametrize('tool,args', [
+        ('list_decisions', {}),
+        ('search_decisions', {'query': 'queue'}),
+    ])
+    def test_ids_no_space_can_have_are_refused_like_an_unknown_one(self, org, spread, tool, args, bad):
+        message = _refused(org['handler'].execute_tool(tool, dict(args, space_id=bad)))
+        assert message == (f"There is no space with id {bad} in this organization. Call list_spaces "
+                           "for the ids of this organization's spaces, or leave space_id out to include "
+                           "every space.")
 
     @pytest.mark.parametrize('tool,args', [
         ('list_decisions', {}),

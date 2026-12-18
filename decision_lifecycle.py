@@ -1042,6 +1042,11 @@ def default_space_of(tenant_id=None, domain=None):
     return Space.query.filter_by(tenant_id=tenant_id, is_default=True).order_by(Space.id).first()
 
 
+# The largest value of an INTEGER primary key on PostgreSQL (and the most an id
+# here can be); a larger one is not looked up.
+MAX_ROW_ID = 2147483647
+
+
 def _spaces_of_organisation(tenant_id, domain, space_ids):
     """The organisation's spaces for `space_ids`, in the order given and without
     repeats, or LifecycleError INVALID_SPACE naming the ids that are not its spaces."""
@@ -1058,10 +1063,12 @@ def _spaces_of_organisation(tenant_id, domain, space_ids):
     if tenant_id is None and domain:
         tenant = Tenant.query.filter_by(domain=domain).first()
         tenant_id = tenant.id if tenant is not None else None
+    # An id no integer column can hold is no space; looking it up would overflow the driver
+    possible = [space_id for space_id in wanted if 1 <= space_id <= MAX_ROW_ID]
     found = {}
-    if wanted and tenant_id is not None:
+    if possible and tenant_id is not None:
         found = {space.id: space for space in Space.query.filter(
-            Space.id.in_(wanted), Space.tenant_id == tenant_id).all()}
+            Space.id.in_(possible), Space.tenant_id == tenant_id).all()}
     invalid = [space_id for space_id in wanted if space_id not in found]
     if invalid:
         raise LifecycleError(
