@@ -497,18 +497,27 @@ class TestLockedText:
 # 6. Duplicate guard and idempotency
 # ---------------------------------------------------------------------------
 
-def _age(decision, seconds):
-    decision.created_at = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).replace(tzinfo=None)
+def _age(decision, seconds, monkeypatch=None):
+    """Make the decision `seconds` old; with `monkeypatch`, by a clock the test holds still.
+
+    The duplicate guard compares against `lifecycle._now()`. With the real
+    clock, 59 seconds left one second for the rest of the test, and a busy
+    runner used it up (deploy pre-flight, 2026-12-18).
+    """
+    moment = datetime.now(timezone.utc)
+    decision.created_at = (moment - timedelta(seconds=seconds)).replace(tzinfo=None)
     db.session.commit()
+    if monkeypatch is not None:
+        monkeypatch.setattr(lifecycle, '_now', lambda: moment)
 
 
 class TestDuplicateGuard:
 
     @pytest.mark.parametrize('channel', ['web', 'slack', 'teams', 'mcp', 'api'])
     def test_same_title_within_a_minute_is_refused(self, session, sample_tenant, sample_user,
-                                                   sample_membership, channel):
+                                                   sample_membership, channel, monkeypatch):
         first = _create(sample_tenant, sample_user, title='Use PostgreSQL').decision
-        _age(first, 59)
+        _age(first, 59, monkeypatch)
         with pytest.raises(LifecycleError) as refused:
             _create(sample_tenant, sample_user, title='  use postgresql ', channel=channel)
         error = refused.value
@@ -517,9 +526,10 @@ class TestDuplicateGuard:
         assert error.message.startswith(f'{first.get_display_id()} with this title was created a moment ago')
         assert ArchitectureDecision.query.count() == 1
 
-    def test_after_61_seconds_it_is_created(self, session, sample_tenant, sample_user, sample_membership):
+    def test_after_61_seconds_it_is_created(self, session, sample_tenant, sample_user, sample_membership,
+                                            monkeypatch):
         first = _create(sample_tenant, sample_user, title='Use PostgreSQL').decision
-        _age(first, 61)
+        _age(first, 61, monkeypatch)
         assert _create(sample_tenant, sample_user, title='Use PostgreSQL').created
 
     def test_allow_duplicate(self, session, sample_tenant, sample_user, sample_membership):
