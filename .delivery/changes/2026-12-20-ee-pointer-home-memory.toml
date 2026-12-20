@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-20-ee-pointer-home-memory"
+title = "Advance the ee pointer: homepage without the hero pill, new memory section picture"
+summary = "Advances the ee pointer to the commit that records the published website: the homepage hero no longer shows the pill \"Decision records for any industry\", and the section \"Memory that outlasts any individual\" shows one example decision and the people it passed through instead of the timeline drawing. Pointer only; the website is already published."
+change_type = "ops"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "candidate"
+community_release_level = "patch"
+marketing_website = "none"
