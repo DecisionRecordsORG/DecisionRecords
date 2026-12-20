@@ -1,0 +1,12 @@
+schema_version = 1
+id = "2026-12-20-release-2.4.0"
+title = "Prepare community release 2.4.0"
+summary = "Sets the version to 2.4.0 and moves the unreleased changelog entries under it: decision integrity (status rules, authority, locked text, append-only history), the decision page as a page to read, comments, decision emails by membership and by space in one designed layout, sign-up emails, the tidier decision list with a space filter, New space from the decision list and the decision form, a membership for every admitted account, and startup migrations 2.7.0 to 2.14.0. The enterprise app already runs this code; the version number reaches production with the next deploy."
+change_type = "feature"
+surfaces = ["shared_core"]
+
+[artifacts]
+enterprise_app = "required"
+community_release = "required"
+community_release_level = "minor"
+marketing_website = "none"
