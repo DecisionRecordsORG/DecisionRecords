@@ -297,7 +297,7 @@ GET /api/version
 Response:
 ```json
 {
-  "version": "2.3.1",
+  "version": "2.4.0",
   "build_date": "2026-11-22",
   "git_commit": "abc1234",
   "environment": "production"

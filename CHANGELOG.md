@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-20
+
 ### New space from the decision list and the decision form
 
 - "New space…" now ends the Space menu on the decision list and the Spaces field on the decision form, and opens a small dialog with a name and a description. The Space menu is shown also when an organisation has only its default space. Admins and stewards can create a space, as before; others see the entry greyed with the line "Admins and stewards can create spaces." A list filtered to a space with no decisions says how to add one.
@@ -516,7 +518,8 @@ Security-related changes and fixes
 
 ---
 
-[Unreleased]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/DecisionRecordsORG/DecisionRecords/compare/v2.1.1...v2.2.0
